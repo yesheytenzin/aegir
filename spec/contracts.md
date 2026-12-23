@@ -1,8 +1,8 @@
-# Aegir M3 — Contracts, Runtime Checks, and `lang verify`
+# Aegir M3 — Contracts, Runtime Checks, and `aegir verify`
 
 This section is normative for M3. It defines the contract surface, runtime
 enforcement semantics, proof-obligation extraction, the built-in and optional
-external solver paths, waivers, proof caching, and the `lang verify` CLI.
+external solver paths, waivers, proof caching, and the `aegir verify` CLI.
 
 ## §13.1 Scope and design
 
@@ -26,7 +26,7 @@ Loop contracts are syntactically accepted on `while` and `for` statements; an
 `invariant`/`decreases` clause on `loop` or `do ... while` is rejected with
 `E0355` at the clause keyword (§05.15–§05.16). There is no module attribute or
 `verify` declaration in M3: the verification mode is selected by the
-`lang verify` command (§13.6). Runtime contract checks
+`aegir verify` command (§13.6). Runtime contract checks
 are configuration-independent (§13.4) so the VM, reference interpreter, and
 native backend have identical observable semantics.
 
@@ -104,7 +104,7 @@ Contracts are **always checked at runtime in M3** for all three execution
 engines (dev VM, native C backend, and reference interpreter), at every
 optimization level. M3 has no debug-only or release-omitted contract mode;
 consequently VM/native/reference parity gates cover contract behavior
-identically. Static proof via `lang verify` is a separate gate and does not
+identically. Static proof via `aegir verify` is a separate gate and does not
 remove runtime checks in M3 (proof-backed check elision remains limited to the
 documented optimizer identities in §12.3).
 
@@ -155,9 +155,9 @@ terms. A clause violating any rule below is rejected at compile time with
 
 ## §13.6 Static verification modes and obligations
 
-`lang verify` extracts proof obligations from a successfully compiled program.
+`aegir verify` extracts proof obligations from a successfully compiled program.
 The default mode is **static**: every obligation must be `proved`; any
-`failed` or `unknown` obligation, or any unjustified waiver, makes `lang
+`failed` or `unknown` obligation, or any unjustified waiver, makes `aegir
 verify` exit nonzero. The optional `--allow-runtime` flag is the explicit
 runtime-fallback mode: `unknown` obligations are reported as `runtime`
 (meaning intentionally left to the always-on runtime checks) and do not fail
@@ -261,17 +261,17 @@ slices, `str`, and callback function pointers; the verifier re-checks the
 declaration's ABI and FFI-safe types and rejects a declaration outside that
 contract as `"justified": false`. Pointer/slice/string/callback FFI call
 sites, callback invocations, and raw pointer operations require audited
-`unchecked` boundaries (§07.11); `lang audit` separately reports every
+`unchecked` boundaries (§07.11); `aegir audit` separately reports every
 `unchecked` site and validates waiver/annotation policy. No silent waivers
 exist.
-`lang verify` writes `build/verify/obligations.json` and
+`aegir verify` writes `build/verify/obligations.json` and
 `build/verify/waivers.json` (creating `build/verify/` if needed) and never
 writes source files outside `build/`.
 
-## §13.9 `lang verify` CLI and output
+## §13.9 `aegir verify` CLI and output
 
 ```text
-lang verify <file.agr> [--list] [--json] [--no-cache]
+aegir verify <file.agr> [--list] [--json] [--no-cache]
             [--timeout <ms>] [--solver <path>] [--allow-runtime] [-v]
 ```
 

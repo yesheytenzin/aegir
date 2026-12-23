@@ -2,7 +2,7 @@
 
 Releases are cut from tagged, clean commits whose version is single-sourced in
 [`VERSION`](../../VERSION). The version string is `0.6.0-m5` for M5 and is
-compiled into `lang version` (`aegir 0.6.0-m5`) and referenced consistently in
+compiled into `aegir version` (`aegir 0.6.0-m5`) and referenced consistently in
 `spec/version.md`, `spec/features.toml`, `grammar/grammar.ebnf`, README, docs,
 and CHANGELOG.
 
@@ -13,7 +13,7 @@ and CHANGELOG.
   `docs/guide/migration/<version>.md`.
 * Source-incompatible changes or intentionally changed diagnostic/trap/CLI
   output must update the spec, grammar, features, tests, docs, and migration
-  note in the same change. M5 adds deprecation/`lang fix`/`E0347`/`W0200`,
+  note in the same change. M5 adds deprecation/`aegir fix`/`E0347`/`W0200`,
   file/argument builtins, bytecode v9/ABI 7, agent JSON updates, and the
   bootstrap subset lane; see
   [`docs/guide/migration/0.6.0-m5.md`](../guide/migration/0.6.0-m5.md).
@@ -27,7 +27,7 @@ and CHANGELOG.
 2. `scripts/ci-local.sh` (or the equivalent CI matrix) passes completely:
    unit, spec-check, conformance/VM/ref/native under debug/release/asan,
    concurrency under TSan, verify, security, debug/gdb, examples, stdlib DAG,
-   `lang test` (stdlib/conformance/docs), `lang doc --check`, fmt/lint corpus,
+   `aegir test` (stdlib/conformance/docs), `aegir doc --check`, fmt/lint corpus,
    tool/package/cache/LSP/tree-sitter tests, native backend tests
    (`make native-backend-test`; no host C compiler for `--backend=native` and
    stage0->stage1), compatibility/fix/agent,
@@ -40,13 +40,13 @@ and CHANGELOG.
 3. `CHANGELOG.md` has a non-empty `## [<version>]` section with date.
 4. `README.md`, `spec/version.md`, `spec/features.toml`,
    `grammar/grammar.ebnf`, `docs/reference/stdlib/` reference the version and
-   are in sync (`lang doc --check`).
+   are in sync (`aegir doc --check`).
 5. Working tree is clean and tagged `v<version>` (checked by release script
    when `--check-tag` is used; clean-tree is enforced for real releases).
 6. `SECURITY.md`, threat model, TCB list, security-process/CVE guidance,
    supported platform matrix, and unsafe audit are current for the new
    subsystems (modules/packages/cache/tools/LSP/stdlib/file-args/bootstrap
-   subset/`lang fix`/release verification).
+   subset/`aegir fix`/release verification).
 7. The stage0 source pin (`bootstrap/stage0/SOURCES.sha256`) matches `src/` and
    `make bootstrap fixpoint selfhost-test` passes; release artifacts include
    host source, `bootstrap/` source, and the stage0 pin. The stage0 source
@@ -72,7 +72,7 @@ scripts/release.sh --allow-unsigned --out-dir dist   # explicit local unsigned a
 The script:
 
 * Verifies the single-source version against CHANGELOG, spec, grammar,
-  features, README, and the built `build/release/lang version` output.
+  features, README, and the built `build/release/aegir version` output.
 * Optionally checks the exact git tag `v<version>` and, for non-dry-run,
   requires a clean working tree. Non-dry-run artifacts require
   `--sign-key`/`AEGIR_SIGNING_KEY` unless `--allow-unsigned` is explicitly
@@ -150,7 +150,7 @@ corpus checks.
 ## Release communication
 
 Release notes include: the `CHANGELOG.md` section for the version, a one-line
-migration command when applicable (`lang fix --check --json` / `lang fix`), a
+migration command when applicable (`aegir fix --check --json` / `aegir fix`), a
 link to the migration guide, deprecation/removal announcements with their
 window, and a short contributor thank-you. Breaking changes announce the
 deprecation one milestone before removal; security fixes point to

@@ -23,4 +23,23 @@ bool bc_format_proof_certificate(const BcModule *mod,
                                  char **out_data, size_t *out_len,
                                  const char **err);
 
+/* Verify a serialized proof certificate JSON against a verified module and
+ * optimization options. Independently validates schema/version/hash fields,
+ * re-runs bc_verify and bc_analyze_checks, and requires exact canonical match
+ * with the regenerated certificate. Returns false with *err set on mismatch
+ * or unproven check elision. */
+bool bc_verify_proof_certificate(const BcModule *mod,
+                                 const ProofCertificateOptions *opts,
+                                 const char *cert_json, size_t cert_len,
+                                 const char **err);
+
+/* Emit a deterministic, self-contained Lean 4 module recording the verified
+ * check-elision certificate with decidable summary theorems proved by `rfl`
+ * (no unproved placeholders). Returns false with *err set on allocation
+ * failure or unproven check elision. Caller owns *out_data (free()). */
+bool bc_format_proof_lean(const BcModule *mod,
+                          const ProofCertificateOptions *opts,
+                          char **out_data, size_t *out_len,
+                          const char **err);
+
 #endif

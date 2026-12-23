@@ -51,7 +51,7 @@ jobs:
       - name: Build release
         run: make CONFIG=release -j"$(nproc)"
       - name: Property tests (extended seed range)
-        run: PROP_SEEDS=50 tests/properties/run-properties.sh build/release/lang
+        run: PROP_SEEDS=50 tests/properties/run-properties.sh build/release/aegir
 
   mutation-nightly:
     runs-on: ubuntu-24.04

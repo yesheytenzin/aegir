@@ -28,7 +28,7 @@ and [`docs/internals/trusted-core.md`](trusted-core.md).
 4. **Release artifacts and supply chain** — source tarballs, checksums,
    version consistency, pinned CI actions, no unpinned third-party actions;
    path dependencies are local and never execute build scripts.
-5. **Verifier trust** — `lang verify` results and proof cache/waivers must not
+5. **Verifier trust** — `aegir verify` results and proof cache/waivers must not
    report `proved` for violated obligations or accept unjustified waivers.
 
 ## Adversaries and trust boundaries
@@ -76,14 +76,14 @@ and [`docs/internals/trusted-core.md`](trusted-core.md).
 The TCB is in [`docs/internals/trusted-core.md`](trusted-core.md).
 Production-track Phase 1 adds explicit annotated `unchecked "..." { ... }`
 sites (`E0350`): safe code cannot enter unchecked behavior implicitly, every
-site is reported by `lang audit`, and `waiver: <id>` references must match
+site is reported by `aegir audit`, and `waiver: <id>` references must match
 `spec/unchecked-waivers.toml`. The stdlib has exactly three `unchecked` sites:
 the documented `stdlib-vec-free-001` waiver for `vec_free` plus inline
 `unchecked` invariant sites in `map_free`/`set_free`; raw
 pointer/slice/string/callback FFI is accepted only inside `unchecked` calls/invocations (value-only calls stay safe). `drop`/`?`/`@repr(c)`/exports are verified by conformance, C interop,
 and tool tests. The allocator/string/buffer primitives live in `librt` and
 are covered by ASan/UBSan/TSan and conformance/security/property tests. Every
-`extern "C"` declaration is recorded as a waiver by `lang verify`. The audit of
+`extern "C"` declaration is recorded as a waiver by `aegir verify`. The audit of
 memory/concurrency/FFI/input-boundary behavior and the Phase 0 inventory and
 coverage record are in [`unsafe-audit.md`](unsafe-audit.md).
 
@@ -95,8 +95,8 @@ the full sanitizer/fuzzer/property/mutation coverage matrix with per-gate
 commands are recorded in [`unsafe-audit.md`](unsafe-audit.md) §"Phase 0 safety
 baseline". Summary of the gates:
 
-* `lang audit stdlib --json` reports 3 checked `unchecked` sites (2 inline
-  invariants + 1 waiver `stdlib-vec-free-001`; 0 invalid); `lang audit` rejects
+* `aegir audit stdlib --json` reports 3 checked `unchecked` sites (2 inline
+  invariants + 1 waiver `stdlib-vec-free-001`; 0 invalid); `aegir audit` rejects
   invalid/missing waivers and annotation bytes, and
   `tests/tools/run_tool_tests.sh` covers audit JSON/text/determinism, waiver
   registry validation, and the stdlib `buf_free`-inside-`unchecked` boundary.
@@ -169,7 +169,7 @@ or CI secret could be affected.
   buffer, and returns `false` on failure; `fs_write_file` uses explicit
   `open`/`write` loops and `false` on failure; `arg_at` bounds-checks indices
   and caps argument length at 65,535 bytes.
-* `lang fix` preflights every input before writing, applies fixes in
+* `aegir fix` preflights every input before writing, applies fixes in
   deterministic non-overlapping order, and uses temp+rename atomic writes;
   parse/type errors never leave partial edits; `--check` never mutates.
 * The bootstrap subset compiler uses fixed buffers and explicit

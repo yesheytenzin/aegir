@@ -2,7 +2,7 @@
 
 These are minimal, source-only configurations wiring the Aegir tree-sitter
 grammar (`grammar/tree-sitter/`) for syntax highlighting/folding/outline and
-the built-in language server (`lang lsp --stdio`) for diagnostics, hover,
+the built-in language server (`aegir lsp --stdio`) for diagnostics, hover,
 definition, completion, symbols, formatting, and code actions. No editor
 binaries or extension binaries are committed.
 
@@ -10,9 +10,9 @@ binaries or extension binaries are committed.
 |---|---|---|
 | Vim / Neovim | `vim/` | `aegir.vim` filetype/LSP wiring + `ftdetect`/`ftplugin` + `syntax/aegir.vim` highlighting; Neovim `vim.lsp.start` / vim-lsp; tree-sitter highlight queries can be registered by nvim-treesitter |
 | Helix | `helix/` | `languages.toml` language + `aegir-lsp` server + local tree-sitter grammar source |
-| VS Code | `vscode/` | extension manifest, language configuration, TextMate fallback grammar, `lang lsp` client |
-| Zed | `zed/` | extension manifest + `languages/aegir/config.toml` grammar and `lang lsp` server |
-| Emacs | `emacs/` | `aegir-mode.el` major mode (`font-lock`, indentation, C-style comments) + Eglot `lang lsp --stdio` setup |
+| VS Code | `vscode/` | extension manifest, language configuration, TextMate fallback grammar, `aegir lsp` client |
+| Zed | `zed/` | extension manifest + `languages/aegir/config.toml` grammar and `aegir lsp` server |
+| Emacs | `emacs/` | `aegir-mode.el` major mode (`font-lock`, indentation, C-style comments) + Eglot `aegir lsp --stdio` setup |
 
 The syntax packages track the current language surface: keywords (`const`,
 `loop`, `do`, `drop`, `unchecked`, `match`, contracts, imports), built-in
@@ -22,11 +22,11 @@ match expressions/guards, loop and general labels, `goto`/`return`, attributes (
 
 ## Formatter configuration
 
-`lang fmt` and the LSP formatter discover the nearest ancestor
+`aegir fmt` and the LSP formatter discover the nearest ancestor
 `lang.fmt.toml` from the source file (or current directory for stdin) and
 respect its `line_width` setting. The canonical style (4-space indentation,
 LF, comments, wrapping rules) stays fixed; the config only overrides the
-default 100-column width. `lang fmt --config <path>`, `--no-config`, and
+default 100-column width. `aegir fmt --config <path>`, `--no-config`, and
 `--line-width=N` override discovery in that order (see
 [`docs/reference/cli.md`](../docs/reference/cli.md)).
 
@@ -37,8 +37,8 @@ line_width = 100
 
 ## Common requirements
 
-* `lang` must be on `PATH` (or change `command` to the absolute path of your
-  `build/release/lang` binary).
+* `aegir` must be on `PATH` (or change `command` to the absolute path of your
+  `build/release/aegir` binary).
 * The server speaks JSON-RPC 2.0 over stdio with `Content-Length` framing and
   uses UTF-16 positions. Set `LANG_LSP_LOG=/tmp/aegir-lsp.log` for debugging;
   the server never writes logs to stdout.

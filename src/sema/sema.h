@@ -122,7 +122,7 @@ extern const BuiltinSig SEMA_BUILTINS[BI_COUNT];
 bool sema_check(Program *prog, const SourceFile *src, Arena *arena, Diag *diag);
 
 /* Typecheck a library/module source that need not define `main` (used by
- * `lang lint` and tooling). If a `main` exists it is still validated. */
+ * `aegir lint` and tooling). If a `main` exists it is still validated. */
 bool sema_check_library(Program *prog, const SourceFile *src, Arena *arena,
                         Diag *diag);
 

@@ -10,7 +10,7 @@
    syntax on
    ```
 
-2. Ensure `lang` is on `PATH`; `aegir.vim` registers `lang lsp --stdio` for
+2. Ensure `aegir` is on `PATH`; `aegir.vim` registers `aegir lsp --stdio` for
    Neovim's `vim.lsp.start` and for vim-lsp.
 3. Optional tree-sitter highlighting: point `nvim-treesitter` at
    `grammar/tree-sitter/` (the `queries/` directory provides
@@ -22,6 +22,6 @@ concurrency handles), predeclared `Thread`/`buf`/`Option`/`Result` types,
 attributes, labels, floating-point/integer literals, and bitwise/shift/
 compound operators.
 
-`lang lsp` delivers diagnostics, hover, definition/declaration, completion,
+`aegir lsp` delivers diagnostics, hover, definition/declaration, completion,
 document/workspace symbols, formatting (respecting `lang.fmt.toml`), and
 quick-fix code actions.

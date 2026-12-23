@@ -9,7 +9,7 @@ removals work, and how migrations are automated. The normative companion is
 
 | Surface | Tier | Guarantee |
 |---|---|---|
-| Language syntax and semantics marked `accepted` in `spec/features.toml` | **Stable** | Changes follow the version rules below; breaking changes ship with a migration guide and `lang fix` where mechanical |
+| Language syntax and semantics marked `accepted` in `spec/features.toml` | **Stable** | Changes follow the version rules below; breaking changes ship with a migration guide and `aegir fix` where mechanical |
 | Diagnostic, trap, and warning codes (`E####`, `R####`, `W####`) | **Stable identifiers** | Codes are never reused for a different condition. Base messages and span locations are part of the contract; extra wording/detail may improve in minor releases |
 | Standard library public items (`stdlib/`, `Stability: stable`) | **Stable API** | Tracks the language major/minor version; removal requires a deprecation window |
 | CLI commands, flags, exit codes (`0/1/2/101`), `--json` schemas with `schema_version: 1` | **Stable** | Additive fields may appear in minor releases; removing/renaming fields requires a major release and migration |
@@ -27,39 +27,39 @@ Aegir uses `MAJOR.MINOR.PATCH-mN` for pre-1.0 milestones (`-m0` = M0, ...,
 
 * Minor/milestone releases may make breaking changes, but only with a
   migration note under [`docs/guide/migration/`](../guide/migration/README.md)
-  and a `lang fix` rule when a safe mechanical rewrite exists.
+  and an `aegir fix` rule when a safe mechanical rewrite exists.
 * Patch releases do not break source compatibility or accepted semantics.
 * Diagnostic/trap/warning codes and meanings are never silently repurposed.
-* `VERSION`, `lang version`, `spec/version.md`, `spec/features.toml`,
+* `VERSION`, `aegir version`, `spec/version.md`, `spec/features.toml`,
   `grammar/grammar.ebnf`, README/docs, and `CHANGELOG.md` move together.
 * A released feature's normative behavior does not change in a patch.
 
 At 1.0 and later, semantic versioning applies: breaking changes require a
 major bump, additive changes a minor bump, fixes a patch bump. The standard
 library aligns with the language major/minor version. Editions are not used in
-M5; additive evolution plus deprecation and `lang fix` cover the documented
+M5; additive evolution plus deprecation and `aegir fix` cover the documented
 changes.
 
 ## Deprecation cycle
 
-1. Mark the declaration with `/// @deprecated <since> <replacement> <reason>`,
+1. Mark the declaration with `// @deprecated <since> <replacement> <reason>`,
    update the spec/feature matrix and docs, and record it in `CHANGELOG.md`.
-2. `lang lint` reports `W0200` ("use of deprecated item") with the replacement
+2. `aegir lint` reports `W0200` ("use of deprecated item") with the replacement
    in the detail and a structured `fix` when the signature matches. Deprecated
    items remain accepted and tested for at least one minor milestone.
 3. Remove only in a breaking release, with a migration guide, helpful removed/
    changed diagnostics (for example `E0347` for identifiers reserved by a later
-   milestone), and a `lang fix` rule or explicit manual steps.
+   milestone), and an `aegir fix` rule or explicit manual steps.
 4. Avoid reusing removed names for different meanings in the same major cycle.
 
 M5 deprecates the `os_channel_create`, `os_channel_send`, `os_channel_recv`,
 and `os_channel_close` stdlib wrappers in favor of the `chan_create`,
 `chan_send`, `chan_recv`, and `chan_close` builtins. They remain accepted in
-M5; apply `lang fix --rule deprecated-item` (or `lang fix`) to migrate.
+M5; apply `aegir fix --rule deprecated-item` (or `aegir fix`) to migrate.
 
-## Automated migrations (`lang fix`)
+## Automated migrations (`aegir fix`)
 
-`lang fix` shares structured fixes with `lang lint --fix`. Rules are
+`aegir fix` shares structured fixes with `aegir lint --fix`. Rules are
 deterministic and idempotent:
 
 | Rule | Warning | Rewrite |
@@ -69,9 +69,9 @@ deterministic and idempotent:
 | `unreachable-statement` | `W0102` | remove statements after a terminating statement |
 
 ```sh
-lang fix --check --json src/            # dry-run, non-mutating, machine-readable
-lang fix --rule deprecated-item file.agr
-lang fix file.agr --write               # explicit write form (default)
+aegir fix --check --json src/            # dry-run, non-mutating, machine-readable
+aegir fix --rule deprecated-item file.agr
+aegir fix file.agr --write               # explicit write form (default)
 ```
 
 `--check` never writes and exits 1 if changes are pending. Parse/type errors
@@ -89,7 +89,7 @@ dashboard is available via `python3 tools/deprecations.py --json` (lists
 `tests/compat/<version>/` contains representative programs from every released
 milestone. The gate (`tests/compat/run_compat_tests.sh`) verifies that old
 programs still compile/run or fail with their documented migration diagnostic
-and hint, that deprecated fixtures migrate via `lang fix` and still behave
+and hint, that deprecated fixtures migrate via `aegir fix` and still behave
 identically, and that package `compiler` constraints accept compatible
 versions and reject incompatible ones with `E0346`.
 
@@ -97,7 +97,7 @@ versions and reject incompatible ones with `E0346`.
 
 * Start with the latest migration note in
   [`docs/guide/migration/`](../guide/migration/README.md).
-* Run `lang fix --check --json` to see mechanical changes, then `lang fix`.
+* Run `aegir fix --check --json` to see mechanical changes, then `aegir fix`.
 * For removed syntax, follow the diagnostic hint and guide; update
   `lang.toml` `compiler` constraints as needed.
 * Re-run the gate after migration: `make gate` (or `scripts/ci-local.sh`/CI).

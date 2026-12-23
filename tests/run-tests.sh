@@ -4,16 +4,16 @@
 # Usage:
 #   tests/run-tests.sh [options] [command...]
 #
-# The command may be a lang binary or a command line with spaces, e.g.:
-#   tests/run-tests.sh build/release/lang
+# The command may be an aegir binary or a command line with spaces, e.g.:
+#   tests/run-tests.sh build/release/aegir
 #   tests/run-tests.sh "python3 tools/reference/refinterp.py"
-#   tests/run-tests.sh --ref build/debug/lang
-#   tests/run-tests.sh -run fib build/release/lang
+#   tests/run-tests.sh --ref build/debug/aegir
+#   tests/run-tests.sh -run fib build/release/aegir
 #   tests/run-tests.sh tests/conformance/syntax/hello.agr
 #
 # Environment:
 #   LANG_BIN   command to test (overrides positional command)
-#   CONFIG     default binary selection build/$CONFIG/lang
+#   CONFIG     default binary selection build/$CONFIG/aegir
 #   REF=1      also differential-test against tools/reference/refinterp.py
 #
 # Exit status: 0 all tests pass, 1 failures, 2 usage/environment error.
@@ -40,16 +40,16 @@ usage() {
     cat <<'EOF'
 usage: tests/run-tests.sh [--ref] [--native] [-run <regex>] [<test.agr>] [command...]
 
-Runs tests/conformance/**/*.agr against a lang-compatible command.
+Runs tests/conformance/**/*.agr against a aegir-compatible command.
 Options:
   --ref          also run the Python reference interpreter and compare
-  --native       build and run native binaries (lang build) and compare all
+  --native       build and run native binaries (aegir build) and compare all
                  three: dev VM, native backend, and (with --ref) reference
-  --backend <b>  native build backend passed to lang build (default: default)
+  --backend <b>  native build backend passed to aegir build (default: default)
   -run <regex>   run only tests whose path matches the extended regex
   <test.agr>     run a single test file (when no command is given)
   --             end option parsing
-Environment: LANG_BIN (command), CONFIG (build/$CONFIG/lang), REF=1.
+Environment: LANG_BIN (command), CONFIG (build/$CONFIG/aegir), REF=1.
 EOF
 }
 
@@ -117,19 +117,19 @@ if [ -n "${LANG_BIN:-}" ]; then
 elif [ -n "$CMD_PARTS" ]; then
     CMD=$CMD_PARTS
 elif [ -n "${CONFIG:-}" ]; then
-    if [ -x "$ROOT/build/$CONFIG/lang" ]; then
-        CMD="$ROOT/build/$CONFIG/lang"
+    if [ -x "$ROOT/build/$CONFIG/aegir" ]; then
+        CMD="$ROOT/build/$CONFIG/aegir"
     else
-        echo "tests/run-tests.sh: no executable at build/$CONFIG/lang" >&2
+        echo "tests/run-tests.sh: no executable at build/$CONFIG/aegir" >&2
         exit 2
     fi
 else
-    if [ -x "$ROOT/build/release/lang" ]; then
-        CMD="$ROOT/build/release/lang"
-    elif [ -x "$ROOT/build/debug/lang" ]; then
-        CMD="$ROOT/build/debug/lang"
+    if [ -x "$ROOT/build/release/aegir" ]; then
+        CMD="$ROOT/build/release/aegir"
+    elif [ -x "$ROOT/build/debug/aegir" ]; then
+        CMD="$ROOT/build/debug/aegir"
     else
-        echo "tests/run-tests.sh: no lang binary found (pass a command, set LANG_BIN, or build build/release/lang or build/debug/lang)" >&2
+        echo "tests/run-tests.sh: no aegir binary found (pass a command, set LANG_BIN, or build build/release/aegir or build/debug/aegir)" >&2
         exit 2
     fi
 fi

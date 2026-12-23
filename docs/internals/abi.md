@@ -155,8 +155,8 @@ exceptions (throwing exported/callback functions are `E0369`; wrappers trap
 
 `extern` functions are called directly in native builds; in the VM they trap
 `R0005` unless implemented as builtins. Host C links via
-`lang build --link <obj-or-lib>` passed to the C compiler driver without a
-shell. `lang verify` records every valid `extern` as a waiver with its
+`aegir build --link <obj-or-lib>` passed to the C compiler driver without a
+shell. `aegir verify` records every valid `extern` as a waiver with its
 signature (and rejects unjustified waivers).
 
 ## Machine-level conventions
@@ -172,13 +172,13 @@ bounds check. Struct copies are by-value C assignment; move-only values are
 never copied by generated code. Trap paths flush stdout and write stderr
 unbuffered before exiting 101.
 
-## Direct native backend ABI (x86-64 Linux)
+## Direct native backend ABI (x86-64 and ARM64 Linux)
 
-`--backend=native` emits SysV AMD64 ABI machine code directly from the
+`--backend=native` emits SysV AMD64 or AAPCS64 machine code directly from the
 verified bytecode v9 module and links with system `ld`, the system CRT objects
 (`crt1.o`/`Scrt1.o`, `crti.o`, `crtn.o`), the dynamic linker, `libc`, and
 optional `libpthread`, without invoking a C compiler or LLVM. Parameter and
-return classification follows the C ABI for every Aegir value: scalar
+return classification follows the C ABI for every Aegir value. On x86-64, scalar
 `bool`/integers/pointers/references/handles use INTEGER registers, `f32`/`f64`
 use SSE registers, `str`/slices use two INTEGER eightbytes, aggregates up to
 16 bytes classify each eightbyte as INTEGER/SSE (INTEGER wins on merge), and
@@ -187,6 +187,19 @@ interop with `extern "C"` declarations, `@repr(c)` exported structs/functions,
 and linked host objects (`--link`). Recursive aggregate values are
 pointer-sized boxed handles as in the C layout above; globals use `.data` for
 static scalar initializers and `.bss` for runtime-initialized values.
+
+On ARM64, homogeneous aggregates of one to four `f32` or `f64` leaves use
+consecutive SIMD registers, other aggregates up to 16 bytes use consecutive
+general registers, and larger ones are passed as a pointer to a caller-made
+copy and returned through `X8`. An aggregate that does not fit in the remaining
+registers of its class goes to the stack whole and closes that class. `X18` is
+never used. Thread-local runtime state is reached with initial-exec TLS.
+
+Stackful tasks may resume on another OS thread. ARM64 C compilers cache the
+thread pointer across calls, so runtime code that touches thread-local state
+after a task switch lives in functions that are never inlined
+(`RT_NOINLINE` in `rt.c`, `AEGIR_RT_TLS_INLINE` in `rt.h`). Exception, select,
+scope, and trap-frame state belongs to the task and moves with it.
 
 The runtime ABI version is 7. Additive out-of-line wrappers exist for the
 direct emitter (the C emitter inlines the header helpers):
@@ -208,7 +221,6 @@ section/symbol/relocation listing.
 Custom/non-C calling conventions remain rejected (`E0330`), and generic
 extern/export declarations remain syntactically rejected (`E0202`). All
 pointer/slice/string/callback/ownership C FFI mappings are accepted under the
-audited `unchecked` boundary above (`spec/ffi.md` §11). ARM64 direct
-machine-code codegen remains deferred (`spec/00-overview.md` §00.6); direct
-x86-64 machine-code codegen and direct bytecode→LLVM IR lowering are accepted,
-while the default C backend remains the portability/DWARF/debugger path.
+audited `unchecked` boundary above (`spec/ffi.md` §11). Direct
+x86-64/ARM64 machine-code codegen and direct bytecode→LLVM IR lowering are
+accepted, while the default C backend remains the portability/DWARF/debugger path.

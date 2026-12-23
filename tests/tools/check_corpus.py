@@ -62,35 +62,35 @@ for construct in ("import", "struct", "enum", "for (", "requires",
     if construct not in corpus_text:
         errors.append(f"tree-sitter corpus missing construct {construct!r}")
 
-# Editor configs must exist and wire `lang lsp` and tree-sitter/agr files.
+# Editor configs must exist and wire `aegir lsp` and tree-sitter/agr files.
 editor_files = {
-    "editors/README.md": ["lang lsp", "tree-sitter", "vim", "helix",
+    "editors/README.md": ["aegir lsp", "tree-sitter", "vim", "helix",
                           "vscode", "zed", "emacs", "lang.fmt.toml"],
-    "editors/vim/aegir.vim": ["lang", "lsp", "agr", "syntax"],
+    "editors/vim/aegir.vim": ["'aegir', 'lsp'", "agr", "syntax"],
     "editors/vim/ftdetect/aegir.vim": ["setfiletype aegir"],
     "editors/vim/ftplugin/aegir.vim": ["aegir.vim"],
     "editors/vim/syntax/aegir.vim": ["const", "f32", "f64", "loop", "do",
                                      "match", "unchecked", "drop", "goto",
                                      "<<=", ">>=", "=>", "->", "fn",
                                      "throw", "try", "catch"],
-    "editors/vim/README.md": ["lang lsp", "tree-sitter", "syntax/aegir.vim"],
-    "editors/helix/languages.toml": ["name = \"aegir\"", "lang", "lsp"],
-    "editors/helix/README.md": ["lang lsp", "tree-sitter"],
+    "editors/vim/README.md": ["aegir lsp", "tree-sitter", "syntax/aegir.vim"],
+    "editors/helix/languages.toml": ["name = \"aegir\"", "command = \"aegir\"", "lsp"],
+    "editors/helix/README.md": ["aegir lsp", "tree-sitter"],
     "editors/vscode/package.json": ["aegir", "agr", "language-server",
                                     "aegir.serverPath"],
-    "editors/vscode/README.md": ["lang lsp", "tree-sitter"],
+    "editors/vscode/README.md": ["aegir lsp", "tree-sitter"],
     "editors/vscode/syntaxes/aegir.tmLanguage.json": [
         "const", "f32", "f64", "loop", "do", "match", "unchecked", "drop",
         "goto", "<<=", ">>=", "=>", "->", "fn", "throw", "try", "catch",
     ],
     "editors/zed/extension.toml": ["aegir"],
-    "editors/zed/languages/aegir/config.toml": ["lang", "lsp"],
-    "editors/zed/README.md": ["lang lsp", "tree-sitter"],
+    "editors/zed/languages/aegir/config.toml": ["command = \"aegir\"", "lsp"],
+    "editors/zed/README.md": ["aegir lsp", "tree-sitter"],
     "editors/emacs/aegir-mode.el": ["const", "f32", "f64", "loop", "do",
                                     "match", "unchecked", "drop", "goto",
                                     "<<=", ">>=", "=>", "->", "fn",
-                                    "throw", "try", "catch", "lang", "lsp"],
-    "editors/emacs/README.md": ["lang lsp", "Eglot", "lang.fmt.toml"],
+                                    "throw", "try", "catch", "aegir lsp"],
+    "editors/emacs/README.md": ["aegir lsp", "Eglot", "lang.fmt.toml"],
 }
 for rel, needles in editor_files.items():
     req(ROOT / rel, needles)

@@ -12,5 +12,5 @@ brackets = [
 ]
 
 [language_server.aegir-lsp]
-command = "lang"
+command = "aegir"
 args = ["lsp", "--stdio"]

@@ -56,6 +56,7 @@ typedef enum XSymType {
     XSYM_TYPE_NOTYPE = 0,
     XSYM_TYPE_OBJECT = 1,
     XSYM_TYPE_FUNC = 2,
+    XSYM_TYPE_SECTION = 3,
     XSYM_TYPE_TLS = 6
 } XSymType;
 
@@ -64,15 +65,28 @@ typedef enum XSymVis {
     XSYM_VIS_HIDDEN = 2
 } XSymVis;
 
+typedef enum X64Machine {
+    X64_MACHINE_X86_64 = 0,
+    X64_MACHINE_AARCH64 = 1
+} X64Machine;
+
+typedef enum X64FixupKind {
+    X64_FIXUP_REL32 = 0,     /* x86-64 rel32 field */
+    X64_FIXUP_A64_B26 = 1,   /* AArch64 B/BL */
+    X64_FIXUP_A64_B19 = 2,   /* AArch64 B.cond/CBNZ */
+    X64_FIXUP_A64_LEA32 = 3  /* AArch64 MOVZ+MOVK, relative to offset - 4 */
+} X64FixupKind;
+
 typedef struct X64Fixup {
     size_t offset;   /* offset of the 4-byte displacement field in .text */
     uint32_t label;  /* internal label id */
+    X64FixupKind kind;
 } X64Fixup;
 
 typedef struct X64Reloc {
     size_t offset;   /* offset of the 4-byte field in .text (section offset) */
     uint32_t sym;    /* symbol id (before final ordering) */
-    uint32_t type;   /* R_X86_64_* */
+    uint32_t type;   /* R_X86_64_* or R_AARCH64_* */
     int64_t addend;
 } X64Reloc;
 
@@ -90,6 +104,12 @@ typedef struct X64Label {
     size_t offset;
     bool bound;
 } X64Label;
+
+typedef struct X64LineRow {
+    size_t text_offset;
+    uint32_t line;
+    uint32_t col;
+} X64LineRow;
 
 typedef struct X64Asm {
     uint8_t *text;
@@ -117,11 +137,23 @@ typedef struct X64Asm {
     X64Reloc *relocs;
     size_t nrelocs;
     size_t relocs_cap;
+    X64LineRow *lines;
+    size_t nlines;
+    size_t lines_cap;
+    char *debug_file;
+    X64Machine machine;
+    uint32_t frame_size;  /* AArch64: open frame size below X29 */
+    bool long_branches;   /* AArch64: see a64_set_long_branches */
+    bool flags_fp;        /* AArch64: last flag setter was FCMP */
     bool failed;
 } X64Asm;
 
 void x64_init(X64Asm *a);
 void x64_free(X64Asm *a);
+
+/* Debug line info (deterministic DWARF v4 .debug_line). */
+void x64_set_debug_file(X64Asm *a, const char *path);
+void x64_debug_line(X64Asm *a, uint32_t line, uint32_t col);
 
 /* Labels and symbols. */
 uint32_t x64_new_label(X64Asm *a);
@@ -140,6 +172,12 @@ uint32_t x64_tls_sym(X64Asm *a, const char *name, const void *data,
 /* Finalize the relocatable ELF64 object. Caller owns *out. */
 bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
                        const char **err);
+
+/* Record an internal label fixup or an external relocation at a .text
+ * offset (used by the instruction encoders). */
+void x64_add_fixup(X64Asm *a, size_t off, uint32_t label, X64FixupKind kind);
+void x64_add_reloc(X64Asm *a, size_t off, uint32_t sym, uint32_t type,
+                   int64_t addend);
 
 /* Raw emission helpers (little-endian). */
 void x64_emit_u8(X64Asm *a, uint8_t v);
@@ -161,6 +199,8 @@ void x64_tls_addr(X64Asm *a, XReg dst, uint32_t sym);
 /* GPR / memory moves and arithmetic. Memory operands use [base + disp32]. */
 void x64_push(X64Asm *a, XReg reg);
 void x64_pop(X64Asm *a, XReg reg);
+/* push rbp; mov rbp, rsp; sub rsp, frame_size */
+void x64_enter_frame(X64Asm *a, uint32_t frame_size);
 void x64_leave(X64Asm *a);
 void x64_ret(X64Asm *a);
 void x64_mov_rr(X64Asm *a, bool is64, XReg dst, XReg src);

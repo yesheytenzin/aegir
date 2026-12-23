@@ -24,7 +24,7 @@ import tempfile
 import threading
 import time
 
-LANG = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "build/release/lang").resolve())
+LANG = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "build/release/aegir").resolve())
 PASS = 0
 FAIL = 0
 
@@ -295,7 +295,7 @@ def run_file_protocol_tests(td: pathlib.Path) -> None:
                   r.returncode == 1 and "E0346" in r.stderr
                   and "hash verification" in r.stderr, r.stderr)
 
-    # Failed `lang update` keeps the existing lock untouched (rollback).
+    # Failed `aegir update` keeps the existing lock untouched (rollback).
     app_r = make_app(td / "file", regurl, "rollback")
     r = run([LANG, "build"], cwd=app_r)
     check("rollback_initial_build", r.returncode == 0, r.stderr)

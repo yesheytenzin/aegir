@@ -1,11 +1,11 @@
 #!/bin/sh
 # Direct machine-code native backend tests: conformance, determinism, no-CC
 # toolchain checks, ELF output, runtime/FFI interop, and diagnostics.
-# Usage: run_native_backend_tests.sh [lang-binary]
+# Usage: run_native_backend_tests.sh [aegir-binary]
 set -u
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
-LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/lang}}
+LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/aegir}}
 case "$LANG_BIN" in
     /*) ;;
     *) LANG_BIN="$PWD/$LANG_BIN" ;;
@@ -20,11 +20,17 @@ fail() { FAIL=$((FAIL + 1)); echo "FAIL native-backend/$1${2:+: $2}"; }
 ARCH=$(uname -m 2>/dev/null || echo unknown)
 OS=$(uname -s 2>/dev/null || echo unknown)
 
-if [ "$OS" != "Linux" ] || { [ "$ARCH" != "x86_64" ] && [ "$ARCH" != "amd64" ]; }; then
+case "$ARCH" in
+    x86_64|amd64) HOST_MACHINE="Advanced Micro Devices X86-64" ;;
+    aarch64|arm64) HOST_MACHINE="AArch64" ;;
+    *) HOST_MACHINE="" ;;
+esac
+
+if [ "$OS" != "Linux" ] || [ -z "$HOST_MACHINE" ]; then
     "$LANG_BIN" build --backend=native "$ROOT/examples/tour/hello.agr" -o "$TMP/unsupported" \
         > "$TMP/unsupported.out" 2> "$TMP/unsupported.err"
     rc=$?
-    if [ "$rc" = "1" ] && grep -qi "x86-64 Linux host" "$TMP/unsupported.err"; then
+    if [ "$rc" = "1" ] && grep -qi "x86-64 or AArch64 Linux host" "$TMP/unsupported.err"; then
         pass unsupported-host-diagnostic
     else
         fail unsupported-host-diagnostic "rc=$rc $(cat "$TMP/unsupported.err")"
@@ -116,12 +122,58 @@ else
 fi
 if command -v readelf >/dev/null 2>&1; then
     if readelf -h "$TMP/obj1" 2>/dev/null | grep -q "REL (Relocatable file)" && \
-       readelf -h "$TMP/obj1" 2>/dev/null | grep -q "Advanced Micro Devices X86-64"; then
-        pass object-elf64-x86-64
+       readelf -h "$TMP/obj1" 2>/dev/null | grep -q "$HOST_MACHINE"; then
+        pass object-elf64-host-machine
     else
-        fail object-elf64-x86-64
+        fail object-elf64-host-machine
     fi
 fi
+
+# 4b. Either target can be emitted on any host, deterministically.
+for spec in "x86_64-linux:3e00" "aarch64-linux:b700"; do
+    target=${spec%%:*}
+    machine=${spec##*:}
+    "$LANG_BIN" build --target="$target" --emit=obj "$HELLO" > "$TMP/$target.1" 2> "$TMP/$target.err"
+    "$LANG_BIN" build --target "$target" --backend=native --emit=obj "$HELLO" > "$TMP/$target.2" 2>/dev/null
+    got=$(od -An -tx1 -j18 -N2 "$TMP/$target.1" 2>/dev/null | tr -d ' \n')
+    if [ "$got" = "$machine" ] && cmp -s "$TMP/$target.1" "$TMP/$target.2"; then
+        pass "target-object-$target"
+    else
+        fail "target-object-$target" "e_machine=$got $(head -1 "$TMP/$target.err")"
+    fi
+    "$LANG_BIN" build --target="$target" --emit=asm "$HELLO" > "$TMP/$target.asm1" 2>/dev/null
+    "$LANG_BIN" build --target="$target" --emit=asm "$HELLO" > "$TMP/$target.asm2" 2>/dev/null
+    if grep -q '^\.text' "$TMP/$target.asm1" && cmp -s "$TMP/$target.asm1" "$TMP/$target.asm2"; then
+        pass "target-asm-$target"
+    else
+        fail "target-asm-$target"
+    fi
+    if command -v readelf >/dev/null 2>&1; then
+        readelf --debug-dump=decodedline "$TMP/$target.1" > "$TMP/$target.lines" 2> "$TMP/$target.lerr"
+        if grep -q "hello.agr" "$TMP/$target.lines" && [ ! -s "$TMP/$target.lerr" ]; then
+            pass "target-debug-line-$target"
+        else
+            fail "target-debug-line-$target" "$(head -1 "$TMP/$target.lerr")"
+        fi
+    fi
+done
+"$LANG_BIN" build --target=riscv64-linux --emit=obj "$HELLO" > "$TMP/badt.out" 2> "$TMP/badt.err"
+rc=$?
+if [ "$rc" = "2" ] && [ ! -s "$TMP/badt.out" ] && grep -q "riscv64-linux" "$TMP/badt.err"; then
+    pass target-unknown-diagnostic
+else
+    fail target-unknown-diagnostic "rc=$rc $(head -1 "$TMP/badt.err")"
+fi
+case "$HOST_MACHINE" in AArch64) OTHER=x86_64-linux ;; *) OTHER=aarch64-linux ;; esac
+for backend in c native; do
+    "$LANG_BIN" build --backend=$backend --target=$OTHER "$HELLO" -o "$TMP/cross" > /dev/null 2> "$TMP/cross.err"
+    rc=$?
+    if [ "$rc" = "1" ] && [ ! -e "$TMP/cross" ] && grep -q "cross-target native linking is not supported" "$TMP/cross.err"; then
+        pass "target-cross-link-diagnostic-$backend"
+    else
+        fail "target-cross-link-diagnostic-$backend" "rc=$rc $(head -1 "$TMP/cross.err")"
+    fi
+done
 "$LANG_BIN" build --emit=obj "$HELLO" > "$TMP/obj3" 2>/dev/null
 if cmp -s "$TMP/obj1" "$TMP/obj3"; then pass object-emit-default-backend; else fail object-emit-default-backend; fi
 "$LANG_BIN" build --backend=native --emit=c "$HELLO" > "$TMP/native_emit_c" 2>/dev/null

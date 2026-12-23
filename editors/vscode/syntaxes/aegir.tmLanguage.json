@@ -3,7 +3,6 @@
   "scopeName": "source.aegir",
   "fileTypes": ["agr"],
   "patterns": [
-    { "name": "comment.line.triple-slash.aegir", "match": "///.*$" },
     { "name": "comment.line.double-slash.aegir", "match": "//.*$" },
     { "name": "comment.block.aegir", "begin": "/\\*", "end": "\\*/" },
     {

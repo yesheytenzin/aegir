@@ -52,16 +52,23 @@ callee-local storage.
   * a call argument whose parameter type is the non-Copy type,
   * a `return v;` expression,
   * an expression statement evaluating/discarding a non-Copy variable value.
-  After a move, the source variable's binding is in the **moved** state and
-  MUST NOT be used as a value, read through a field access, borrowed, or
-  matched (`E0401` at the use). Reading a field (`p.x`) does **not** move `p`
-  because fields are Copy scalars. Passing/reading a Copy scalar never moves.
+  After a whole-value move, the source variable's binding is in the **moved**
+  state and MUST NOT be used as a value, read through a field access,
+  borrowed, or matched (`E0401` at the use). Moving a non-Copy field out of a
+  local struct marks only that field moved (field-level partial move, §07.10);
+  sibling unmoved fields remain readable and movable, while reading or moving
+  the moved field, or using/borrowing/matching the whole struct while any
+  field is moved, is `E0401`. Reading a Copy field (`p.x`) does **not** move
+  `p`. Passing/reading a Copy scalar never moves.
 * **Reinitialization:** assigning a new value to a moved variable (with a
-  compatible type) is valid and resets the binding to the unmoved state. The
+  compatible type) is valid and resets the binding (and all field-move bits)
+  to the unmoved state. Assigning to a moved field `p.f = v;` is valid when
+  `p` itself is not whole-moved and clears only field `f`'s moved bit (once
+  all moved fields are reinitialized, the whole struct is unmoved again). The
   target of an assignment may be moved before assignment; the move check
   applies to the RHS and to reading the target as an lvalue place (a direct
-  local target is not read; a field target reads the base as a place and
-  requires the base not moved, `E0401`).
+  local target is not read; a field target requires the base not whole-moved,
+  `E0401`).
 * **Self-assignment and aliasing:** `p = p;` for a non-Copy struct consumes the
   right-hand side (marking `p` moved) and immediately reinitializes the same
   binding, resulting in an allowed no-op; structurally, values are never
@@ -120,8 +127,9 @@ only in mutable reference types `&mut T` and mutable borrow expressions
   initialized by either:
   * a borrow expression `&x`/`&mut x` whose operand is a non-reference local
     variable of type `T` (the reference aliases that local variable; its
-    borrow is a **lexical borrow** active until the end of the enclosing
-    lexical scope of the new binding, including nested blocks), or
+    borrow is a **lexical borrow** released after the binding's last use in
+    the enclosing block under the non-lexical lifetime rules below, or at
+    block exit when unused or pinned), or
   * a shared reference place expression of the exact same type `&T` — a
     shared reference variable, shared-reference field `s.r`, array element
     `a[i]`, or dereference of a shared-reference-typed place — provided its
@@ -172,16 +180,16 @@ only in mutable reference types `&mut T` and mutable borrow expressions
     reference-containing value through any reference-typed base or pointee
     (`*p = S { r: ... }`, `p.r = ...` where `p` is a reference) is `E0408`,
     because the target storage is outside the current frame. Moving a
-    non-Copy field out of a local aggregate containing references moves the
-    whole root binding (`E0401` on later use); moving out of a reference is
-    `E0407`.
+    non-Copy field out of a local aggregate tracks that field's move state
+    individually (§07.10) while still rejecting whole-binding use/borrow while
+    any field is moved (`E0401`); moving out of a reference is `E0407`.
   * **Match:** matching a local enum containing references borrows it shared
     for the arm duration. Payload bindings of reference/aggregate type inherit
     the scrutinee origin and lifetime bounds; binding a payload whose type
     contains a mutable reference is `E0402` because the scrutinee is
     shared-borrowed.
-  * **Drops, `defer`, FFI, and Send/Share:** a drop-managed struct (a `drop`
-    declaration) cannot contain references directly or transitively (`E0349`),
+  * **Drops, `defer`, FFI, and Send/Share:** a drop-managed type (§07.9)
+    cannot contain references directly or transitively (`E0349`),
     so no destructor can observe a dead referent. Plain (non-drop) aggregates
     containing references have no destructor and require no drop glue.
     `defer` bodies cannot reference non-Copy outer aggregates (including
@@ -244,18 +252,43 @@ temporary lifetimes:
   its enclosing statement. A borrow used as the condition of `if`/`while` ends
   before the branch/body executes. A match scrutinee shared borrow (below)
   lasts for the arm checking/body of that match.
-* A borrow expression used to initialize a reference local is a **lexical
-  borrow** of its target and stays active until the end of the enclosing
-  lexical scope (block) of the reference local, regardless of the last use of
-  the local; nested blocks end their lexical borrows before the enclosing
-  scope continues. All shared/mutable conflict rules below apply to lexical
-  borrows exactly as to temporary borrows: a shared reference local allows
-  direct reads of its target but blocks assignment, move, and `&mut`; a mutable
-  reference local blocks all direct reads, assignments, moves, and borrows of
-  its target while it is in scope. Access through the reference local itself
-  (`*r`, `r.x`, passing `r` as a reborrow) remains allowed. Multiple shared
-  lexical borrows of the same target may coexist; any mutable borrow requires
-  no other active borrow of the target.
+* A borrow expression used to initialize a reference local (or promoted into
+  a local aggregate/slice/consumed mutable capability owned by that local)
+  creates a **lexical borrow** of its target subject to **non-lexical
+  lifetime (NLL) release**:
+  * Before checking a block's statements, the checker scans subsequent
+    statements in that block (respecting inner shadowing) to find the last
+    statement index `j > d` that references each borrow-capable local declared
+    at statement `d`. If the local is used inside a loop statement at index
+    `j`, `last_use[d]` is that loop statement, so the borrow remains active
+    for the entire loop and is released only after the loop completes.
+  * Transitive initialization propagates bottom-up: if local `d` is referenced
+    in the initializer of a later local `d2` whose type can hold references
+    (reference, slice, named aggregate, or projection), `last_use[d]` extends
+    to at least `last_use[d2]`, and pinning `d2` pins `d`. Assigning a
+    reference-containing RHS to another binding pins borrows owned by
+    reference-containing locals in the RHS.
+  * After statement `i` finishes (and after temporary borrows are cleared),
+    any lexical borrow owned by a local declared in the current block whose
+    `release_after_stmt <= i` is released.
+  * **Pinned (full-scope) borrows:** a borrow stays active until the end of
+    its enclosing lexical block when:
+    * the owning local has **no uses** after its declaration (`last_use[d] == d`),
+      preserving lexical rejection of unused conflicting bindings;
+    * the owning local is referenced inside a `defer` body;
+    * the enclosing function contains any `goto` or label statement;
+    * the borrow has no single owning local (such as scoped `spawn` borrows,
+      `for`-initializer bindings, match scrutinee borrows, or promotion
+      during assignment).
+  * Nested blocks always release their remaining lexical borrows before the
+    enclosing scope continues. All shared/mutable conflict rules below apply
+    while a borrow is active: a shared reference local allows direct reads of
+    its target but blocks assignment, move, and `&mut`; a mutable reference
+    local blocks all direct reads, assignments, moves, and borrows of its
+    target while active. Access through the reference local itself (`*r`,
+    `r.x`, passing `r` as a reborrow) remains allowed. Multiple shared
+    borrows of the same target may coexist; any mutable borrow requires no
+    other active borrow of the target.
 * While a **shared** borrow of `x` is active:
   * direct reads of `x` (including field reads) are allowed;
   * assigning to `x` or a field of `x`, moving `x`, or creating a mutable
@@ -276,8 +309,9 @@ temporary lifetimes:
   `&mut T` and `f` takes two `&mut T` parameters is `E0402` at the second
   argument. Passing a borrow expression `&mut x` twice in the same call
   (`f(&mut x, &mut x)`) is likewise `E0402` at the second `&`.
-* A match statement borrows its local enum scrutinee **shared** for the
-  duration of checking all arms: assignment to the scrutinee in any arm is
+* A match borrows its local enum scrutinee **shared** for the duration of
+  checking all arms, unless an arm binds a drop-managed payload, in which case
+  it moves the scrutinee (§05.12). While borrowed: assignment to the scrutinee in any arm is
   `E0403`; a `&mut` borrow or conflicting mutable view is `E0402`; reading the
   scrutinee and matching it again after the match are allowed.
 * Borrow conflict positions: `E0402` is reported at the offending `&` token
@@ -308,9 +342,12 @@ conservative merge rules:
   pre-existing variable is moved if it was moved in either branch (or the
   absent else branch preserves the pre-state). New bindings declared inside a
   branch are out of scope after it.
-* **`match`:** each arm starts from the move state at match entry (scrutinee
-  is not moved); after the match, a pre-existing variable is moved if it was
-  moved in any arm. Pattern bindings are fresh Copy locals in that arm's scope.
+* **`match`:** each arm starts from the move state at match entry plus any
+  moves made by the guards of earlier arms (the scrutinee is moved only when
+  an arm binds a drop-managed payload, §05.12); after the match, a
+  pre-existing variable is moved if it was moved in any arm or guard. Pattern
+  bindings are fresh locals in that arm's scope and cannot be moved by the
+  arm's guard (`E0401`).
 * **`while` / `for` / `loop` / `do ... while`:** a non-Copy variable declared
   before the loop (including parameters and locals visible at the loop
   condition; for `for`, also the initializer-declared variables' outer
@@ -333,7 +370,7 @@ are intentionally conservative for loops and branches.
 ## §07.4 Cost model (M2)
 
 Semantic costs (verified bytecode VM and the native C backend implement these
-semantics; `lang build` emits plain C11, links `librt`, and relies on the
+semantics; `aegir build` emits plain C11, links `librt`, and relies on the
 system C compiler for inlining/optimization; checked arithmetic helpers are
 inline and only trap on defined conditions):
 
@@ -478,10 +515,10 @@ arrays of Copy scalars (§03.1, §03.15). Move semantics extend structurally:
   size/construction depth and is rejected with `E0328` at the field/payload
   type token that closes the cycle. Generic instantiation depth beyond 32
   remains `E0343`.
-* Because drop-managed types cannot be stored directly or transitively in
-  fields/payloads (`E0349`), a recursive aggregate cannot be drop-managed
-  (placing a `drop Type` on a recursive struct's cycle makes its own recursive
-  field `E0349`); no implicit recursive drop glue is generated.
+* A recursive aggregate cannot be drop-managed: declaring `drop` on a type of
+  the cycle, or storing a drop-managed value anywhere in it, is `E0349` at the
+  field or payload type that closes the cycle. Destruction therefore has a
+  depth fixed at compile time.
 * Recursive aggregates obey the same conservative field-move rule as nested
   non-Copy fields: reading a recursive aggregate field in a consuming context
   moves the field and marks the root binding moved (`E0401`); Copy scalar
@@ -499,23 +536,29 @@ arrays of Copy scalars (§03.1, §03.15). Move semantics extend structurally:
 ## §07.9 Destructors (`drop`) and deterministic RAII
 
 * **Declaration.** A top-level `drop Type { ... }` declares the destructor for
-  a non-generic user struct `Type` (`drop_decl`; §07.9). At most one `drop`
-  declaration per type exists; duplicates, non-struct targets, and generic
-  targets are `E0349` at the target type token. The body is typechecked as a
+  a user struct `Type` (`drop_decl`; §07.9). `drop[T] Type[T] { ... }` declares
+  it for every instance of a generic struct: the header names each type
+  parameter of the struct once, in order, with no bounds (`E0349` otherwise),
+  and specialised destructors do not exist. At most one `drop` declaration per
+  type exists; duplicates, non-struct targets, and a non-generic `drop` naming
+  a generic struct are `E0349` at the target type token. The body is typechecked as a
   `void` function with one implicit value parameter `self: Type`; fields are
   read as `self.field`, staying within the function is allowed, and moving
   `self` (passing it by value or returning it) is `E0349`. Destructor bodies
-  may call ordinary functions, builtins, and contract clauses; they may not be
-  generic and cannot be called explicitly from source.
-* **Drop-managed types.** A struct with a `drop` declaration is drop-managed.
-  Drop-managed values may be locals, parameters, and return values, but are
-  rejected directly or transitively (nested struct/enum/array fields,
-  generic instantiations, and recursive self-fields) as struct field/enum
-  payload types (`E0349`) so no implicit recursive drop glue allocates or
-  hides work. A drop-managed struct also cannot contain reference fields
-  directly or transitively (`E0349`), so a destructor cannot observe a
-  referent destroyed earlier in reverse declaration order. A moved-out field
-  of a drop-managed value is likewise rejected (`E0349`).
+  may call ordinary functions, builtins, and contract clauses, and cannot be
+  called explicitly from source. A body may replace a field (`self.f = v`
+  destroys the old field value first), but replacing `self` as a whole is
+  `E0349` when the struct's fields own destructors.
+* **Drop-managed types.** A struct with a `drop` declaration is drop-managed,
+  and so is every struct or enum that stores a drop-managed value in a field or
+  payload, directly or transitively, including generic instantiations such as
+  `Option[Res]`. Drop-managed values may be locals, parameters, return values,
+  fields, and payloads; they remain rejected as `chan`/`mutex` payloads
+  (`E0349`) and array elements (`E0343`). A drop-managed type cannot contain
+  references directly or transitively (`E0349`), so a destructor cannot observe
+  a referent destroyed earlier in reverse declaration order, and cannot be
+  recursive (`E0349`, §07.8). Moving a field out of a drop-managed value is
+  likewise rejected (`E0349`).
 * **Destruction points (source-level semantics).** Destruction is
   deterministic and happens exactly once for every still-live owned value:
   * on normal scope exit (block end, `unchecked` block end, function return,
@@ -542,33 +585,62 @@ arrays of Copy scalars (§03.1, §03.15). Move semantics extend structurally:
   * temporary values of a drop-managed type produced by a discarded
     expression statement are destroyed at the end of that statement;
   * a move into a parameter transfers ownership; the callee destroys the
-    parameter, never the caller.
+    parameter, never the caller;
+  * assigning a drop-managed field (`x.f = v`, through a local, a `&mut`
+    reference, or a global) evaluates `v`, destroys the old field value, then
+    stores the new one;
+  * a `match` that owns its scrutinee (§05.12) destroys the payloads its arm
+    bound, last binding first, at the end of the arm, or the whole scrutinee
+    if the arm bound none of them.
+* **Order within a value.** A struct's own `drop` body runs first, then its
+  drop-managed fields are destroyed in reverse declaration order, on every exit
+  from the body. An enum destroys the drop-managed payloads of its active
+  variant in reverse order.
 * **Implementation/cost model.** Lowering allocates one hidden `bool` drop
   flag local per drop-managed local/parameter (zero-initialized stack slot)
   and emits guarded destructor calls at the destruction points above using
   ordinary `CALL`/conditional-branch bytecode (no new opcode or bytecode
   format change). Each destruction is O(1) plus the destructor body; no
   allocation, boxing, reference counting, or tracing GC is introduced.
-* **No field drop glue.** Because drop-managed values are excluded from
-  aggregate fields/payloads, aggregate destruction never recurses; users
-  release handle fields (`buf_free`, `mutex_unlock`, etc.) explicitly in their
-  destructor body. `stdlib/sync`'s `MutexGuard` demonstrates RAII for a Copy
+* **Field and payload destruction.** A struct's destructor destroys its own
+  drop-managed fields. For a struct without a `drop` declaration, and for an
+  enum, that owns drop-managed values, the compiler appends one hidden function
+  that destroys them; programs without `drop` declarations contain none.
+  Handle fields without a destructor (`buf`, `mutex`, ...) are still released
+  explicitly in a destructor body (`buf_free`, `mutex_unlock`, etc.). `stdlib/sync`'s `MutexGuard` demonstrates RAII for a Copy
   mutex handle.
 
 ## §07.10 Move-out of aggregate fields
 
 Reading a non-Copy struct field in a value-consuming context (`T x = p.f;`,
-argument, return, assignment RHS, or discarded expression) moves the field
-out of the aggregate. For soundness and deterministic drop semantics the
-current model is intentionally conservative: moving out a field of a local
-variable marks the whole root binding moved (so any later use of the root or
-its fields is `E0401`, and it cannot be moved inside a loop per §07.3).
+argument, return, assignment RHS, or discarded expression) moves only that
+field out of the aggregate (**field-level partial move**). Each local struct
+binding tracks a per-field move bitmask (`1u << field_index` for up to 16
+fields, plus a whole-binding bit `1u << 16`):
+
+* Moving field `f` sets bit `1u << f`. Sibling fields whose bits remain `0`
+  may still be read, moved, or reassigned.
+* Reading or moving a field whose bit is set, or accessing any field of a
+  whole-moved struct, reports `E0401`.
+* Using the struct binding as a whole (value move, borrow `&p`/`&mut p`,
+  `match`, or deref lvalue) while **any** field bit or the whole-binding bit
+  is set reports `E0401`.
+* Assigning to a moved field (`p.f = val;`) is allowed as long as `p` is not
+  whole-moved and clears bit `1u << f`; once all moved field bits are cleared,
+  the whole binding is unmoved again. Assigning to the whole binding
+  (`p = val;`) clears the entire bitmask.
+* Control-flow merges (`if`, `match`, `select`, `try`/`catch`) combine move
+  bitmasks with bitwise OR so a field moved on any path is treated as moved
+  after the merge. Moving a field out of an outer binding inside a loop or
+  across a backward `goto` remains `E0401` (§07.3); moving while the root is
+  borrowed remains `E0402`.
+
 Moving a field out of a reference (`&T`/`&mut T`) is `E0407`; moving a field
 out of a drop-managed struct is `E0349`; nested/indirect field roots other
 than a local variable identifier are `E0407`. Copy-scalar fields (`bool`,
 integers, `f32`/`f64`, `str`, handles, arrays of Copy scalars) never move the
 aggregate.
-The reference interpreter applies the same compile-time checks.
+The reference interpreter applies the same compile-time checks in lockstep.
 
 ## §07.11 Unchecked boundary, waivers, and audit
 
@@ -580,10 +652,10 @@ The reference interpreter applies the same compile-time checks.
 * An annotation starting with `waiver:` names an approved waiver id in
   `spec/unchecked-waivers.toml` (`id`, `path`, `reason`, optional `owner`;
   schema 1). Inline `proof:`/`invariant:` annotations are self-contained
-  proofs/invariants; `lang audit` reports every site with its location,
+  proofs/invariants; `aegir audit` reports every site with its location,
   annotation, classification (`annotation` vs `waiver` vs `missing-waiver`),
   and validity.
-* `lang audit [paths...] [--json] [--waivers <path>]` scans `.agr` files or
+* `aegir audit [paths...] [--json] [--waivers <path>]` scans `.agr` files or
   directories deterministically, reports all `unchecked` sites, and exits 1
   when any site has an empty/invalid annotation or a `waiver:` id missing
   from the registry or whose registered path does not match the file
@@ -668,7 +740,7 @@ The reference interpreter applies the same compile-time checks.
   `add` perform sequentially consistent word operations on `*mut i64`
   locations (null traps `R0014`); `ptr_addr`/`ptr_from_addr` round-trip
   addresses as `u64`. All raw allocation/address/atomic builtins require a
-  lexical `unchecked` block (`E0368` outside) and are reported by `lang audit`.
+  lexical `unchecked` block (`E0368` outside) and are reported by `aegir audit`.
 * **Cost model.** Slice indexing/range/len and `slice_len` are O(1) checked
   operations (one bounds compare, no allocation/copy); borrowing `&arr` is O(1)
   (no copy of elements); a slice literal is O(count) element stores plus one
@@ -676,6 +748,6 @@ The reference interpreter applies the same compile-time checks.
   assignment copies one element; raw pointer cast/arithmetic/dereference/store
   is O(1) plus explicit null/offset checks (no allocation, borrow-count, or
   hidden copy); all pointer operations remain confined to audited `unchecked`
-  blocks (`lang audit` reports every site; the checked-in stdlib has the 3
+  blocks (`aegir audit` reports every site; the checked-in stdlib has the 3
   `buf_free` boundary sites plus the annotated `collections::lockfree`
   raw-node sites, all with inline invariant annotations/waivers).

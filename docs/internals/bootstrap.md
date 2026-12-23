@@ -24,9 +24,9 @@ bootstrap/
 bootstrap/stage0/README.md pin/upgrade policy
 
 build/<config>/            isolated lanes (default BOOT_CONFIG=release)
-  stage0/lang              host compiler copied after pin verification
+  stage0/aegir              host compiler copied after pin verification
   stage1/langc             stage0 compiles bootstrap/ via --backend=native
-                           (direct x86-64 ELF64 + system ld; no host C compiler)
+                           (direct ELF64 + system ld; no host C compiler)
   stage2/bootstrap.c       C emitted by stage1 for bootstrap/
   stage2/langc             stage2 compiled from stage2/bootstrap.c (host cc)
   fixpoint/bootstrap.c     C emitted by stage2 (must equal stage2/bootstrap.c)
@@ -82,7 +82,7 @@ function bodies keep originating AST spans. A diff is a compiler/determinism
 bug: inspect `diff -u build/<cfg>/stage2/bootstrap.c
 build/<cfg>/fixpoint/bootstrap.c`, reduce with `--emit`-style direct invocation
 of `langc` on a minimal program, compare host vs self-hosted diagnostics/output
-(`lang run` as semantic oracle), and fix the compiler. Never blindly update a
+(`aegir run` as semantic oracle), and fix the compiler. Never blindly update a
 golden to accept a fixpoint diff.
 
 Debugging tips:
@@ -102,8 +102,8 @@ The supported subset stdlib (`stdlib/prelude`, `stdlib/io`, `stdlib/testing`,
 `stdlib/os`, `stdlib/core`, `stdlib/math`, `stdlib/text/string`, and
 `stdlib/collections/{vec,map,set}`) is compiled through both host and
 stage1/stage2 via `tests/bootstrap/cases/stdlib_subset.agr` and
-`tests/bootstrap/cases/stdlib_generics.agr`; host `lang fmt --check`, `lang
-lint`, and `lang doc --check` also cover those modules. Subset conformance
+`tests/bootstrap/cases/stdlib_generics.agr`; host `aegir fmt --check`, `aegir
+lint`, and `aegir doc --check` also cover those modules. Subset conformance
 cases (`hello`, arithmetic, arrays/for, strings, nested structs, structs, os
 channels, stdlib subset, generic prelude/Result `?` propagation, collections,
 generic/trait/bounds/method-dispatch conformance, enums/`match`, contracts,
@@ -135,7 +135,7 @@ attributes, `defer`/`for` contracts, forward prototypes, loop forms, and
 `<message>` begins with the registered base message from
 `spec/diagnostics.md` (an optional `: <detail>` suffix may differ from the
 host). Rejection exits 1, writes nothing to stdout, and stage1/stage2 stderr is
-byte-identical. `make selfhost-test` also runs `lang check` on each invalid
+byte-identical. `make selfhost-test` also runs `aegir check` on each invalid
 case and requires the host to report the same code, span, and base message
 (or, for `bootstrap-host-accepts`, requires the host to accept it). Covered
 codes: lexical `E0101`–`E0107`; syntax `E0201`–`E0205`; semantic
@@ -230,7 +230,7 @@ reserved identifiers, error propagation, trait/generic constraints, and
 attributes, plus `defer`/`for` contract/global/prototype host-accepts fixtures
 (`tests/bootstrap/cases/ref_locals.agr`, `ref_returns.agr`,
 `tests/conformance/memory/{ref_locals,borrows,moves,field_move}.agr`). Host
-tooling (`lang verify`, `fmt`, `lint`, `doc`, `test`, `lsp`, package commands)
+tooling (`aegir verify`, `fmt`, `lint`, `doc`, `test`, `lsp`, package commands)
 is not self-hosted; package codes `E0345`/`E0346` are not applicable to `langc`.
 
 ## Host compiler retirement criteria (not yet met)

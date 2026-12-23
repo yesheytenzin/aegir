@@ -16,7 +16,7 @@ conflicting Send/Share impl, `E0441` invalid thread-local declaration), and
 no traps, lint warnings, or prelude items. Runtime ABI bumps to 7 with
 additive runtime entry points; bytecode remains v9 with an additive global
 `BC_GLOBAL_TLS` flag. `stdlib/collections::lockfree` adds eight annotated
-`unchecked` sites reported by `lang audit` (total 11 sites: 10 annotated,
+`unchecked` sites reported by `aegir audit` (total 11 sites: 10 annotated,
 1 waived). `deferred.concurrency_advanced` is narrowed to forced preemption of
 pure-compute task loops and distributed/remote task surfaces; detailed
 justification is recorded in `spec/budgets.toml`.
@@ -34,6 +34,11 @@ justification is recorded in `spec/budgets.toml`.
 | Prelude stdlib items | 0 | 8 | 8 | 22 | 22 |
 | Stdlib declarations | 0 | 88 | 88 | 114 | tracked |
 | Feature rows (accepted / deferred) | - | 195 / 18 | 205 / 18 | 328 / 3 (331 total) | tracked |
+
+The ARM64 target of the direct backend (`--target=aarch64-linux`) adds no rows,
+keywords, productions, builtins, diagnostics, or traps: it extends
+`backend.native_machine` and narrows `deferred.self_hosting` to full-language
+self-hosting and full host C compiler retirement.
 
 The direct machine-code backend slice adds accepted feature rows
 `backend.native_machine` (direct x86-64 Linux bytecode→ELF64 machine-code

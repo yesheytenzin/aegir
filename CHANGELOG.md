@@ -3,8 +3,47 @@
 All notable changes to Aegir are documented here. Versions use
 `MAJOR.MINOR.PATCH-mN` pre-1.0; see `docs/internals/release-process.md`.
 
+### Changed
+
+- The command is now `aegir` (`aegir run`, `aegir build`, ...), built as
+  `build/<config>/aegir`; it was `lang`. Usage and error output use the new
+  name (`aegir: error: ...`). `build/<config>/lang` remains as a link to it.
+  `lang.toml`, `lang.lock`, `lang.fmt.toml`, and the `LANG_*` environment
+  variables keep their names. Entries below use the old command name.
+
 ### Added
 
+- Compositional and generic destructors (`memory.drop_raii`): structs and enums
+  may store drop-managed values (`Option[Res]`, nested structs, generic
+  containers) and become drop-managed themselves; fields and active payloads
+  are destroyed after the type's own `drop` body, last first. `drop[T] Box[T]
+  { ... }` declares a destructor for a generic struct. Assigning a drop-managed
+  field destroys the old value. A `match` that binds a drop-managed payload
+  takes ownership of a named local scrutinee.
+  * **Stricter checks:** a match guard can no longer move a pattern binding,
+    and an outer variable moved in a guard is now moved for the following arms
+    (`E0401`); both previously allowed one value to be used twice. Recursive
+    drop-managed types, references inside them, and replacing `self` while its
+    fields own destructors are `E0349`.
+- ARM64 target for the direct machine-code backend (`backend.native_machine`):
+  `--backend=native` works on ARM64 Linux hosts, and
+  `lang build --target=x86_64-linux|aarch64-linux --emit=obj|asm` emits either
+  target on any host. Linking for another target is an exit-1 error. x86-64
+  output is unchanged. `make native-arm64-test` runs the ARM64 output under QEMU
+  and compares it with x86-64. Linking and running on ARM64 hardware has not
+  been tested outside CI.
+- Fixed runtime state of async tasks: pending exceptions, `select` and scope
+  nesting, and trap frames belonged to the OS thread, so tasks that shared a
+  worker could see each other's exceptions or trap with a false nesting
+  overflow, and on ARM64 a task resumed on another worker could use the wrong
+  thread's state. The state now belongs to the task.
+- Fixed `detach` of a thread that had already failed with an exception: the
+  uncaught-exception trap (`R0015`) was lost, and it now traps exactly once.
+- Documentation comments are plain `//` lines directly above a declaration, for
+  `lang doc`, LSP hover, and `@deprecated`. `///` has no special meaning; the
+  standard library now uses `//`.
+- The language server no longer reports a missing `main` (`E0315`) in library
+  files.
 - Error-values completion slice (first-class function values/closures,
   cross-thread exception propagation/backtraces, Option/custom `?`, and `From`
   error conversion): completes every remaining `deferred.error_values` item

@@ -1,6 +1,6 @@
 # Aegir M5 — Canonical Style and Formatter
 
-M4 defines a single canonical source style implemented by `lang fmt` and the
+M4 defines a single canonical source style implemented by `aegir fmt` and the
 LSP formatter. Formatting is deterministic, idempotent, comment-preserving,
 parse-only (no type checking), and never changes token meaning.
 
@@ -58,6 +58,6 @@ parse-only (no type checking), and never changes token meaning.
   body/statement. `defer` is emitted as a block item (`defer stmt;` or
   `defer { ... }`) at the current indent.
 * Formatting is idempotent: `fmt(fmt(x)) == fmt(x)`, and a second pass changes
-  nothing. `lang fmt --check` reports files whose canonical form differs
+  nothing. `aegir fmt --check` reports files whose canonical form differs
   without writing them (unified diff on stdout, exit 1); parse errors write
-  nothing and exit 1. `lang fmt` writes atomically only when content changes.
+  nothing and exit 1. `aegir fmt` writes atomically only when content changes.

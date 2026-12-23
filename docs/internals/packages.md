@@ -10,7 +10,7 @@ boundaries.
 1. `pkg_prepare(input, opts, ctx, ...)` locates `lang.toml` in the input's
    directory or the current directory. Without a manifest it enters
    **single-file mode** (no package cache, no dependency roots) so
-   `lang run file.agr` remains zero-setup; native single-file builds use the
+   `aegir run file.agr` remains zero-setup; native single-file builds use the
    separate content-addressed object cache in the driver
    (`docs/internals/pipeline.md`, `spec/tooling.md` §17.11).
 2. Manifest parsing is a strict bounded TOML-subset parser (1 MiB file, 1023
@@ -54,11 +54,11 @@ boundaries.
    `[[package]]` entries with name, version, source, source locator
    `path`/`git`+`rev`/`registry`+`checksum`(+`signature`), `hash` tree hash,
    `interface`, features). Existing locks must match byte-for-byte; `--locked`
-   additionally requires existence. `lang update`/`add`/`remove`/`fetch`/
-   `vendor` regenerate the lock atomically. `lang audit` checks lock
+   additionally requires existence. `aegir update`/`add`/`remove`/`fetch`/
+   `vendor` regenerate the lock atomically. `aegir audit` checks lock
    consistency plus vendor checksums and symlink absence.
 6. If a `vendor` tree exists, tree hashes are verified against the resolved
-   lock hash; mismatches fail `E0346` before compilation. `lang vendor`
+   lock hash; mismatches fail `E0346` before compilation. `aegir vendor`
    refuses symlinks and skips `build`, `vendor`, `.git`; it writes
    `vendor/checksums.txt`. `--offline` resolves remote dependencies from
    `vendor/<name>` (or the local source cache) using the matching lock entry.
@@ -108,7 +108,7 @@ resolution, deterministic binaries, and cache-key/cache-hit correctness.
 
 ## Content-addressed executable cache
 
-In package mode, `lang build` / `lang run --release` computes a SHA-256 key
+In package mode, `aegir build` / `aegir run --release` computes a SHA-256 key
 over compiler version, compiler executable identity, selected compiler
 (`$CC` or `$LLVM_CC`/`clang`) identity and `--version`, `rt.h` hash, IR
 version, runtime ABI version, target, backend name, LTO flag, PGO

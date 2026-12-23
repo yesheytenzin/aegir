@@ -1,12 +1,12 @@
 #!/bin/sh
-# lang fix / deprecation codemod tests: deterministic rules, --check dry-run,
+# aegir fix / deprecation codemod tests: deterministic rules, --check dry-run,
 # --json schema, --rule filtering, idempotence, atomic preflight skip, and
 # shared lint --fix structured-fix behavior.
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 PYTHON=${PYTHON:-python3}
-LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/lang}}
+LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/aegir}}
 LANG_BIN=$(CDPATH= cd -- "$(dirname -- "$LANG_BIN")" && pwd)/$(basename "$LANG_BIN")
 cd "$ROOT"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/aegir-fix.XXXXXX")
@@ -108,7 +108,7 @@ check_rc type-error-skip 1 "$LANG_BIN" fix "$TMP/untouched2.agr" "$TMP/badtype.a
 if grep -q "E0304" "$TMP/err" && cmp -s "$TMP/untouched2.agr" "$TMP/mig.orig"; then pass type-error-no-partial-write; else fail type-error-no-partial-write; fi
 check_rc unreadable 2 "$LANG_BIN" fix "$TMP/does-not-exist.agr"
 
-# Shared structured-fix machinery: lang lint --fix applies the W0200 fix.
+# Shared structured-fix machinery: aegir lint --fix applies the W0200 fix.
 cp tests/conformance/lint/w0200_deprecated.agr "$TMP/lintfix.agr"
 check_rc lint-fix-w0200 0 "$LANG_BIN" lint "$TMP/lintfix.agr" --fix
 if grep -q "chan_create" "$TMP/lintfix.agr" && "$LANG_BIN" lint "$TMP/lintfix.agr" >/dev/null 2>&1; then pass lint-fix-w0200-clean; else fail lint-fix-w0200-clean; fi

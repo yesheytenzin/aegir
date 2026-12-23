@@ -5,7 +5,7 @@ set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 cd "$ROOT"
-LANG_BIN=${LANG_BIN:-$ROOT/build/release/lang}
+LANG_BIN=${LANG_BIN:-$ROOT/build/release/aegir}
 CC=${CC:-cc}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/aegir-platform.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
@@ -92,7 +92,7 @@ fi
 if [ "$("$LANG_BIN" version --json)" = '{"schema_version":1,"version":"0.6.0-m5","compiler":"aegir 0.6.0-m5"}' ]; then
     pass version-json
 else
-    fail version-json "unexpected lang version --json output"
+    fail version-json "unexpected aegir version --json output"
 fi
 
 echo "platform-test: $PASS passed, $FAIL failed"

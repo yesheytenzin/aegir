@@ -1,14 +1,14 @@
 # 0008: Backend Strategy (Default C Emitter, Optional LLVM Tiering, and Deferrals)
 
-- **Status:** Accepted (implemented direct x86-64 Linux machine-code backend `--backend=native` with deterministic `--emit=obj|asm` and system-`ld` linking without a C compiler; direct verified-bytecode→LLVM IR lowering for `--emit=llvm`/`--backend=llvm`, deterministic LLVM IR goldens, cross-package/module LTO for package builds, and opt-in C LTO/PGO flags; ARM64 codegen, SSA/CFG IR migration, LLVM-native PGO, and full host-C-compiler retirement remain deferred)
+- **Status:** Accepted (implemented direct x86-64/ARM64 Linux machine-code backend `--backend=native` with deterministic `--emit=obj|asm` and system-`ld` linking without a C compiler; direct verified-bytecode→LLVM IR lowering for `--emit=llvm`/`--backend=llvm`, deterministic LLVM IR goldens, cross-package/module LTO for package builds, and opt-in C LTO/PGO flags; SSA/CFG IR migration, LLVM-native PGO, and full host-C-compiler retirement remain deferred)
 - **Author(s):** Aegir maintainers (production-track RFC set)
-- **Date:** 2026-12-21 (backend-tiering implementation update recorded 2026-12-21; direct x86-64 machine-code backend update recorded 2026-12-22)
+- **Date:** 2026-12-21 (backend-tiering implementation update recorded 2026-12-21; direct x86-64 machine-code backend update recorded 2026-12-22; ARM64 target recorded 2026-12-24)
 - **Feature matrix row:** `backend.native_aot`, `backend.native_machine`, `backend.direct_llvm`, `backend.cross_package_lto`, `backend.llvm_tier`, `backend.lto_pgo`, `tooling.native_emit`, `tooling.optimizer`, `tooling.runtime`, `tooling.cli_build`, `tooling.timing_json`, `tooling.fuzz_property_bench`, `security.suite`; deferred row `deferred.self_hosting`
 - **Affects:** internals / CLI / runtime / IR / codegen / performance / security
 
 ## Summary
 
-Aegir's default development path is the verified bytecode VM (`lang run`), and
+Aegir's default development path is the verified bytecode VM (`aegir run`), and
 its default release backend is the deterministic C11 emitter compiled by the
 host C compiler (`cc -O2`) with the `librt` runtime. The typed bytecode/module
 version 9 is the single semantic contract: it is verified before execution,
@@ -26,7 +26,7 @@ with no C intermediate; package builds with `--lto` compile deterministic
 dependency/root per-module units (C or direct LLVM IR) and link them with
 full LTO bitcode/objects, and opt-in C PGO driver flags (`--pgo-generate`,
 `--pgo-use`) are implemented without replacing the default C path. ARM64
-direct codegen, SSA/CFG IR migration, LLVM-native PGO, and full
+direct codegen was accepted on 2026-12-24 (see below). SSA/CFG IR migration, LLVM-native PGO, and full
 host-C-compiler retirement (default C path, stage0 source build, stage2
 bootstrap C compile) remain
 **deferred**, and no optional tier may replace the default C path without a
@@ -53,20 +53,20 @@ the invariants any optional backend must satisfy.
 Use the VM for fast checks/runs and the default native path for release:
 
 ```sh
-lang run prog.agr              # verified bytecode v9 on the dev VM
-lang build prog.agr            # default release: deterministic C11 + cc -O2 + librt
-lang build prog.agr --emit=c   # inspect deterministic generated C (no cc)
-lang build prog.agr --emit=ir  # deterministic bytecode v9 disassembly
-lang build prog.agr --emit=proof
-lang build prog.agr --backend=native    # direct x86-64 machine code + ld (no C compiler)
-lang build prog.agr --emit=obj          # deterministic ELF64 object preview
-lang build prog.agr --emit=asm          # deterministic native assembly listing
-lang build prog.agr --backend=llvm      # optional direct-IR LLVM tier (never default)
-lang build prog.agr --emit=llvm         # deterministic direct LLVM IR (no toolchain)
-lang build prog.agr --lto               # opt-in -flto compile+link (multi-unit in packages)
-lang build pkg/ --lto                   # cross-package/module LTO units + link
-lang build prog.agr --pgo-generate=dir  # instrumented native build
-lang build prog.agr --pgo-use=dir       # profile-guided native build
+aegir run prog.agr              # verified bytecode v9 on the dev VM
+aegir build prog.agr            # default release: deterministic C11 + cc -O2 + librt
+aegir build prog.agr --emit=c   # inspect deterministic generated C (no cc)
+aegir build prog.agr --emit=ir  # deterministic bytecode v9 disassembly
+aegir build prog.agr --emit=proof
+aegir build prog.agr --backend=native    # direct x86-64 machine code + ld (no C compiler)
+aegir build prog.agr --emit=obj          # deterministic ELF64 object preview
+aegir build prog.agr --emit=asm          # deterministic native assembly listing
+aegir build prog.agr --backend=llvm      # optional direct-IR LLVM tier (never default)
+aegir build prog.agr --emit=llvm         # deterministic direct LLVM IR (no toolchain)
+aegir build prog.agr --lto               # opt-in -flto compile+link (multi-unit in packages)
+aegir build pkg/ --lto                   # cross-package/module LTO units + link
+aegir build prog.agr --pgo-generate=dir  # instrumented native build
+aegir build prog.agr --pgo-use=dir       # profile-guided native build
 ```
 
 For a program such as:
@@ -79,7 +79,7 @@ i32 main() {
 }
 ```
 
-both `lang run` and `lang build`/`./build/release/prog` print `3` and exit 0.
+both `aegir run` and `aegir build`/`./build/release/prog` print `3` and exit 0.
 Arithmetic overflow, division by zero, bounds, contracts, and assertions trap
 identically (exact `runtime error[R####]` first line, exit 101) across VM,
 reference interpreter, and native; native grows source-located frames with
@@ -126,7 +126,7 @@ Options a user can rely on:
 * `-v`/`-v --json` exposes deterministic stage timings and final-module
   elided/retained overflow/division/bounds counts; optimizer pass failures are
   fail-closed internal `E0000` diagnostics naming phase/pass/function.
-* Direct ARM64 codegen, SSA/CFG IR migration, and LLVM-native PGO profile
+* SSA/CFG IR migration, and LLVM-native PGO profile
   formats are not available and never run on the default path; the direct
   x86-64 machine-code backend, direct verified-bytecode→LLVM IR lowering, and
   cross-package/module package LTO are implemented opt-in tiers, and the
@@ -149,7 +149,7 @@ CLI options are in [`docs/reference/cli.md`](../reference/cli.md); bytecode
 version 9 and runtime ABI 7 are recorded in
 [`spec/version.md`](../../spec/version.md) §V.1.
 
-1. **Pipeline and CLI.** `lang check` stops after semantic analysis. `lang
+1. **Pipeline and CLI.** `aegir check` stops after semantic analysis. `aegir
    build` lowers the typed AST to the typed module/bytecode version 9, verifies
    it (`bc_verify`; failure is `E0000`), optimizes at level ≥1 (default `-O2`;
    `--release` implies `-O2`; verifier before and after every pass), emits
@@ -161,7 +161,7 @@ version 9 and runtime ABI 7 are recorded in
    inputs (repeatable ≤16) in a second explicit-argv invocation, and
    atomically installs the executable (temp output + rename). Default output
    is `build/<config>/<stem>` (`debug` for `-O0`, otherwise `release`) or
-   `-o <path>`. `lang run --release` builds through this pipeline into a
+   `-o <path>`. `aegir run --release` builds through this pipeline into a
    temporary directory, runs it, forwards exit status, and cleans up.
    Observables (stdout bytes, stderr bytes, exit code) must agree across VM,
    reference interpreter, and native, except the documented VM/reference
@@ -211,7 +211,7 @@ version 9 and runtime ABI 7 are recorded in
    depth; contracts always remain runtime-checked. Analysis capacity is bounded
    (128 locals, 64 stack slots, 2,000,000 state cells, bounded fixpoint
    iterations); over-limit functions keep all checks. Final-module elided/
-   retained counts are exposed by `lang build -v` and `-v --json`.
+   retained counts are exposed by `aegir build -v` and `-v --json`.
    Expensive passes (loop-invariant code motion, broader cross-function
    inlining, SSA GVN, auto-vectorization, slot-capacity elision across
    aggregate alias state) are deferred.
@@ -224,8 +224,8 @@ version 9 and runtime ABI 7 are recorded in
    emitted IR with `clang`/`$LLVM_CC`); optional `--lto` (host `-flto`, with
    deterministic per-module compilation units for package builds) and C-only
    PGO (`--pgo-generate=<dir>`, `--pgo-use=<dir>`; opt-in, off by default);
-   direct x86-64 machine-code generation (`--backend=native`; accepted,
-   opt-in) and ARM64 direct codegen (deferred, highest cost). Any
+   direct x86-64 and ARM64 machine-code generation (`--backend=native`;
+   accepted, opt-in). Any
    non-default backend/tier must: (a) consume the same verified `BcModule`
    after verified optimizer passes; (b) re-run the IR verifier and preserve
    checked helpers/traps for every unproven operation, emitting proof-backed
@@ -292,16 +292,20 @@ version 9 and runtime ABI 7 are recorded in
    Linking uses system `ld` with discovered CRT objects, dynamic linker, and
    libc/libpthread (no `cc`/`gcc`/`clang`); `CC=/bin/false` and a
    C-compiler-free `PATH` work; missing linker/CRT/libc/`librt.a` and
-   unsupported hosts (non-x86-64 Linux) report explicit exit-1 diagnostics.
+   unsupported hosts report explicit exit-1 diagnostics.
    Output is deterministic (fixed encodings/section/symbol ordering, no
    timestamps/temp paths, `--build-id=none`, stable `gen.o` staging) across
    fresh and cached builds; `--emit=obj|asm` are deterministic inspection
-   modes. The backend is opt-in; ARM64 direct codegen remains deferred.
+   modes. The backend is opt-in.
+8. **ARM64 machine-code target** (accepted 2026-12-24). The same emitter source
+   is compiled for a second target with an A64 encoder and AAPCS64 argument
+   placement, so both targets share one lowering of every operation, check,
+   and trap. `--target=x86_64-linux|aarch64-linux` selects it; either can be
+   emitted anywhere, and linking needs a host of that architecture.
 
 ### Deferred items and open policy decisions
 
-Explicitly **not implemented/accepted** today: ARM64 direct machine-code
-generation, SSA/CFG IR migration and expensive global analyses,
+Explicitly **not implemented/accepted** today: SSA/CFG IR migration and expensive global analyses,
 cross-package inlining/LTO beyond the accepted package unit partition/link,
 LLVM-native PGO/sample-profile formats, translation validation of every
 IR/optimizer transformation, distributed/remote caches, and full-language
@@ -311,10 +315,10 @@ LLVM IR lowering (`--emit=llvm`, `--backend=llvm`), cross-package/module
 package LTO, and opt-in C LTO/PGO flags (`--lto`, `--pgo-generate`,
 `--pgo-use`) **are implemented** and documented in
 [`backend-tiering.md`](../internals/backend-tiering.md) and CLI docs;
-`deferred.self_hosting` now retains only full-language self-hosting, full
-host-C-compiler retirement, and ARM64 direct codegen, while
-[`spec/00-overview.md`](../../spec/00-overview.md) §00.6 likewise lists ARM64
-direct codegen, aggressive optimizations/SSA passes, and distributed/remote
+`deferred.self_hosting` now retains only full-language self-hosting and full
+host-C-compiler retirement, while
+[`spec/00-overview.md`](../../spec/00-overview.md) §00.6 likewise lists
+aggressive optimizations/SSA passes, and distributed/remote
 caches; the default C backend, stage0 source build, and stage2 bootstrap C
 compile still require a host C compiler. The production scope's explicit
 post-1.0 deferrals also include tracing GC (RFC
@@ -324,9 +328,8 @@ thread-local state/stackful preemption/pointer lock-free nodes (RFC
 [0006](0006-concurrency.md)), none of which may be introduced by a backend
 change. Policy decisions requiring maintainer sign-off before future RFCs:
 
-* Whether/when to add direct ARM64 machine-code lowering (trigger criteria,
-  verification/trap-layout obligations, self-hosting budgets). The accepted
-  direct x86-64 backend emits deterministic ELF64 and links with system
+* Whether to support cross-target linking (sysroot and `librt.a` discovery).
+  The accepted direct backend emits deterministic ELF64 and links with system
   `ld`/CRT/libc without a C compiler; the accepted direct LLVM IR lowering
   keeps deterministic textual IR, complete runtime ABI/trap/exception/drop/
   pointer/concurrency lowering, DWARF line metadata, and `--trap-frames`
@@ -337,9 +340,7 @@ change. Policy decisions requiring maintainer sign-off before future RFCs:
   Accepted C PGO flags omit DWARF to keep artifacts reproducible across caches
   and temp directories; debugger sessions use default C or direct-LLVM tier
   builds.
-* ARM64 direct codegen trigger criteria and verification/trap-layout
-  obligations (x86-64 Linux direct codegen is now accepted; ARM64 hosts
-  return an explicit unsupported-host diagnostic). Full host-C-compiler
+* Full host-C-compiler
   retirement remains gated on the default C backend, stage0 source build, and
   stage2 bootstrap C compile as documented in `spec/bootstrap.md` §19.5–§19.6.
 * SSA/CFG IR migration and bytecode version bump (cache/artifact invalidation,
@@ -406,8 +407,7 @@ backends cannot bypass verified IR; no check is disabled for speed.
 * **Direct x86-64/ARM64 codegen now** — x86-64 Linux direct codegen is now
   accepted (`--backend=native`) to remove the host C compiler from the
   direct build/link and stage0→stage1 bootstrap path with deterministic
-  ELF64 output; ARM64 remains deferred because of implementation and
-  maintenance cost. The default C backend still provides host optimization,
+  ELF64 output, and ARM64 followed by sharing its emitter. The default C backend still provides host optimization,
   portability, and DWARF debugger support.
 * **Enable PGO/LTO by default** — rejected: non-deterministic profiles and
   longer builds; users can emit C and use host toolchain optimization, or use
@@ -444,8 +444,7 @@ snapshots detect unintended drift
 `--link`, `-v`, `--json`, `--emit=llvm`, `--backend=llvm`, `--lto`,
 `--pgo-generate`, `--pgo-use`) are additive/stable-tier; any further
 `--backend` or PGO/LTO flag requires its own RFC, spec/CLI/docs updates,
-deterministic-artifact rules, and migration notes. ARM64 direct codegen
-remains deferred and is not an accepted flag; the default C path stays
+deterministic-artifact rules, and migration notes. The default C path stays
 whole-program deterministic C, while the direct x86-64 machine-code backend,
 direct LLVM IR lowering, and package LTO are additive opt-in tiers. Emitted
 C/IR/LLVM text remain compatible with prior M2–M5 builds after

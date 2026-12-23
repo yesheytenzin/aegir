@@ -9,6 +9,8 @@ import Aegir.Optimize
 import Aegir.Certificate
 import Aegir.StackVerify
 import Aegir.Ownership
+import Aegir.Wave2Ownership
+import Aegir.Wave2Optimize
 
 #print axioms Aegir.compile_sound
 #print axioms Aegir.compile_fold_sound
@@ -26,3 +28,16 @@ import Aegir.Ownership
 #print axioms Aegir.Ownership.no_borrow_conflict
 #print axioms Aegir.Ownership.mut_borrow_unique
 #print axioms Aegir.Ownership.preservation
+#print axioms Aegir.Wave2Ownership.check_sound
+#print axioms Aegir.Wave2Ownership.nll_release_preserves_wf
+#print axioms Aegir.Wave2Ownership.partial_move_no_use_after_move
+#print axioms Aegir.Wave2Ownership.partial_move_sibling_safe
+#print axioms Aegir.Wave2Ownership.field_reinit_restores_live
+#print axioms Aegir.Wave2Ownership.no_borrow_conflict
+#print axioms Aegir.Wave2Optimize.refine_and_or_not_sound
+#print axioms Aegir.Wave2Optimize.and_false_unsound_counterexample
+#print axioms Aegir.Wave2Optimize.branch_fold_sound
+#print axioms Aegir.Wave2Optimize.phi_const_sound
+#print axioms Aegir.Wave2Optimize.licm_hoist_sound
+#print axioms Aegir.Wave2Optimize.sroa_sound
+#print axioms Aegir.Wave2Optimize.verify_cert_sound

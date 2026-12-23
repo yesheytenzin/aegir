@@ -21,8 +21,8 @@ import collections::vec;
 * Resolution for import path `a::b` tries, in order, under each search root:
   1. the directory containing the entry `.agr` file (for an in-memory/LSP
      buffer, the directory of its display path);
-  2. the standard library root (`$AEGIR_STDLIB`, or `<dir-of-lang>/../../stdlib`,
-     `<dir-of-lang>/../stdlib`, `<dir-of-lang>/stdlib` — the first existing
+  2. the standard library root (`$AEGIR_STDLIB`, or `<dir-of-aegir>/../../stdlib`,
+     `<dir-of-aegir>/../stdlib`, `<dir-of-aegir>/stdlib` — the first existing
      directory);
   3. each dependency package root supplied by the package manager, in
      deterministic sorted dependency-name order.
@@ -78,8 +78,8 @@ import collections::vec;
 
 ## §14.2 Prelude auto-import
 
-When the stdlib directory is available, every compilation (including `lang
-check`, `lang run`, `lang build`, `lang verify`, `lang lint`, and LSP analysis)
+When the stdlib directory is available, every compilation (including `aegir
+check`, `aegir run`, `aegir build`, `aegir verify`, `aegir lint`, and LSP analysis)
 auto-imports `stdlib/prelude.agr` before resolving entry imports, unless the
 entry itself is that file. The prelude declares:
 

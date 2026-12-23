@@ -23,7 +23,7 @@ compile_c() {
 }
 
 need_stage0() {
-    if [ ! -x "$DIR/stage0/lang" ] || [ ! -f "$DIR/librt.a" ]; then
+    if [ ! -x "$DIR/stage0/aegir" ] || [ ! -f "$DIR/librt.a" ]; then
         echo "bootstrap-build: stage0 missing; run 'make stage0'" >&2
         exit 1
     fi
@@ -34,10 +34,10 @@ do_stage1() {
     mkdir -p "$DIR/stage1"
     if [ "$BOOT_BACKEND" = "c" ]; then
         echo "bootstrap-build: stage1 (stage0 compiles bootstrap/ via C backend)"
-        "$DIR/stage0/lang" build bootstrap/main.agr -o "$DIR/stage1/langc"
+        "$DIR/stage0/aegir" build bootstrap/main.agr -o "$DIR/stage1/langc"
     else
         echo "bootstrap-build: stage1 (stage0 compiles bootstrap/ via --backend=$BOOT_BACKEND; no host C compiler)"
-        "$DIR/stage0/lang" build --backend="$BOOT_BACKEND" bootstrap/main.agr -o "$DIR/stage1/langc"
+        "$DIR/stage0/aegir" build --backend="$BOOT_BACKEND" bootstrap/main.agr -o "$DIR/stage1/langc"
     fi
     echo "bootstrap-build: stage1 -> $DIR/stage1/langc"
 }

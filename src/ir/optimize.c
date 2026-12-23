@@ -170,6 +170,16 @@ static bool pass_dce(const BcModule *mod, BcFunction *fn, OptStats *stats,
             return false;
         }
     }
+    if (out.len > 0u && !is_terminal((BcOp)out.items[out.len - 1u].op)) {
+        BcInstr last = out.items[out.len - 1u];
+        if (!cv_push(&out, BC_TRAP_INTERNAL, 0, 0, last.line, last.col, err)) {
+            free(reach);
+            free(stack);
+            free(map);
+            free(out.items);
+            return false;
+        }
+    }
     /* Map deleted jump targets forward to the next kept instruction. */
     for (i = 0; i < n; i++) {
         uint32_t j;
@@ -195,8 +205,14 @@ static bool pass_dce(const BcModule *mod, BcFunction *fn, OptStats *stats,
             }
         }
     }
+    if (out.len == n &&
+        memcmp(out.items, fn->code, (size_t)n * sizeof(BcInstr)) == 0) {
+        changed = false;
+    }
     if (changed) {
-        stats->removed += n - out.len;
+        if (n > out.len) {
+            stats->removed += n - out.len;
+        }
         free(fn->code);
         fn->code = out.items;
         fn->code_len = out.len;
@@ -923,6 +939,7 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
     CodeVec out = {NULL, 0, 0};
     uint32_t i;
     bool changed = false;
+    bool folded_branch = false;
     (void)mod;
     (void)check_elision;
     (void)stats;
@@ -960,6 +977,31 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
             changed = true;
             i += 2u;
             continue;
+        }
+        /* push bool const ; conditional jump folding */
+        if (opa == BC_PUSH_BOOL && i + 1u < n && !target[i + 1u]) {
+            BcInstr b = fn->code[i + 1u];
+            BcOp bop = (BcOp)b.op;
+            if (bop == BC_JMP_IF_FALSE || bop == BC_JMP_IF_TRUE) {
+                bool bval = (a.imm != 0u);
+                bool taken = (bop == BC_JMP_IF_TRUE) ? bval : !bval;
+                map[i] = (int32_t)out.len;
+                if (taken) {
+                    if (!cv_push(&out, BC_JMP, b.operand, 0, b.line, b.col,
+                                 err)) {
+                        goto fail;
+                    }
+                } else {
+                    if (!cv_push(&out, BC_NOP, 0, 0, b.line, b.col, err)) {
+                        goto fail;
+                    }
+                }
+                stats->folded++;
+                changed = true;
+                folded_branch = true;
+                i += 2u;
+                continue;
+            }
         }
         /* push const ; cast target */
         if (((opa >= BC_PUSH_I32 && opa <= BC_PUSH_BOOL) ||
@@ -1297,6 +1339,9 @@ static bool pass_peephole(BcModule *mod, BcFunction *fn, bool check_elision,
     }
     free(target);
     free(map);
+    if (folded_branch && !pass_dce(mod, fn, stats, err)) {
+        return false;
+    }
     (void)mod;
     return true;
 fail:
@@ -1842,7 +1887,147 @@ fail:
 }
 
 /* ------------------------------------------------------------------ */
-/* SSA-based constant propagation and dead-store elimination           */
+/* Shared pure/non-trapping instruction classification                 */
+/* ------------------------------------------------------------------ */
+
+static bool opt_scalar_type(const BcModule *mod, TypeId tid) {
+    TypeKind k;
+    if ((size_t)tid >= (size_t)mod->ntypes) {
+        return false;
+    }
+    k = (TypeKind)mod->types[tid].kind;
+    return k == TY_BOOL || k == TY_I32 || k == TY_I64 || k == TY_U32 ||
+           k == TY_U64 || k == TY_F32 || k == TY_F64 || k == TY_STR;
+}
+
+/* Strictly pure, unconditionally non-trapping opcodes eligible for
+ * multi-instruction dead-store slicing, GVN, and LICM.
+ * Never includes trapping ops (signed add/sub/mul/neg, div/mod, shl/shr,
+ * field_get, array_get, str_get, call*, contract_check, global_load, etc.). */
+static bool is_pure_nontrap_op(BcOp op, uint32_t *out_pops,
+                                uint32_t *out_pushes) {
+    uint32_t pops = 0;
+    uint32_t pushes = 0;
+    switch (op) {
+    case BC_NOP:
+        pops = 0; pushes = 0; break;
+    case BC_PUSH_I32: case BC_PUSH_I64: case BC_PUSH_U32: case BC_PUSH_U64:
+    case BC_PUSH_F32: case BC_PUSH_F64:
+    case BC_PUSH_BOOL: case BC_PUSH_STR:
+    case BC_LOAD:
+        pops = 0; pushes = 1; break;
+    case BC_NOT_BOOL:
+    case BC_BITNOT_I32: case BC_BITNOT_I64:
+    case BC_BITNOT_U32: case BC_BITNOT_U64:
+    case BC_NEG_F32: case BC_NEG_F64:
+    case BC_CAST:
+    case BC_SLICE_LEN:
+        pops = 1; pushes = 1; break;
+    case BC_ADD_U32: case BC_SUB_U32: case BC_MUL_U32:
+    case BC_ADD_U64: case BC_SUB_U64: case BC_MUL_U64:
+    case BC_AND_I32: case BC_AND_I64: case BC_AND_U32: case BC_AND_U64:
+    case BC_OR_I32:  case BC_OR_I64:  case BC_OR_U32:  case BC_OR_U64:
+    case BC_XOR_I32: case BC_XOR_I64: case BC_XOR_U32: case BC_XOR_U64:
+    case BC_ADD_F32: case BC_SUB_F32: case BC_MUL_F32: case BC_DIV_F32:
+    case BC_ADD_F64: case BC_SUB_F64: case BC_MUL_F64: case BC_DIV_F64:
+    case BC_EQ_I32: case BC_NE_I32: case BC_LT_I32: case BC_LE_I32:
+    case BC_GT_I32: case BC_GE_I32:
+    case BC_EQ_I64: case BC_NE_I64: case BC_LT_I64: case BC_LE_I64:
+    case BC_GT_I64: case BC_GE_I64:
+    case BC_EQ_U32: case BC_NE_U32: case BC_LT_U32: case BC_LE_U32:
+    case BC_GT_U32: case BC_GE_U32:
+    case BC_EQ_U64: case BC_NE_U64: case BC_LT_U64: case BC_LE_U64:
+    case BC_GT_U64: case BC_GE_U64:
+    case BC_EQ_BOOL: case BC_NE_BOOL:
+    case BC_EQ_STR: case BC_NE_STR:
+    case BC_LT_STR: case BC_LE_STR: case BC_GT_STR: case BC_GE_STR:
+    case BC_EQ_F32: case BC_NE_F32: case BC_LT_F32: case BC_LE_F32:
+    case BC_GT_F32: case BC_GE_F32:
+    case BC_EQ_F64: case BC_NE_F64: case BC_LT_F64: case BC_LE_F64:
+    case BC_GT_F64: case BC_GE_F64:
+        pops = 2; pushes = 1; break;
+    default:
+        return false;
+    }
+    if (out_pops != NULL) *out_pops = pops;
+    if (out_pushes != NULL) *out_pushes = pushes;
+    return true;
+}
+
+static bool is_commutative_pure_binop(BcOp op) {
+    switch (op) {
+    case BC_ADD_U32: case BC_MUL_U32:
+    case BC_ADD_U64: case BC_MUL_U64:
+    case BC_AND_I32: case BC_AND_I64: case BC_AND_U32: case BC_AND_U64:
+    case BC_OR_I32:  case BC_OR_I64:  case BC_OR_U32:  case BC_OR_U64:
+    case BC_XOR_I32: case BC_XOR_I64: case BC_XOR_U32: case BC_XOR_U64:
+    case BC_EQ_I32: case BC_NE_I32:
+    case BC_EQ_I64: case BC_NE_I64:
+    case BC_EQ_U32: case BC_NE_U32:
+    case BC_EQ_U64: case BC_NE_U64:
+    case BC_EQ_BOOL: case BC_NE_BOOL:
+    case BC_EQ_STR: case BC_NE_STR:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool pure_op_result_type(const BcModule *mod, const BcInstr *ins,
+                                TypeId *out_ty) {
+    BcOp op = (BcOp)ins->op;
+    switch (op) {
+    case BC_NOT_BOOL:
+    case BC_EQ_I32: case BC_NE_I32: case BC_LT_I32: case BC_LE_I32:
+    case BC_GT_I32: case BC_GE_I32:
+    case BC_EQ_I64: case BC_NE_I64: case BC_LT_I64: case BC_LE_I64:
+    case BC_GT_I64: case BC_GE_I64:
+    case BC_EQ_U32: case BC_NE_U32: case BC_LT_U32: case BC_LE_U32:
+    case BC_GT_U32: case BC_GE_U32:
+    case BC_EQ_U64: case BC_NE_U64: case BC_LT_U64: case BC_LE_U64:
+    case BC_GT_U64: case BC_GE_U64:
+    case BC_EQ_BOOL: case BC_NE_BOOL:
+    case BC_EQ_STR: case BC_NE_STR:
+    case BC_LT_STR: case BC_LE_STR: case BC_GT_STR: case BC_GE_STR:
+    case BC_EQ_F32: case BC_NE_F32: case BC_LT_F32: case BC_LE_F32:
+    case BC_GT_F32: case BC_GE_F32:
+    case BC_EQ_F64: case BC_NE_F64: case BC_LT_F64: case BC_LE_F64:
+    case BC_GT_F64: case BC_GE_F64:
+        *out_ty = (TypeId)TID_BOOL; return true;
+    case BC_BITNOT_I32:
+    case BC_AND_I32: case BC_OR_I32: case BC_XOR_I32:
+        *out_ty = (TypeId)TID_I32; return true;
+    case BC_BITNOT_I64:
+    case BC_AND_I64: case BC_OR_I64: case BC_XOR_I64:
+    case BC_SLICE_LEN:
+        *out_ty = (TypeId)TID_I64; return true;
+    case BC_BITNOT_U32:
+    case BC_ADD_U32: case BC_SUB_U32: case BC_MUL_U32:
+    case BC_AND_U32: case BC_OR_U32: case BC_XOR_U32:
+        *out_ty = (TypeId)TID_U32; return true;
+    case BC_BITNOT_U64:
+    case BC_ADD_U64: case BC_SUB_U64: case BC_MUL_U64:
+    case BC_AND_U64: case BC_OR_U64: case BC_XOR_U64:
+        *out_ty = (TypeId)TID_U64; return true;
+    case BC_NEG_F32:
+    case BC_ADD_F32: case BC_SUB_F32: case BC_MUL_F32: case BC_DIV_F32:
+        *out_ty = (TypeId)TID_F32; return true;
+    case BC_NEG_F64:
+    case BC_ADD_F64: case BC_SUB_F64: case BC_MUL_F64: case BC_DIV_F64:
+        *out_ty = (TypeId)TID_F64; return true;
+    case BC_CAST:
+        if (ins->operand >= mod->ntypes) {
+            return false;
+        }
+        *out_ty = (TypeId)ins->operand;
+        return opt_scalar_type(mod, *out_ty);
+    default:
+        return false;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* SSA-based constant propagation, copy propagation, and DSE           */
 /* ------------------------------------------------------------------ */
 
 static bool pass_ssa_cfg(const BcModule *mod, BcFunction *fn,
@@ -1855,6 +2040,8 @@ static bool pass_ssa_cfg(const BcModule *mod, BcFunction *fn,
     bool changed = false;
     uint8_t *del = NULL;
     uint32_t *map = NULL;
+    uint8_t *live = NULL;
+    uint32_t *cur_ver = NULL;
     CodeVec out;
     const char *dummy = NULL;
     memset(&cfg, 0, sizeof(cfg));
@@ -1873,6 +2060,7 @@ static bool pass_ssa_cfg(const BcModule *mod, BcFunction *fn,
     }
     have_cfg = true;
     have_ssa = true;
+    /* 1. SSA constant propagation (direct constants, copy chains, phis). */
     if (ssa.available && ssa.neligible > 0u && ssa.nversions > 0u) {
         uint32_t nv = ssa.nversions;
         uint8_t *kind = (uint8_t *)calloc((size_t)nv + 1u, 1u);
@@ -1882,6 +2070,7 @@ static bool pass_ssa_cfg(const BcModule *mod, BcFunction *fn,
         uint64_t *cimm = (uint64_t *)calloc((size_t)nv + 1u,
                                             sizeof(uint64_t));
         uint32_t pc;
+        bool const_changed = false;
         if (kind == NULL || cop == NULL || copnd == NULL || cimm == NULL) {
             free(kind);
             free(cop);
@@ -1904,21 +2093,71 @@ static bool pass_ssa_cfg(const BcModule *mod, BcFunction *fn,
             for (uint32_t v = 1u; v <= nv; v++) {
                 const IrSsaVersion *ver = &ssa.versions[v - 1u];
                 uint32_t src;
-                if (kind[v] != 0u || !ver->copy_valid) {
+                if (kind[v] != 0u) {
                     continue;
                 }
-                src = ver->copy_src_version;
-                if (src == 0u || src > nv || kind[src] == 0u) {
-                    continue;
+                if (ver->copy_valid) {
+                    src = ver->copy_src_version;
+                    if (src == 0u || src > nv || kind[src] == 0u) {
+                        continue;
+                    }
+                    if (!local_type_matches_push(fn, ver->slot,
+                                                 (BcOp)cop[src])) {
+                        continue;
+                    }
+                    kind[v] = 1;
+                    cop[v] = cop[src];
+                    copnd[v] = copnd[src];
+                    cimm[v] = cimm[src];
+                    progress = true;
+                } else if (ver->is_phi && ver->block < ssa.nblocks) {
+                    const IrSsaBlock *sb = &ssa.blocks[ver->block];
+                    const IrSsaPhi *phi = NULL;
+                    uint32_t pi;
+                    for (pi = 0; pi < sb->nphis; pi++) {
+                        if (sb->phis[pi].version == v) {
+                            phi = &sb->phis[pi];
+                            break;
+                        }
+                    }
+                    if (phi != NULL && phi->nincoming > 0u) {
+                        bool have_val = false;
+                        bool all_same = true;
+                        uint8_t c_op = 0;
+                        uint32_t c_opnd = 0;
+                        uint64_t c_imm = 0;
+                        for (pi = 0; pi < phi->nincoming; pi++) {
+                            uint32_t in_v = phi->incoming[pi];
+                            if (in_v == v) {
+                                continue;
+                            }
+                            if (in_v == 0u || in_v > nv || kind[in_v] == 0u) {
+                                all_same = false;
+                                break;
+                            }
+                            if (!have_val) {
+                                c_op = cop[in_v];
+                                c_opnd = copnd[in_v];
+                                c_imm = cimm[in_v];
+                                have_val = true;
+                            } else if (cop[in_v] != c_op ||
+                                       copnd[in_v] != c_opnd ||
+                                       cimm[in_v] != c_imm) {
+                                all_same = false;
+                                break;
+                            }
+                        }
+                        if (all_same && have_val &&
+                            local_type_matches_push(fn, ver->slot,
+                                                    (BcOp)c_op)) {
+                            kind[v] = 1;
+                            cop[v] = c_op;
+                            copnd[v] = c_opnd;
+                            cimm[v] = c_imm;
+                            progress = true;
+                        }
+                    }
                 }
-                if (!local_type_matches_push(fn, ver->slot, (BcOp)cop[src])) {
-                    continue;
-                }
-                kind[v] = 1;
-                cop[v] = cop[src];
-                copnd[v] = copnd[src];
-                cimm[v] = cimm[src];
-                progress = true;
             }
         }
         for (pc = 0; pc < fn->code_len; pc++) {
@@ -1950,13 +2189,14 @@ static bool pass_ssa_cfg(const BcModule *mod, BcFunction *fn,
             ins->operand = copnd[v];
             ins->imm = cimm[v];
             stats->const_propagated++;
+            const_changed = true;
             changed = true;
         }
         free(kind);
         free(cop);
         free(copnd);
         free(cimm);
-        if (changed) {
+        if (const_changed) {
             ir_cfg_destroy(&cfg);
             ir_ssa_destroy(&ssa);
             have_cfg = false;
@@ -1968,53 +2208,206 @@ static bool pass_ssa_cfg(const BcModule *mod, BcFunction *fn,
             have_ssa = true;
         }
     }
-    if (ssa.available && ssa.neligible > 0u) {
+    /* 2. SSA copy propagation (follow copy_valid chains with cycle guard). */
+    if (ssa.available && ssa.neligible > 0u && ssa.nversions > 0u) {
+        uint32_t nv = ssa.nversions;
+        uint32_t bi;
+        bool cp_changed = false;
+        cur_ver = (uint32_t *)malloc((size_t)ssa.neligible * sizeof(uint32_t));
+        if (cur_ver == NULL) {
+            *err = "out of memory in SSA copy propagation";
+            goto fail;
+        }
+        for (bi = 0; bi < cfg.nblocks; bi++) {
+            const IrCfgBlock *blk = &cfg.blocks[bi];
+            uint32_t pc;
+            if (!blk->reachable) {
+                continue;
+            }
+            memcpy(cur_ver, ssa.blocks[bi].entry_vers,
+                   (size_t)ssa.neligible * sizeof(uint32_t));
+            for (pc = blk->start_pc; pc <= blk->end_pc; pc++) {
+                BcInstr *ins = &fn->code[pc];
+                BcOp op = (BcOp)ins->op;
+                if (op == BC_LOAD) {
+                    uint32_t y = ins->operand;
+                    uint32_t v = ssa.instrs[pc].use_version;
+                    uint32_t root_v = v;
+                    uint32_t steps = 0;
+                    if (y >= ssa.nloc ||
+                        ssa.slot_index[y] >= ssa.neligible ||
+                        v == 0u || v > nv) {
+                        continue;
+                    }
+                    while (root_v > 0u && root_v <= nv && steps < nv) {
+                        const IrSsaVersion *rv = &ssa.versions[root_v - 1u];
+                        uint32_t next_v;
+                        if (!rv->copy_valid) {
+                            break;
+                        }
+                        next_v = rv->copy_src_version;
+                        if (next_v == 0u || next_v > nv || next_v == root_v) {
+                            break;
+                        }
+                        root_v = next_v;
+                        steps++;
+                    }
+                    if (steps < nv && root_v != v &&
+                        root_v > 0u && root_v <= nv) {
+                        uint32_t root_slot = ssa.versions[root_v - 1u].slot;
+                        if (root_slot != y && root_slot < ssa.nloc) {
+                            uint32_t rei = ssa.slot_index[root_slot];
+                            if (rei < ssa.neligible &&
+                                fn->local_types[root_slot] ==
+                                    fn->local_types[y] &&
+                                cur_ver[rei] == root_v) {
+                                ins->operand = root_slot;
+                                stats->copies_removed++;
+                                cp_changed = true;
+                                changed = true;
+                            }
+                        }
+                    }
+                } else if (op == BC_STORE) {
+                    uint32_t s = ins->operand;
+                    if (s < ssa.nloc) {
+                        uint32_t ei = ssa.slot_index[s];
+                        uint32_t dv = ssa.instrs[pc].def_version;
+                        if (ei < ssa.neligible && dv > 0u) {
+                            cur_ver[ei] = dv;
+                        }
+                    }
+                }
+            }
+        }
+        free(cur_ver);
+        cur_ver = NULL;
+        if (cp_changed) {
+            ir_cfg_destroy(&cfg);
+            ir_ssa_destroy(&ssa);
+            have_cfg = false;
+            have_ssa = false;
+            if (!ir_cfg_build(mod, fn, &cfg, &ssa, err)) {
+                return false;
+            }
+            have_cfg = true;
+            have_ssa = true;
+        }
+    }
+    /* 3. Transitive dead-phi & multi-instruction pure dead-store elimination. */
+    if (ssa.available && ssa.neligible > 0u && ssa.nversions > 0u) {
         uint32_t n = fn->code_len;
-        uint32_t pairs = 0;
+        uint32_t nv = ssa.nversions;
+        uint32_t dead_count = 0;
+        uint32_t bi;
         uint32_t pc;
+        bool dse_changed = false;
+        live = (uint8_t *)calloc((size_t)nv + 1u, 1u);
         del = (uint8_t *)calloc(n == 0 ? 1u : (size_t)n, 1u);
         map = (uint32_t *)malloc((n == 0 ? 1u : (size_t)n) *
                                  sizeof(uint32_t));
-        if (del == NULL || map == NULL) {
+        if (live == NULL || del == NULL || map == NULL) {
             *err = "out of memory in SSA dead-store elimination";
             goto fail;
         }
-        for (pc = 1u; pc < n; pc++) {
-            const BcInstr *ins = &fn->code[pc];
-            const BcInstr *prev = &fn->code[pc - 1u];
-            uint32_t slot;
-            uint32_t b;
-            uint32_t dv;
-            if ((BcOp)ins->op != BC_STORE) {
+        for (bi = 0; bi < cfg.nblocks; bi++) {
+            const IrCfgBlock *blk = &cfg.blocks[bi];
+            if (!blk->reachable) {
                 continue;
             }
-            slot = ins->operand;
-            if (slot >= ssa.nloc ||
-                ssa.slot_index[slot] >= ssa.neligible) {
-                continue;
+            for (pc = blk->start_pc; pc <= blk->end_pc; pc++) {
+                if ((BcOp)fn->code[pc].op == BC_LOAD) {
+                    uint32_t uv = ssa.instrs[pc].use_version;
+                    if (uv > 0u && uv <= nv) {
+                        live[uv] = 1;
+                    }
+                }
             }
-            b = cfg.pc_block[pc];
-            if (!cfg.blocks[b].reachable ||
-                cfg.pc_block[pc - 1u] != b) {
-                continue;
-            }
-            if (!is_const_push((BcOp)prev->op) &&
-                (BcOp)prev->op != BC_LOAD) {
-                continue;
-            }
-            dv = ssa.instrs[pc].def_version;
-            if (dv == 0u || dv > ssa.nversions ||
-                ssa.versions[dv - 1u].use_count != 0u) {
-                continue;
-            }
-            if (del[pc - 1u] || del[pc]) {
-                continue;
-            }
-            del[pc - 1u] = 1;
-            del[pc] = 1;
-            pairs++;
         }
-        if (pairs > 0u) {
+        for (bool prog = true; prog;) {
+            prog = false;
+            for (bi = 0; bi < cfg.nblocks; bi++) {
+                const IrSsaBlock *sb;
+                uint32_t pi;
+                if (!cfg.blocks[bi].reachable) {
+                    continue;
+                }
+                sb = &ssa.blocks[bi];
+                for (pi = 0; pi < sb->nphis; pi++) {
+                    const IrSsaPhi *phi = &sb->phis[pi];
+                    uint32_t ki;
+                    if (phi->version == 0u || phi->version > nv ||
+                        !live[phi->version]) {
+                        continue;
+                    }
+                    for (ki = 0; ki < phi->nincoming; ki++) {
+                        uint32_t inv = phi->incoming[ki];
+                        if (inv > 0u && inv <= nv && !live[inv]) {
+                            live[inv] = 1;
+                            prog = true;
+                        }
+                    }
+                }
+            }
+        }
+        for (bi = 0; bi < cfg.nblocks; bi++) {
+            const IrCfgBlock *blk = &cfg.blocks[bi];
+            if (!blk->reachable) {
+                continue;
+            }
+            for (pc = blk->start_pc; pc <= blk->end_pc; pc++) {
+                const BcInstr *ins = &fn->code[pc];
+                uint32_t slot;
+                uint32_t dv;
+                uint32_t need = 1u;
+                uint32_t j;
+                bool ok_slice = false;
+                if ((BcOp)ins->op != BC_STORE || del[pc]) {
+                    continue;
+                }
+                slot = ins->operand;
+                if (slot >= ssa.nloc ||
+                    ssa.slot_index[slot] >= ssa.neligible) {
+                    continue;
+                }
+                dv = ssa.instrs[pc].def_version;
+                if (dv == 0u || dv > nv || live[dv]) {
+                    continue;
+                }
+                if (pc == blk->start_pc) {
+                    continue;
+                }
+                j = pc;
+                while (j > blk->start_pc) {
+                    uint32_t pops = 0;
+                    uint32_t pushes = 0;
+                    j--;
+                    if (del[j]) {
+                        break;
+                    }
+                    if (!is_pure_nontrap_op((BcOp)fn->code[j].op,
+                                            &pops, &pushes)) {
+                        break;
+                    }
+                    if (pushes > need) {
+                        break;
+                    }
+                    need = need - pushes + pops;
+                    if (need == 0u) {
+                        ok_slice = true;
+                        break;
+                    }
+                }
+                if (ok_slice) {
+                    uint32_t k;
+                    for (k = j; k <= pc; k++) {
+                        del[k] = 1;
+                    }
+                    dead_count++;
+                }
+            }
+        }
+        if (dead_count > 0u) {
             uint32_t i;
             for (pc = 0; pc < n; pc++) {
                 map[pc] = UINT32_MAX;
@@ -2065,24 +2458,27 @@ static bool pass_ssa_cfg(const BcModule *mod, BcFunction *fn,
             out.items = NULL;
             out.len = 0;
             out.cap = 0;
-            stats->dead_stores += pairs;
+            stats->dead_stores += dead_count;
+            dse_changed = true;
             changed = true;
         }
+        free(live);
         free(del);
         free(map);
+        live = NULL;
         del = NULL;
         map = NULL;
-    }
-    if (changed) {
-        ir_cfg_destroy(&cfg);
-        ir_ssa_destroy(&ssa);
-        have_cfg = false;
-        have_ssa = false;
-        if (!ir_cfg_build(mod, fn, &cfg, &ssa, err)) {
-            return false;
+        if (dse_changed) {
+            ir_cfg_destroy(&cfg);
+            ir_ssa_destroy(&ssa);
+            have_cfg = false;
+            have_ssa = false;
+            if (!ir_cfg_build(mod, fn, &cfg, &ssa, err)) {
+                return false;
+            }
+            have_cfg = true;
+            have_ssa = true;
         }
-        have_cfg = true;
-        have_ssa = true;
     }
     if (have_cfg) {
         ir_cfg_destroy(&cfg);
@@ -2093,6 +2489,8 @@ static bool pass_ssa_cfg(const BcModule *mod, BcFunction *fn,
     *out_changed = changed;
     return true;
 fail:
+    free(live);
+    free(cur_ver);
     free(del);
     free(map);
     free(out.items);
@@ -2102,6 +2500,1127 @@ fail:
     if (have_ssa) {
         ir_ssa_destroy(&ssa);
     }
+    return false;
+}
+
+/* ------------------------------------------------------------------ */
+/* Dominator-scoped Global Value Numbering (GVN)                       */
+/* ------------------------------------------------------------------ */
+
+#define GVN_MAX_EXPRS 1024u
+
+typedef struct GvnAtom {
+    uint8_t kind;     /* 0 = const, 1 = SSA local load */
+    uint8_t op;       /* push_* or BC_LOAD */
+    uint32_t operand; /* const operand or local slot */
+    uint64_t imm;     /* const imm */
+    uint32_t ver;     /* SSA version for local load */
+} GvnAtom;
+
+typedef struct GvnExpr {
+    uint8_t arity;
+    uint8_t op;
+    uint32_t op_operand;
+    GvnAtom a0;
+    GvnAtom a1;
+    TypeId res_type;
+    uint32_t holder_slot;
+    uint32_t holder_ver;
+} GvnExpr;
+
+typedef struct GvnFrame {
+    uint32_t block;
+    uint32_t next_child;
+    uint32_t mark;
+} GvnFrame;
+
+static int gvn_atom_cmp(const GvnAtom *a, const GvnAtom *b) {
+    if (a->kind != b->kind) return a->kind < b->kind ? -1 : 1;
+    if (a->op != b->op) return a->op < b->op ? -1 : 1;
+    if (a->operand != b->operand) return a->operand < b->operand ? -1 : 1;
+    if (a->imm != b->imm) return a->imm < b->imm ? -1 : 1;
+    if (a->ver != b->ver) return a->ver < b->ver ? -1 : 1;
+    return 0;
+}
+
+static bool gvn_atom_from_pc(const BcFunction *fn, const IrSsa *ssa,
+                             uint32_t pc, GvnAtom *out) {
+    const BcInstr *ins = &fn->code[pc];
+    BcOp op = (BcOp)ins->op;
+    memset(out, 0, sizeof(*out));
+    if (is_const_push(op)) {
+        out->kind = 0;
+        out->op = ins->op;
+        out->operand = ins->operand;
+        out->imm = ins->imm;
+        out->ver = 0;
+        return true;
+    }
+    if (op == BC_LOAD && ins->operand < ssa->nloc &&
+        ssa->slot_index[ins->operand] < ssa->neligible &&
+        ssa->instrs[pc].use_version > 0u) {
+        out->kind = 1;
+        out->op = (uint8_t)BC_LOAD;
+        out->operand = ins->operand;
+        out->imm = 0;
+        out->ver = ssa->instrs[pc].use_version;
+        return true;
+    }
+    return false;
+}
+
+static bool gvn_expr_key_eq(const GvnExpr *a, const GvnExpr *b) {
+    if (a->arity != b->arity || a->op != b->op ||
+        a->op_operand != b->op_operand || a->res_type != b->res_type) {
+        return false;
+    }
+    if (gvn_atom_cmp(&a->a0, &b->a0) != 0) {
+        return false;
+    }
+    if (a->arity == 2u && gvn_atom_cmp(&a->a1, &b->a1) != 0) {
+        return false;
+    }
+    return true;
+}
+
+static bool pass_ssa_gvn(const BcModule *mod, BcFunction *fn,
+                         OptStats *stats, bool *out_changed,
+                         const char **err) {
+    IrCfg cfg;
+    IrSsa ssa;
+    bool have_cfg = false;
+    bool have_ssa = false;
+    uint32_t *dom_head = NULL;
+    uint32_t *dom_next = NULL;
+    GvnFrame *frames = NULL;
+    GvnExpr *table = NULL;
+    uint32_t *cur_ver = NULL;
+    uint8_t *del = NULL;
+    uint32_t *repl = NULL;
+    uint32_t *map = NULL;
+    CodeVec out;
+    uint32_t table_len = 0;
+    uint32_t sp = 0;
+    uint32_t replaced = 0;
+    uint32_t bi;
+    uint32_t n;
+    memset(&cfg, 0, sizeof(cfg));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&out, 0, sizeof(out));
+    *out_changed = false;
+    if (fn_has_exception_ops(fn)) {
+        return true;
+    }
+    if (!ir_cfg_build(mod, fn, &cfg, &ssa, err)) {
+        return false;
+    }
+    have_cfg = true;
+    have_ssa = true;
+    if (!ssa.available || ssa.neligible == 0u || ssa.nversions == 0u ||
+        cfg.nblocks == 0u || !cfg.blocks[0].reachable) {
+        ir_cfg_destroy(&cfg);
+        ir_ssa_destroy(&ssa);
+        return true;
+    }
+    n = fn->code_len;
+    dom_head = (uint32_t *)malloc((size_t)cfg.nblocks * sizeof(uint32_t));
+    dom_next = (uint32_t *)malloc((size_t)cfg.nblocks * sizeof(uint32_t));
+    frames = (GvnFrame *)malloc((size_t)cfg.nblocks * sizeof(GvnFrame));
+    table = (GvnExpr *)malloc((size_t)GVN_MAX_EXPRS * sizeof(GvnExpr));
+    cur_ver = (uint32_t *)malloc((size_t)ssa.neligible * sizeof(uint32_t));
+    del = (uint8_t *)calloc(n == 0 ? 1u : (size_t)n, 1u);
+    repl = (uint32_t *)malloc((n == 0 ? 1u : (size_t)n) * sizeof(uint32_t));
+    if (dom_head == NULL || dom_next == NULL || frames == NULL ||
+        table == NULL || cur_ver == NULL || del == NULL || repl == NULL) {
+        *err = "out of memory in GVN";
+        goto fail;
+    }
+    for (bi = 0; bi < cfg.nblocks; bi++) {
+        dom_head[bi] = UINT32_MAX;
+        dom_next[bi] = UINT32_MAX;
+    }
+    for (bi = 0; bi < n; bi++) {
+        repl[bi] = UINT32_MAX;
+    }
+    for (bi = cfg.nblocks; bi > 0u; bi--) {
+        uint32_t b = bi - 1u;
+        uint32_t idom;
+        if (!cfg.blocks[b].reachable || b == 0u) {
+            continue;
+        }
+        idom = cfg.blocks[b].idom;
+        if (idom < cfg.nblocks && idom != b && cfg.blocks[idom].reachable) {
+            dom_next[b] = dom_head[idom];
+            dom_head[idom] = b;
+        }
+    }
+    frames[sp].block = 0u;
+    frames[sp].next_child = dom_head[0];
+    frames[sp].mark = 0u;
+    sp++;
+    while (sp > 0u) {
+        GvnFrame *fr = &frames[sp - 1u];
+        if (fr->next_child == dom_head[fr->block]) {
+            /* First entry into fr->block: scan instructions. */
+            const IrCfgBlock *blk = &cfg.blocks[fr->block];
+            uint32_t pc;
+            memcpy(cur_ver, ssa.blocks[fr->block].entry_vers,
+                   (size_t)ssa.neligible * sizeof(uint32_t));
+            for (pc = blk->start_pc; pc <= blk->end_pc; pc++) {
+                const BcInstr *ins = &fn->code[pc];
+                BcOp op = (BcOp)ins->op;
+                if (op == BC_STORE) {
+                    uint32_t s = ins->operand;
+                    if (s < ssa.nloc) {
+                        uint32_t ei = ssa.slot_index[s];
+                        uint32_t dv = ssa.instrs[pc].def_version;
+                        if (ei < ssa.neligible && dv > 0u) {
+                            cur_ver[ei] = dv;
+                        }
+                    }
+                    continue;
+                }
+                /* Try 2-op (arg0; arg1; binop) then 1-op (arg0; unop). */
+                uint32_t arity = 0;
+                for (uint32_t try_a = 2u; try_a >= 1u; try_a--) {
+                    uint32_t end_pc = pc + try_a;
+                    uint32_t pops = 0;
+                    uint32_t pushes = 0;
+                    const BcInstr *op_ins;
+                    TypeId res_ty = TID_VOID;
+                    GvnExpr key;
+                    if (end_pc > blk->end_pc) {
+                        continue;
+                    }
+                    op_ins = &fn->code[end_pc];
+                    if (!is_pure_nontrap_op((BcOp)op_ins->op, &pops, &pushes) ||
+                        pops != try_a || pushes != 1u) {
+                        continue;
+                    }
+                    if (!pure_op_result_type(mod, op_ins, &res_ty)) {
+                        continue;
+                    }
+                    memset(&key, 0, sizeof(key));
+                    if (!gvn_atom_from_pc(fn, &ssa, pc, &key.a0)) {
+                        continue;
+                    }
+                    if (try_a == 2u) {
+                        if (!gvn_atom_from_pc(fn, &ssa, pc + 1u, &key.a1)) {
+                            continue;
+                        }
+                        if (is_commutative_pure_binop((BcOp)op_ins->op) &&
+                            gvn_atom_cmp(&key.a1, &key.a0) < 0) {
+                            GvnAtom tmp = key.a0;
+                            key.a0 = key.a1;
+                            key.a1 = tmp;
+                        }
+                    }
+                    key.arity = (uint8_t)try_a;
+                    key.op = op_ins->op;
+                    key.op_operand = op_ins->operand;
+                    key.res_type = res_ty;
+                    arity = try_a;
+                    {
+                        uint32_t ti;
+                        bool matched = false;
+                        for (ti = table_len; ti > 0u; ti--) {
+                            const GvnExpr *e = &table[ti - 1u];
+                            uint32_t hei;
+                            if (!gvn_expr_key_eq(e, &key)) {
+                                continue;
+                            }
+                            if (e->holder_slot >= ssa.nloc ||
+                                fn->local_types[e->holder_slot] != res_ty) {
+                                continue;
+                            }
+                            hei = ssa.slot_index[e->holder_slot];
+                            if (hei < ssa.neligible &&
+                                cur_ver[hei] == e->holder_ver) {
+                                uint32_t k;
+                                for (k = pc; k < end_pc; k++) {
+                                    del[k] = 1;
+                                }
+                                repl[end_pc] = e->holder_slot;
+                                replaced++;
+                                matched = true;
+                                break;
+                            }
+                        }
+                        if (!matched && end_pc + 1u <= blk->end_pc &&
+                            (BcOp)fn->code[end_pc + 1u].op == BC_STORE &&
+                            table_len < GVN_MAX_EXPRS) {
+                            uint32_t hs = fn->code[end_pc + 1u].operand;
+                            uint32_t dv = ssa.instrs[end_pc + 1u].def_version;
+                            if (hs < ssa.nloc &&
+                                ssa.slot_index[hs] < ssa.neligible &&
+                                dv > 0u &&
+                                fn->local_types[hs] == res_ty) {
+                                key.holder_slot = hs;
+                                key.holder_ver = dv;
+                                table[table_len++] = key;
+                            }
+                        }
+                    }
+                    break;
+                }
+                if (arity > 0u) {
+                    /* Advance to end_pc; loop increment moves to end_pc + 1. */
+                    pc += arity;
+                }
+            }
+        }
+        if (fr->next_child != UINT32_MAX) {
+            uint32_t child = fr->next_child;
+            fr->next_child = dom_next[child];
+            frames[sp].block = child;
+            frames[sp].next_child = dom_head[child];
+            frames[sp].mark = table_len;
+            sp++;
+        } else {
+            table_len = fr->mark;
+            sp--;
+        }
+    }
+    if (replaced > 0u) {
+        uint32_t pc;
+        uint32_t i;
+        map = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
+        if (map == NULL) {
+            *err = "out of memory in GVN jump map";
+            goto fail;
+        }
+        for (pc = 0; pc < n; pc++) {
+            map[pc] = UINT32_MAX;
+        }
+        for (pc = 0; pc < n; pc++) {
+            const BcInstr *ins = &fn->code[pc];
+            if (del[pc]) {
+                continue;
+            }
+            map[pc] = out.len;
+            if (repl[pc] != UINT32_MAX) {
+                if (!cv_push(&out, BC_LOAD, repl[pc], 0,
+                             ins->line, ins->col, err)) {
+                    goto fail;
+                }
+            } else {
+                if (!cv_push(&out, (BcOp)ins->op, ins->operand, ins->imm,
+                             ins->line, ins->col, err)) {
+                    goto fail;
+                }
+            }
+        }
+        for (pc = 0; pc < n; pc++) {
+            uint32_t j;
+            if (!del[pc]) {
+                continue;
+            }
+            j = pc + 1u;
+            while (j < n && del[j]) {
+                j++;
+            }
+            if (j >= n || map[j] == UINT32_MAX) {
+                *err = "GVN deletion removed function tail";
+                goto fail;
+            }
+            map[pc] = map[j];
+        }
+        for (i = 0; i < out.len; i++) {
+            BcInstr *ins = &out.items[i];
+            if (is_jump((BcOp)ins->op)) {
+                uint32_t old = ins->operand;
+                if (old >= n || map[old] == UINT32_MAX ||
+                    map[old] >= out.len) {
+                    *err = "invalid jump target after GVN";
+                    goto fail;
+                }
+                ins->operand = map[old];
+            }
+        }
+        free(fn->code);
+        fn->code = out.items;
+        fn->code_len = out.len;
+        out.items = NULL;
+        out.len = 0;
+        out.cap = 0;
+        stats->copies_removed += replaced;
+        *out_changed = true;
+    }
+    free(dom_head);
+    free(dom_next);
+    free(frames);
+    free(table);
+    free(cur_ver);
+    free(del);
+    free(repl);
+    free(map);
+    ir_cfg_destroy(&cfg);
+    ir_ssa_destroy(&ssa);
+    return true;
+fail:
+    free(dom_head);
+    free(dom_next);
+    free(frames);
+    free(table);
+    free(cur_ver);
+    free(del);
+    free(repl);
+    free(map);
+    free(out.items);
+    if (have_cfg) ir_cfg_destroy(&cfg);
+    if (have_ssa) ir_ssa_destroy(&ssa);
+    return false;
+}
+
+/* ------------------------------------------------------------------ */
+/* Loop-Invariant Code Motion (LICM)                                   */
+/* ------------------------------------------------------------------ */
+
+typedef struct LicmHoist {
+    uint32_t start_pc;
+    uint32_t end_pc;
+    uint32_t tmp_slot;
+    TypeId res_type;
+} LicmHoist;
+
+static bool licm_block_in_loop(const IrCfgLoop *loop, uint32_t block_id) {
+    uint32_t i;
+    for (i = 0; i < loop->nbody; i++) {
+        if (loop->body[i] == block_id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool pass_licm(const BcModule *mod, BcFunction *fn,
+                      OptStats *stats, bool *out_changed,
+                      const char **err) {
+    IrCfg cfg;
+    IrSsa ssa;
+    bool have_cfg = false;
+    bool have_ssa = false;
+    uint32_t *order = NULL;
+    uint8_t *claimed = NULL;
+    LicmHoist *hoists = NULL;
+    uint32_t nhoists = 0;
+    uint32_t hoist_cap = 0;
+    uint32_t hoist_pre = UINT32_MAX;
+    bool insert_before = false;
+    uint32_t *map = NULL;
+    CodeVec out;
+    uint32_t li;
+    uint32_t n;
+    memset(&cfg, 0, sizeof(cfg));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&out, 0, sizeof(out));
+    *out_changed = false;
+    if (fn_has_exception_ops(fn) || fn->local_count >= IR_SSA_MAX_LOCALS) {
+        return true;
+    }
+    if (!ir_cfg_build(mod, fn, &cfg, &ssa, err)) {
+        return false;
+    }
+    have_cfg = true;
+    have_ssa = true;
+    if (!ssa.available || ssa.neligible == 0u || cfg.nloops == 0u) {
+        ir_cfg_destroy(&cfg);
+        ir_ssa_destroy(&ssa);
+        return true;
+    }
+    n = fn->code_len;
+    order = (uint32_t *)malloc((size_t)cfg.nloops * sizeof(uint32_t));
+    claimed = (uint8_t *)calloc(n == 0 ? 1u : (size_t)n, 1u);
+    hoist_cap = IR_SSA_MAX_LOCALS - fn->local_count;
+    hoists = (LicmHoist *)malloc((size_t)hoist_cap * sizeof(LicmHoist));
+    if (order == NULL || claimed == NULL || hoists == NULL) {
+        *err = "out of memory in LICM";
+        goto fail;
+    }
+    for (li = 0; li < cfg.nloops; li++) {
+        order[li] = li;
+    }
+    /* Sort loops innermost-first (ascending body size, tie-break header). */
+    for (li = 1u; li < cfg.nloops; li++) {
+        uint32_t key = order[li];
+        uint32_t j = li;
+        while (j > 0u) {
+            uint32_t prev = order[j - 1u];
+            if (cfg.loops[prev].nbody < cfg.loops[key].nbody ||
+                (cfg.loops[prev].nbody == cfg.loops[key].nbody &&
+                 cfg.loops[prev].header <= cfg.loops[key].header)) {
+                break;
+            }
+            order[j] = prev;
+            j--;
+        }
+        order[j] = key;
+    }
+    for (li = 0; li < cfg.nloops && nhoists == 0u; li++) {
+        const IrCfgLoop *loop = &cfg.loops[order[li]];
+        uint32_t header = loop->header;
+        uint32_t pre = UINT32_MAX;
+        uint32_t n_outside = 0;
+        uint32_t pi;
+        uint32_t bi;
+        uint32_t total_added = 0;
+        BcOp pre_end_op;
+        if (header >= cfg.nblocks || !cfg.blocks[header].reachable) {
+            continue;
+        }
+        for (pi = 0; pi < cfg.blocks[header].npreds; pi++) {
+            uint32_t p = cfg.blocks[header].preds[pi].target;
+            if (p >= cfg.nblocks || !cfg.blocks[p].reachable) {
+                continue;
+            }
+            if (!licm_block_in_loop(loop, p)) {
+                pre = p;
+                n_outside++;
+            }
+        }
+        if (n_outside != 1u || pre == UINT32_MAX || pre == header) {
+            continue;
+        }
+        if (cfg.blocks[pre].nsucc != 1u ||
+            cfg.blocks[pre].succ[0].target != header) {
+            continue;
+        }
+        pre_end_op = (BcOp)fn->code[cfg.blocks[pre].end_pc].op;
+        if (is_terminal(pre_end_op) || pre_end_op == BC_JMP_IF_FALSE ||
+            pre_end_op == BC_JMP_IF_TRUE) {
+            continue;
+        }
+        if (pre_end_op == BC_JMP) {
+            if (fn->code[cfg.blocks[pre].end_pc].operand !=
+                cfg.blocks[header].start_pc) {
+                continue;
+            }
+            insert_before = true;
+        } else {
+            insert_before = false;
+        }
+        hoist_pre = pre;
+        for (bi = 0; bi < loop->nbody && nhoists < hoist_cap; bi++) {
+            uint32_t b = loop->body[bi];
+            const IrCfgBlock *blk;
+            uint32_t end_pc;
+            if (b >= cfg.nblocks || !cfg.blocks[b].reachable) {
+                continue;
+            }
+            blk = &cfg.blocks[b];
+            for (end_pc = blk->start_pc;
+                 end_pc <= blk->end_pc && nhoists < hoist_cap; end_pc++) {
+                const BcInstr *op_ins = &fn->code[end_pc];
+                BcOp eop = (BcOp)op_ins->op;
+                uint32_t pops = 0;
+                uint32_t pushes = 0;
+                uint32_t need;
+                uint32_t start_pc;
+                bool ok_slice = false;
+                TypeId res_ty = TID_VOID;
+                if (claimed[end_pc] || eop == BC_NOP || eop == BC_LOAD ||
+                    is_const_push(eop)) {
+                    continue;
+                }
+                if (!is_pure_nontrap_op(eop, &pops, &pushes) ||
+                    pushes != 1u || pops == 0u) {
+                    continue;
+                }
+                if (!pure_op_result_type(mod, op_ins, &res_ty) ||
+                    !opt_scalar_type(mod, res_ty)) {
+                    continue;
+                }
+                need = pops;
+                start_pc = end_pc;
+                while (start_pc > blk->start_pc) {
+                    uint32_t kpops = 0;
+                    uint32_t kpushes = 0;
+                    BcOp kop;
+                    start_pc--;
+                    if (claimed[start_pc]) {
+                        break;
+                    }
+                    kop = (BcOp)fn->code[start_pc].op;
+                    if (kop == BC_NOP ||
+                        !is_pure_nontrap_op(kop, &kpops, &kpushes)) {
+                        break;
+                    }
+                    if (kop == BC_LOAD) {
+                        uint32_t s = fn->code[start_pc].operand;
+                        uint32_t ei;
+                        uint32_t uv;
+                        if (s >= ssa.nloc) {
+                            break;
+                        }
+                        ei = ssa.slot_index[s];
+                        if (ei >= ssa.neligible) {
+                            break;
+                        }
+                        uv = ssa.instrs[start_pc].use_version;
+                        if (uv == 0u ||
+                            uv != ssa.blocks[pre].exit_vers[ei]) {
+                            break;
+                        }
+                    }
+                    if (kpushes > need) {
+                        break;
+                    }
+                    need = need - kpushes + kpops;
+                    if (need == 0u) {
+                        ok_slice = true;
+                        break;
+                    }
+                }
+                if (ok_slice && end_pc > start_pc) {
+                    uint32_t slen = end_pc - start_pc + 1u;
+                    uint32_t k;
+                    if (n + total_added + slen + 1u > IR_SSA_MAX_CODE) {
+                        break;
+                    }
+                    for (k = start_pc; k <= end_pc; k++) {
+                        claimed[k] = 1;
+                    }
+                    hoists[nhoists].start_pc = start_pc;
+                    hoists[nhoists].end_pc = end_pc;
+                    hoists[nhoists].tmp_slot = fn->local_count + nhoists;
+                    hoists[nhoists].res_type = res_ty;
+                    nhoists++;
+                    total_added += slen + 1u;
+                }
+            }
+        }
+    }
+    if (nhoists > 0u) {
+        uint32_t new_lcount = fn->local_count + nhoists;
+        TypeId *new_ltypes = (TypeId *)realloc(
+            fn->local_types, (size_t)new_lcount * sizeof(TypeId));
+        uint32_t pre_end_pc = cfg.blocks[hoist_pre].end_pc;
+        uint32_t pc;
+        uint32_t hi;
+        uint32_t i;
+        if (new_ltypes == NULL) {
+            *err = "out of memory growing locals in LICM";
+            goto fail;
+        }
+        fn->local_types = new_ltypes;
+        for (hi = 0; hi < nhoists; hi++) {
+            fn->local_types[hoists[hi].tmp_slot] = hoists[hi].res_type;
+        }
+        fn->local_count = new_lcount;
+        map = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
+        if (map == NULL) {
+            *err = "out of memory in LICM jump map";
+            goto fail;
+        }
+        for (pc = 0; pc < n; pc++) {
+            map[pc] = UINT32_MAX;
+        }
+        pc = 0u;
+        while (pc < n) {
+            bool matched_hoist = false;
+            if (insert_before && pc == pre_end_pc) {
+                /* Jumps targeting pre_end_pc run the hoisted slice before
+                 * executing the BC_JMP to header. */
+                map[pc] = out.len;
+                for (hi = 0; hi < nhoists; hi++) {
+                    uint32_t k;
+                    for (k = hoists[hi].start_pc;
+                         k <= hoists[hi].end_pc; k++) {
+                        const BcInstr *hins = &fn->code[k];
+                        if (!cv_push(&out, (BcOp)hins->op, hins->operand,
+                                     hins->imm, hins->line, hins->col, err)) {
+                            goto fail;
+                        }
+                    }
+                    if (!cv_push(&out, BC_STORE, hoists[hi].tmp_slot, 0,
+                                 fn->code[hoists[hi].end_pc].line,
+                                 fn->code[hoists[hi].end_pc].col, err)) {
+                        goto fail;
+                    }
+                }
+                if (!cv_push(&out, (BcOp)fn->code[pc].op,
+                             fn->code[pc].operand, fn->code[pc].imm,
+                             fn->code[pc].line, fn->code[pc].col, err)) {
+                    goto fail;
+                }
+                pc++;
+                continue;
+            }
+            for (hi = 0; hi < nhoists; hi++) {
+                if (pc == hoists[hi].start_pc) {
+                    uint32_t k;
+                    map[pc] = out.len;
+                    for (k = hoists[hi].start_pc + 1u;
+                         k <= hoists[hi].end_pc; k++) {
+                        map[k] = out.len;
+                    }
+                    if (!cv_push(&out, BC_LOAD, hoists[hi].tmp_slot, 0,
+                                 fn->code[hoists[hi].end_pc].line,
+                                 fn->code[hoists[hi].end_pc].col, err)) {
+                        goto fail;
+                    }
+                    pc = hoists[hi].end_pc + 1u;
+                    matched_hoist = true;
+                    break;
+                }
+            }
+            if (matched_hoist) {
+                continue;
+            }
+            map[pc] = out.len;
+            if (!cv_push(&out, (BcOp)fn->code[pc].op,
+                         fn->code[pc].operand, fn->code[pc].imm,
+                         fn->code[pc].line, fn->code[pc].col, err)) {
+                goto fail;
+            }
+            if (!insert_before && pc == pre_end_pc) {
+                /* Fallthrough preheader: hoisted slice runs right after
+                 * pre_end_pc, while map[H->start_pc] points past it so
+                 * back-edge jumps to H never re-execute the hoisted slice. */
+                for (hi = 0; hi < nhoists; hi++) {
+                    uint32_t k;
+                    for (k = hoists[hi].start_pc;
+                         k <= hoists[hi].end_pc; k++) {
+                        const BcInstr *hins = &fn->code[k];
+                        if (!cv_push(&out, (BcOp)hins->op, hins->operand,
+                                     hins->imm, hins->line, hins->col, err)) {
+                            goto fail;
+                        }
+                    }
+                    if (!cv_push(&out, BC_STORE, hoists[hi].tmp_slot, 0,
+                                 fn->code[hoists[hi].end_pc].line,
+                                 fn->code[hoists[hi].end_pc].col, err)) {
+                        goto fail;
+                    }
+                }
+            }
+            pc++;
+        }
+        for (i = 0; i < out.len; i++) {
+            BcInstr *ins = &out.items[i];
+            if (is_jump((BcOp)ins->op)) {
+                uint32_t old = ins->operand;
+                if (old >= n || map[old] == UINT32_MAX ||
+                    map[old] >= out.len) {
+                    *err = "invalid jump target after LICM";
+                    goto fail;
+                }
+                ins->operand = map[old];
+            }
+        }
+        free(fn->code);
+        fn->code = out.items;
+        fn->code_len = out.len;
+        out.items = NULL;
+        out.len = 0;
+        out.cap = 0;
+        stats->elided += nhoists;
+        *out_changed = true;
+    }
+    free(order);
+    free(claimed);
+    free(hoists);
+    free(map);
+    ir_cfg_destroy(&cfg);
+    ir_ssa_destroy(&ssa);
+    return true;
+fail:
+    free(order);
+    free(claimed);
+    free(hoists);
+    free(map);
+    free(out.items);
+    if (have_cfg) ir_cfg_destroy(&cfg);
+    if (have_ssa) ir_ssa_destroy(&ssa);
+    return false;
+}
+
+/* ------------------------------------------------------------------ */
+/* Escape analysis & Scalar Replacement of Aggregates (SROA)           */
+/* ------------------------------------------------------------------ */
+
+#define SROA_MAX_FIELDS 16u
+
+static bool pass_sroa(const BcModule *mod, BcFunction *fn,
+                      OptStats *stats, bool *out_changed,
+                      const char **err) {
+    IrCfg cfg;
+    IrSsa ssa;
+    bool have_cfg = false;
+    bool have_ssa = false;
+    uint32_t nl = fn->local_count;
+    uint32_t n = fn->code_len;
+    uint8_t *cand = NULL;
+    uint8_t *saw_new = NULL;
+    uint32_t *base = NULL;
+    uint8_t *in_init = NULL;
+    uint8_t *out_init = NULL;
+    uint32_t *map = NULL;
+    CodeVec out;
+    uint32_t nreplaced = 0;
+    uint32_t new_lcount = nl;
+    uint32_t s;
+    uint32_t pc;
+    memset(&cfg, 0, sizeof(cfg));
+    memset(&ssa, 0, sizeof(ssa));
+    memset(&out, 0, sizeof(out));
+    *out_changed = false;
+    if (fn_has_exception_ops(fn) || nl == 0u || n == 0u ||
+        nl >= IR_SSA_MAX_LOCALS) {
+        return true;
+    }
+    if (!ir_cfg_build(mod, fn, &cfg, &ssa, err)) {
+        return false;
+    }
+    have_cfg = true;
+    have_ssa = true;
+    cand = (uint8_t *)calloc((size_t)nl, 1u);
+    saw_new = (uint8_t *)calloc((size_t)nl, 1u);
+    base = (uint32_t *)malloc((size_t)nl * sizeof(uint32_t));
+    in_init = (uint8_t *)malloc((size_t)cfg.nblocks);
+    out_init = (uint8_t *)malloc((size_t)cfg.nblocks);
+    if (cand == NULL || saw_new == NULL || base == NULL ||
+        in_init == NULL || out_init == NULL) {
+        *err = "out of memory in SROA";
+        goto fail;
+    }
+    for (s = 0; s < nl; s++) {
+        base[s] = UINT32_MAX;
+    }
+    /* Initial candidate screening: non-param local structs with 1..16
+     * scalar fields. */
+    for (s = fn->nparams; s < nl; s++) {
+        TypeId tid = fn->local_types[s];
+        const BcTypeDef *td;
+        uint32_t fi;
+        bool all_scalar = true;
+        if (tid >= mod->ntypes) {
+            continue;
+        }
+        td = &mod->types[tid];
+        if (td->kind != (uint32_t)TY_STRUCT ||
+            td->nfields < 1u || td->nfields > SROA_MAX_FIELDS) {
+            continue;
+        }
+        for (fi = 0; fi < td->nfields; fi++) {
+            if (!opt_scalar_type(mod, td->field_types[fi])) {
+                all_scalar = false;
+                break;
+            }
+        }
+        if (all_scalar) {
+            cand[s] = 1;
+        }
+    }
+    /* Disqualify any candidate that escapes or has unsupported uses. */
+    for (pc = 0; pc < n; pc++) {
+        const BcInstr *ins = &fn->code[pc];
+        BcOp op = (BcOp)ins->op;
+        if (op == BC_MAKE_REF && ins->operand < nl) {
+            cand[ins->operand] = 0;
+        } else if (op == BC_MAKE_SLICE && ins->imm < (uint64_t)nl) {
+            cand[(uint32_t)ins->imm] = 0;
+        } else if ((op == BC_ARRAY_SET_LOCAL ||
+                    op == BC_ARRAY_SET_LOCAL_NC) &&
+                   ins->imm < (uint64_t)nl) {
+            cand[(uint32_t)ins->imm] = 0;
+        } else if (op == BC_EXC_TAKE && ins->operand < nl) {
+            cand[ins->operand] = 0;
+        } else if (op == BC_STORE && ins->operand < nl) {
+            uint32_t slot = ins->operand;
+            if (cand[slot]) {
+                TypeId tid = fn->local_types[slot];
+                if (pc == 0u ||
+                    cfg.pc_block[pc - 1u] != cfg.pc_block[pc]) {
+                    cand[slot] = 0;
+                } else {
+                    const BcInstr *prev = &fn->code[pc - 1u];
+                    BcOp pop = (BcOp)prev->op;
+                    if ((pop != BC_STRUCT_NEW && pop != BC_ZERO) ||
+                        prev->operand != (uint32_t)tid) {
+                        cand[slot] = 0;
+                    } else if (pop == BC_STRUCT_NEW) {
+                        saw_new[slot] = 1;
+                    }
+                }
+            }
+        } else if (op == BC_LOAD && ins->operand < nl) {
+            uint32_t slot = ins->operand;
+            if (cand[slot]) {
+                TypeId tid = fn->local_types[slot];
+                uint32_t nf = mod->types[tid].nfields;
+                if (pc + 1u >= n ||
+                    cfg.pc_block[pc + 1u] != cfg.pc_block[pc]) {
+                    cand[slot] = 0;
+                } else {
+                    const BcInstr *next = &fn->code[pc + 1u];
+                    BcOp nop = (BcOp)next->op;
+                    if (nop == BC_POP) {
+                        /* Allowed: dead load removed during rewrite. */
+                    } else if (nop == BC_FIELD_GET &&
+                               next->operand == (uint32_t)tid &&
+                               next->imm < (uint64_t)nf) {
+                        /* Allowed: replaced with field local load. */
+                    } else {
+                        cand[slot] = 0;
+                    }
+                }
+            }
+        } else if (op == BC_FIELD_SET_LOCAL) {
+            uint32_t slot = (uint32_t)(ins->imm & UINT32_MAX);
+            uint32_t fidx = (uint32_t)(ins->imm >> 32);
+            if (slot < nl && cand[slot]) {
+                TypeId tid = fn->local_types[slot];
+                if (ins->operand != (uint32_t)tid ||
+                    fidx >= mod->types[tid].nfields) {
+                    cand[slot] = 0;
+                }
+            }
+        }
+    }
+    /* Definite-init forward CFG dataflow (must be initialized on all
+     * reachable paths before any BC_LOAD or BC_FIELD_SET_LOCAL). */
+    for (s = fn->nparams; s < nl; s++) {
+        uint32_t bi;
+        bool df_changed;
+        uint32_t nf;
+        if (!cand[s] || !saw_new[s]) {
+            cand[s] = 0;
+            continue;
+        }
+        nf = mod->types[fn->local_types[s]].nfields;
+        if (new_lcount + nf > IR_SSA_MAX_LOCALS) {
+            cand[s] = 0;
+            continue;
+        }
+        for (bi = 0; bi < cfg.nblocks; bi++) {
+            in_init[bi] = (bi == 0u) ? (uint8_t)0u : (uint8_t)1u;
+            out_init[bi] = 1u;
+        }
+        df_changed = true;
+        while (df_changed) {
+            df_changed = false;
+            for (bi = 0; bi < cfg.nblocks; bi++) {
+                const IrCfgBlock *blk = &cfg.blocks[bi];
+                uint8_t cur;
+                uint32_t k;
+                if (!blk->reachable) {
+                    continue;
+                }
+                if (bi == 0u) {
+                    cur = 0u;
+                } else {
+                    uint32_t pi;
+                    cur = 1u;
+                    for (pi = 0; pi < blk->npreds; pi++) {
+                        uint32_t p = blk->preds[pi].target;
+                        if (p < cfg.nblocks && cfg.blocks[p].reachable) {
+                            cur = (uint8_t)(cur & out_init[p]);
+                        }
+                    }
+                }
+                in_init[bi] = cur;
+                for (k = blk->start_pc; k <= blk->end_pc; k++) {
+                    const BcInstr *kins = &fn->code[k];
+                    if ((BcOp)kins->op == BC_STORE && kins->operand == s) {
+                        cur = 1u;
+                    }
+                }
+                if (out_init[bi] != cur) {
+                    out_init[bi] = cur;
+                    df_changed = true;
+                }
+            }
+        }
+        for (bi = 0; bi < cfg.nblocks && cand[s]; bi++) {
+            const IrCfgBlock *blk = &cfg.blocks[bi];
+            uint8_t cur;
+            uint32_t k;
+            if (!blk->reachable) {
+                continue;
+            }
+            cur = in_init[bi];
+            for (k = blk->start_pc; k <= blk->end_pc; k++) {
+                const BcInstr *kins = &fn->code[k];
+                BcOp kop = (BcOp)kins->op;
+                if ((kop == BC_LOAD && kins->operand == s) ||
+                    (kop == BC_FIELD_SET_LOCAL &&
+                     (uint32_t)(kins->imm & UINT32_MAX) == s)) {
+                    if (!cur) {
+                        cand[s] = 0;
+                        break;
+                    }
+                } else if (kop == BC_STORE && kins->operand == s) {
+                    cur = 1u;
+                }
+            }
+        }
+        if (cand[s]) {
+            base[s] = new_lcount;
+            new_lcount += nf;
+            nreplaced++;
+        }
+    }
+    if (nreplaced > 0u) {
+        TypeId *new_ltypes = (TypeId *)realloc(
+            fn->local_types, (size_t)new_lcount * sizeof(TypeId));
+        uint32_t i;
+        if (new_ltypes == NULL) {
+            *err = "out of memory growing locals in SROA";
+            goto fail;
+        }
+        fn->local_types = new_ltypes;
+        for (s = fn->nparams; s < nl; s++) {
+            if (cand[s]) {
+                const BcTypeDef *td = &mod->types[fn->local_types[s]];
+                uint32_t fi;
+                for (fi = 0; fi < td->nfields; fi++) {
+                    fn->local_types[base[s] + fi] = td->field_types[fi];
+                }
+            }
+        }
+        fn->local_count = new_lcount;
+        map = (uint32_t *)malloc((size_t)n * sizeof(uint32_t));
+        if (map == NULL) {
+            *err = "out of memory in SROA jump map";
+            goto fail;
+        }
+        for (pc = 0; pc < n; pc++) {
+            map[pc] = UINT32_MAX;
+        }
+        pc = 0u;
+        while (pc < n) {
+            const BcInstr *ins = &fn->code[pc];
+            BcOp op = (BcOp)ins->op;
+            if ((op == BC_STRUCT_NEW || op == BC_ZERO) &&
+                pc + 1u < n &&
+                (BcOp)fn->code[pc + 1u].op == BC_STORE &&
+                fn->code[pc + 1u].operand < nl &&
+                cand[fn->code[pc + 1u].operand]) {
+                uint32_t slot = fn->code[pc + 1u].operand;
+                const BcTypeDef *td = &mod->types[fn->local_types[slot]];
+                uint32_t nf = td->nfields;
+                uint32_t fi;
+                map[pc] = out.len;
+                if (op == BC_STRUCT_NEW) {
+                    for (fi = nf; fi > 0u; fi--) {
+                        if (!cv_push(&out, BC_STORE,
+                                     base[slot] + (fi - 1u), 0,
+                                     fn->code[pc + 1u].line,
+                                     fn->code[pc + 1u].col, err)) {
+                            goto fail;
+                        }
+                    }
+                } else {
+                    for (fi = 0u; fi < nf; fi++) {
+                        if (!cv_push(&out, BC_ZERO,
+                                     (uint32_t)td->field_types[fi], 0,
+                                     ins->line, ins->col, err) ||
+                            !cv_push(&out, BC_STORE, base[slot] + fi, 0,
+                                     fn->code[pc + 1u].line,
+                                     fn->code[pc + 1u].col, err)) {
+                            goto fail;
+                        }
+                    }
+                }
+                map[pc + 1u] = out.len - 1u;
+                pc += 2u;
+                continue;
+            }
+            if (op == BC_LOAD && ins->operand < nl && cand[ins->operand]) {
+                uint32_t slot = ins->operand;
+                const BcInstr *next = &fn->code[pc + 1u];
+                if ((BcOp)next->op == BC_FIELD_GET) {
+                    map[pc] = out.len;
+                    if (!cv_push(&out, BC_LOAD,
+                                 base[slot] + (uint32_t)next->imm, 0,
+                                 next->line, next->col, err)) {
+                        goto fail;
+                    }
+                    map[pc + 1u] = UINT32_MAX;
+                } else {
+                    /* BC_LOAD s; BC_POP */
+                    map[pc] = UINT32_MAX;
+                    map[pc + 1u] = UINT32_MAX;
+                }
+                pc += 2u;
+                continue;
+            }
+            if (op == BC_FIELD_SET_LOCAL) {
+                uint32_t slot = (uint32_t)(ins->imm & UINT32_MAX);
+                uint32_t fidx = (uint32_t)(ins->imm >> 32);
+                if (slot < nl && cand[slot]) {
+                    map[pc] = out.len;
+                    if (!cv_push(&out, BC_STORE, base[slot] + fidx, 0,
+                                 ins->line, ins->col, err)) {
+                        goto fail;
+                    }
+                    pc++;
+                    continue;
+                }
+            }
+            map[pc] = out.len;
+            if (!cv_push(&out, op, ins->operand, ins->imm,
+                         ins->line, ins->col, err)) {
+                goto fail;
+            }
+            pc++;
+        }
+        for (pc = 0; pc < n; pc++) {
+            uint32_t j;
+            if (map[pc] != UINT32_MAX) {
+                continue;
+            }
+            j = pc + 1u;
+            while (j < n && map[j] == UINT32_MAX) {
+                j++;
+            }
+            if (j >= n || map[j] == UINT32_MAX) {
+                *err = "SROA deletion removed function tail";
+                goto fail;
+            }
+            map[pc] = map[j];
+        }
+        for (i = 0; i < out.len; i++) {
+            BcInstr *ins = &out.items[i];
+            if (is_jump((BcOp)ins->op)) {
+                uint32_t old = ins->operand;
+                if (old >= n || map[old] == UINT32_MAX ||
+                    map[old] >= out.len) {
+                    *err = "invalid jump target after SROA";
+                    goto fail;
+                }
+                ins->operand = map[old];
+            }
+        }
+        free(fn->code);
+        fn->code = out.items;
+        fn->code_len = out.len;
+        out.items = NULL;
+        out.len = 0;
+        out.cap = 0;
+        stats->scalar_replaced += nreplaced;
+        *out_changed = true;
+    }
+    free(cand);
+    free(saw_new);
+    free(base);
+    free(in_init);
+    free(out_init);
+    free(map);
+    ir_cfg_destroy(&cfg);
+    ir_ssa_destroy(&ssa);
+    return true;
+fail:
+    free(cand);
+    free(saw_new);
+    free(base);
+    free(in_init);
+    free(out_init);
+    free(map);
+    free(out.items);
+    if (have_cfg) ir_cfg_destroy(&cfg);
+    if (have_ssa) ir_ssa_destroy(&ssa);
     return false;
 }
 
@@ -2370,6 +3889,30 @@ static bool optimize_module_impl(BcModule *mod, int opt_level,
             break;
         }
     }
+    /* Scalar replacement of non-escaping local structs before the fixpoint
+     * loop so newly exposed scalar fields benefit from all scalar passes. */
+    if (!verify_stage(mod, require_main, "before", "sroa", NULL, err)) {
+        return false;
+    }
+    for (fi = 0; fi < mod->nfuncs; fi++) {
+        BcFunction *fn = &mod->funcs[fi];
+        OptStats before;
+        OptStats delta;
+        bool sroa_changed = false;
+        if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        before = local;
+        if (!pass_sroa(mod, fn, &local, &sroa_changed, err)) {
+            return false;
+        }
+        delta = stats_delta(&local, &before);
+        add_round_stats(fn, &delta);
+        (void)sroa_changed;
+    }
+    if (!verify_stage(mod, require_main, "after", "sroa", NULL, err)) {
+        return false;
+    }
     /* Each function pass runs over the whole module as one verified pass. */
     for (round = 0; round < 8; round++) {
         bool round_changed = false;
@@ -2481,40 +4024,91 @@ static bool optimize_module_impl(BcModule *mod, int opt_level,
                           err)) {
             return false;
         }
-        if (check_elision) {
-            if (!verify_stage(mod, require_main, "before", "check_elision",
-                              NULL, err)) {
+        if (!verify_stage(mod, require_main, "before", "ssa_gvn", NULL,
+                          err)) {
+            return false;
+        }
+        for (fi = 0; fi < mod->nfuncs; fi++) {
+            BcFunction *fn = &mod->funcs[fi];
+            OptStats before;
+            OptStats delta;
+            uint32_t before_len;
+            bool gvn_changed = false;
+            if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+                continue;
+            }
+            before = local;
+            before_len = fn->code_len;
+            if (!pass_ssa_gvn(mod, fn, &local, &gvn_changed, err)) {
                 return false;
             }
-            for (fi = 0; fi < mod->nfuncs; fi++) {
-                BcFunction *fn = &mod->funcs[fi];
-                OptStats before;
-                OptStats delta;
-                uint32_t before_len;
-                bool elided_changed = false;
-                if ((fn->flags & BC_FUNC_EXTERN) != 0) {
-                    continue;
-                }
-                before = local;
-                before_len = fn->code_len;
-                if (!pass_check_elision(mod, fn, &local, &elided_changed,
-                                        err)) {
-                    return false;
-                }
-                delta = stats_delta(&local, &before);
-                add_round_stats(fn, &delta);
-                if (elided_changed || fn->code_len != before_len ||
-                    stats_nonzero(&delta)) {
-                    round_changed = true;
-                }
+            delta = stats_delta(&local, &before);
+            add_round_stats(fn, &delta);
+            if (gvn_changed || fn->code_len != before_len ||
+                stats_nonzero(&delta)) {
+                round_changed = true;
             }
-            if (!verify_stage(mod, require_main, "after", "check_elision",
-                              NULL, err)) {
+        }
+        if (!verify_stage(mod, require_main, "after", "ssa_gvn", NULL,
+                          err)) {
+            return false;
+        }
+        if (!verify_stage(mod, require_main, "before", "licm", NULL, err)) {
+            return false;
+        }
+        for (fi = 0; fi < mod->nfuncs; fi++) {
+            BcFunction *fn = &mod->funcs[fi];
+            OptStats before;
+            OptStats delta;
+            uint32_t before_len;
+            bool licm_changed = false;
+            if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+                continue;
+            }
+            before = local;
+            before_len = fn->code_len;
+            if (!pass_licm(mod, fn, &local, &licm_changed, err)) {
                 return false;
             }
+            delta = stats_delta(&local, &before);
+            add_round_stats(fn, &delta);
+            if (licm_changed || fn->code_len != before_len ||
+                stats_nonzero(&delta)) {
+                round_changed = true;
+            }
+        }
+        if (!verify_stage(mod, require_main, "after", "licm", NULL, err)) {
+            return false;
         }
         if (!round_changed) {
             break;
+        }
+    }
+    /* Run proof-backed check elision once on the final optimized IR. */
+    if (check_elision) {
+        if (!verify_stage(mod, require_main, "before", "check_elision",
+                          NULL, err)) {
+            return false;
+        }
+        for (fi = 0; fi < mod->nfuncs; fi++) {
+            BcFunction *fn = &mod->funcs[fi];
+            OptStats before;
+            OptStats delta;
+            bool elided_changed = false;
+            if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+                continue;
+            }
+            before = local;
+            if (!pass_check_elision(mod, fn, &local, &elided_changed, err)) {
+                return false;
+            }
+            delta = stats_delta(&local, &before);
+            add_round_stats(fn, &delta);
+            (void)elided_changed;
+        }
+        if (!verify_stage(mod, require_main, "after", "check_elision",
+                          NULL, err)) {
+            return false;
         }
     }
     if (!verify_stage(mod, require_main, "after", "pipeline", NULL, err)) {

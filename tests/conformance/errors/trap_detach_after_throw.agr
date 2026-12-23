@@ -1,0 +1,30 @@
+// test: detaching a thread that already ended with an exception traps R0015; try cannot catch it
+// expect: start
+// expect-exit: 101
+// expect-stderr: runtime error[R0015]: uncaught exception
+// expect-trap-location: 9:5 worker
+// expect-trap-frames: 1
+void worker(atomic flag) {
+    atomic_store(flag, 1);
+    throw Error::Message("late");
+}
+
+i32 main() {
+    print_str("start");
+    print_nl();
+    atomic flag = atomic_create(0);
+    Thread t = spawn worker(flag);
+    while (atomic_load(flag) == 0) {
+        thread_yield();
+    }
+    task_sleep_ms(50);
+    try {
+        detach(t);
+    } catch (_e) {
+        print_str("caught");
+        print_nl();
+    }
+    print_str("unreachable");
+    print_nl();
+    return 0;
+}

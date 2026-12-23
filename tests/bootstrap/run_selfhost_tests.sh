@@ -14,7 +14,7 @@ while [ $# -gt 0 ]; do
         *) echo "usage: run_selfhost_tests.sh [--cfg release]" >&2; exit 2 ;;
     esac
 done
-LANG_BIN=${LANG_BIN:-$ROOT/build/release/lang}
+LANG_BIN=${LANG_BIN:-$ROOT/build/release/aegir}
 STAGE1=${STAGE1:-$ROOT/build/$CFG/stage1/langc}
 STAGE2=${STAGE2:-$ROOT/build/$CFG/stage2/langc}
 LIBRT=${LIBRT:-$ROOT/build/release/librt.a}
@@ -118,7 +118,7 @@ run_case stdlib_map_set tests/conformance/stdlib/map_set.agr
 run_case stdlib_string_math tests/conformance/stdlib/string_math.agr
 
 # Native FFI parity: extern "C" calls through a C helper object. Host uses
-# `lang build --link`; stages emit C that links the same object.
+# `aegir build --link`; stages emit C that links the same object.
 "$CC" -std=c11 -O2 -Wall -Wextra -Werror -c tests/bootstrap/cases/extern_helper.c -o "$TMP/extern_helper.o"
 emit_expected tests/bootstrap/cases/extern_interop.agr > "$TMP/extern.expected"
 if "$LANG_BIN" build tests/bootstrap/cases/extern_interop.agr --link "$TMP/extern_helper.o" -o "$TMP/extern.host.bin" >/dev/null 2>&1 && \

@@ -1,94 +1,94 @@
-/// @module io
-/// Standard output and standard error helpers.
-///
-/// Output is unbuffered in both the VM and native runtime. Bounded file read/
-/// write/exists builtins (`fs_read_file`, `fs_write_file`, `fs_exists`) are
-/// available in M5 for the bootstrap lane; stdin/file handle objects remain
-/// deferred. No implicit handles or global mutable state are exposed.
-///
-/// Stability: stable.
+// @module io
+// Standard output and standard error helpers.
+//
+// Output is unbuffered in both the VM and native runtime. Bounded file read/
+// write/exists builtins (`fs_read_file`, `fs_write_file`, `fs_exists`) are
+// available in M5 for the bootstrap lane; stdin/file handle objects remain
+// deferred. No implicit handles or global mutable state are exposed.
+//
+// Stability: stable.
 
-/// Print `text` followed by a newline to standard output.
-///
-/// Stability: stable.
-/// @param text text to print
-/// @cost O(text length), unbuffered write
-/// @example
-/// ```agr
-/// i32 main() {
-///     io_print_line("hello"); // expect: hello
-///     return 0;
-/// }
-/// ```
+// Print `text` followed by a newline to standard output.
+//
+// Stability: stable.
+// @param text text to print
+// @cost O(text length), unbuffered write
+// @example
+// ```agr
+// i32 main() {
+//     io_print_line("hello"); // expect: hello
+//     return 0;
+// }
+// ```
 pub void io_print_line(str text) {
     print_str(text);
     print_nl();
 }
 
-/// Print a signed 64-bit integer and newline to standard output.
-///
-/// Stability: stable.
-/// @param value integer to print
-/// @cost O(digits), unbuffered write
-/// @example
-/// ```agr
-/// i32 main() {
-///     io_print_i64_line(-7); // expect: -7
-///     return 0;
-/// }
-/// ```
+// Print a signed 64-bit integer and newline to standard output.
+//
+// Stability: stable.
+// @param value integer to print
+// @cost O(digits), unbuffered write
+// @example
+// ```agr
+// i32 main() {
+//     io_print_i64_line(-7); // expect: -7
+//     return 0;
+// }
+// ```
 pub void io_print_i64_line(i64 value) {
     print_i64(value);
     print_nl();
 }
 
-/// Print a signed 32-bit integer and newline to standard output.
-///
-/// Stability: stable.
-/// @param value integer to print
-/// @cost O(digits), unbuffered write
-/// @example
-/// ```agr
-/// i32 main() {
-///     io_print_i32_line(12); // expect: 12
-///     return 0;
-/// }
-/// ```
+// Print a signed 32-bit integer and newline to standard output.
+//
+// Stability: stable.
+// @param value integer to print
+// @cost O(digits), unbuffered write
+// @example
+// ```agr
+// i32 main() {
+//     io_print_i32_line(12); // expect: 12
+//     return 0;
+// }
+// ```
 pub void io_print_i32_line(i32 value) {
     print_i32(value);
     print_nl();
 }
 
-/// Print a boolean and newline to standard output.
-///
-/// Stability: stable.
-/// @param value boolean to print
-/// @cost O(1)
-/// @example
-/// ```agr
-/// i32 main() {
-///     io_print_bool_line(true); // expect: true
-///     return 0;
-/// }
-/// ```
+// Print a boolean and newline to standard output.
+//
+// Stability: stable.
+// @param value boolean to print
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     io_print_bool_line(true); // expect: true
+//     return 0;
+// }
+// ```
 pub void io_print_bool_line(bool value) {
     print_bool(value);
     print_nl();
 }
 
-/// Print `label`, a colon, a space, an i64, and a newline.
-///
-/// Stability: stable.
-/// @param label leading text
-/// @param value integer to print
-/// @cost O(label length + digits)
-/// @example
-/// ```agr
-/// i32 main() {
-///     io_print_label_i64("value", 42); // expect: value: 42
-///     return 0;
-/// }
-/// ```
+// Print `label`, a colon, a space, an i64, and a newline.
+//
+// Stability: stable.
+// @param label leading text
+// @param value integer to print
+// @cost O(label length + digits)
+// @example
+// ```agr
+// i32 main() {
+//     io_print_label_i64("value", 42); // expect: value: 42
+//     return 0;
+// }
+// ```
 pub void io_print_label_i64(str label, i64 value) {
     print_str(label);
     print_str(": ");
@@ -96,18 +96,18 @@ pub void io_print_label_i64(str label, i64 value) {
     print_nl();
 }
 
-/// Write `text` followed by a newline to standard error.
-///
-/// Stability: stable.
-/// @param text text to write to stderr
-/// @cost O(text length), unbuffered write
-/// @example
-/// ```agr
-/// i32 main() {
-///     io_eprint_line("warn"); // expect-stderr: warn
-///     return 0;
-/// }
-/// ```
+// Write `text` followed by a newline to standard error.
+//
+// Stability: stable.
+// @param text text to write to stderr
+// @cost O(text length), unbuffered write
+// @example
+// ```agr
+// i32 main() {
+//     io_eprint_line("warn"); // expect-stderr: warn
+//     return 0;
+// }
+// ```
 pub void io_eprint_line(str text) {
     eprint_str(text);
     eprint_nl();

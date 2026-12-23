@@ -6,7 +6,7 @@ Add the mode to your load path and register the language server with Eglot
 ```elisp
 (add-to-list 'load-path "/path/to/aegir/editors/emacs")
 (require 'aegir-mode)
-(add-to-list 'eglot-server-programs '(aegir-mode . ("lang" "lsp" "--stdio")))
+(add-to-list 'eglot-server-programs '(aegir-mode . ("aegir" "lsp" "--stdio")))
 (add-hook 'aegir-mode-hook #'eglot-ensure)
 ```
 
@@ -17,7 +17,7 @@ Add the mode to your load path and register the language server with Eglot
 `Option`/`Result`), literals, labels, attributes, and bitwise/shift/compound
 operators.
 
-`lang lsp --stdio` via Eglot supplies diagnostics, hover, definition,
+`aegir lsp --stdio` via Eglot supplies diagnostics, hover, definition,
 completion, symbols, formatting (respecting `lang.fmt.toml`), and code
-actions. Ensure `lang` is on `PATH` or use an absolute path in the Eglot
+actions. Ensure `aegir` is on `PATH` or use an absolute path in the Eglot
 server command.

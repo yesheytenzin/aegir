@@ -165,11 +165,28 @@ typedef struct TypeVec {
     size_t cap;
 } TypeVec;
 
+#define SEMA_MOVED_WHOLE (1u << 16)
+#define BORROW_OWNER_PENDING UINT32_MAX
+
 typedef struct U8Vec {
     uint8_t *items;
     size_t len;
     size_t cap;
 } U8Vec;
+
+typedef struct U32Vec {
+    uint32_t *items;
+    size_t len;
+    size_t cap;
+} U32Vec;
+
+typedef struct NllBlockCtx {
+    struct NllBlockCtx *prev;
+    size_t nstmts;
+    uint32_t *last_use;
+    uint8_t *pinned;
+    uint32_t cur_stmt;
+} NllBlockCtx;
 
 typedef struct BorrowRec {
     uint32_t id;
@@ -178,6 +195,9 @@ typedef struct BorrowRec {
     bool is_match;
     bool is_lexical;
     uint32_t scope_depth;
+    uint32_t owner_slot;
+    bool has_owner;
+    uint32_t release_after_stmt;
 } BorrowRec;
 
 /* Deterministic open-addressing indexes over source declarations and
@@ -217,7 +237,7 @@ typedef struct Sema {
     Scope scopes[SEMA_MAX_SCOPES];
     size_t scope_count;
     TypeVec local_types;
-    U8Vec moved;
+    U32Vec moved;
     U8Vec ref_ext;
     TypeVec slot_scope;
     TypeVec slot_ref_scope;
@@ -225,6 +245,9 @@ typedef struct Sema {
     size_t nborrows;
     size_t borrows_cap;
     uint32_t next_borrow_id;
+    NllBlockCtx *nll_ctx;
+    bool cur_fn_has_goto;
+    bool nll_collecting_local;
     size_t loop_limits[SEMA_MAX_LOOPS];
     Ident loop_labels[SEMA_MAX_LOOPS];
     uint8_t loop_has_label[SEMA_MAX_LOOPS];
@@ -275,6 +298,7 @@ typedef struct Sema {
     DiagCode const_error; /* DIAG_NONE => E0352; E0358 for global initializers */
     bool in_global_init;
     bool has_spawn;
+    bool has_drop; /* any `drop` declaration in the program */
     uint32_t allow_global_borrow_init; /* UINT32_MAX unless validating a reference global */
     FunctionDecl *pending_init_fn;
     uint32_t lambda_seq;
@@ -1425,23 +1449,17 @@ static bool check_aggregate_cycles(Sema *s) {
     return true;
 }
 
-static bool type_needs_drop(const Sema *s, TypeId id) {
-    const TypeDef *td;
-    if ((size_t)id >= s->prog->ntypes) {
-        return false;
-    }
-    td = &s->prog->types[id];
-    return td->kind == TY_STRUCT && td->st != NULL &&
-           td->st->drop_fn != NULL;
-}
-
+/* Depth-first reachability: does `id` own a value with a declared destructor?
+ * `seen` marks stay set, so shared and recursive types are visited once. */
 static bool type_contains_drop_depth(const Sema *s, TypeId id,
-                                     uint8_t *visiting) {
+                                     uint8_t *seen) {
     const TypeDef *td;
     size_t i;
-    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes ||
+        seen[id] != 0u) {
         return false;
     }
+    seen[id] = 1u;
     td = &s->prog->types[id];
     if (td->kind == TY_STRUCT) {
         const StructDecl *sd = td->st;
@@ -1451,65 +1469,81 @@ static bool type_contains_drop_depth(const Sema *s, TypeId id,
         if (sd->drop_fn != NULL) {
             return true;
         }
-        if ((sd->nfields > 0 && sd->fields == NULL) || visiting[id] != 0u) {
+        if (sd->fields == NULL) {
             return false;
         }
-        visiting[id] = 1u;
         for (i = 0; i < sd->nfields; i++) {
             if (type_contains_drop_depth(s, sd->fields[i].type.resolved,
-                                         visiting)) {
-                visiting[id] = 0u;
+                                         seen)) {
                 return true;
             }
         }
-        visiting[id] = 0u;
         return false;
     }
     if (td->kind == TY_ENUM) {
         const EnumDecl *ed = td->en;
-        if (ed == NULL || (ed->nvariants > 0 && ed->variants == NULL) ||
-            visiting[id] != 0u) {
+        if (ed == NULL || ed->variants == NULL) {
             return false;
         }
-        visiting[id] = 1u;
         for (i = 0; i < ed->nvariants; i++) {
             size_t pi;
-            if (ed->variants[i].npayload > 0 &&
-                ed->variants[i].payload == NULL) {
+            if (ed->variants[i].payload == NULL) {
                 continue;
             }
             for (pi = 0; pi < ed->variants[i].npayload; pi++) {
                 if (type_contains_drop_depth(
-                        s, ed->variants[i].payload[pi].resolved,
-                        visiting)) {
-                    visiting[id] = 0u;
+                        s, ed->variants[i].payload[pi].resolved, seen)) {
                     return true;
                 }
             }
         }
-        visiting[id] = 0u;
         return false;
     }
     if (td->kind == TY_ARRAY) {
-        return type_contains_drop_depth(s, td->base, visiting);
+        return type_contains_drop_depth(s, td->base, seen);
     }
     return false;
 }
 
-static bool type_contains_drop(const Sema *s, TypeId id) {
-    uint8_t *visiting;
+/* A type is drop-managed when it declares a destructor or transitively owns a
+ * value that does. */
+static bool type_needs_drop(const Sema *s, TypeId id) {
+    uint8_t *seen;
     bool out;
-    if (s == NULL || s->prog == NULL || id == TID_INVALID ||
+    TypeKind k;
+    if (!s->has_drop || id == TID_INVALID ||
         (size_t)id >= s->prog->ntypes) {
         return false;
     }
-    visiting = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
-    if (visiting == NULL) {
+    k = s->prog->types[id].kind;
+    if (k != TY_STRUCT && k != TY_ENUM && k != TY_ARRAY) {
+        return false;
+    }
+    seen = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
+    if (seen == NULL) {
         internal_error_fatal("out of memory checking aggregate drop types");
     }
-    out = type_contains_drop_depth(s, id, visiting);
-    free(visiting);
+    out = type_contains_drop_depth(s, id, seen);
+    free(seen);
     return out;
+}
+
+/* True when a struct owns drop-managed values besides any `drop` of its own. */
+static bool type_has_drop_fields(const Sema *s, TypeId id) {
+    const StructDecl *sd;
+    size_t i;
+    if ((size_t)id >= s->prog->ntypes ||
+        s->prog->types[id].kind != TY_STRUCT ||
+        s->prog->types[id].st == NULL) {
+        return false;
+    }
+    sd = s->prog->types[id].st;
+    for (i = 0; i < sd->nfields; i++) {
+        if (type_needs_drop(s, sd->fields[i].type.resolved)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static TypeId sema_add_type(Sema *s, TypeKind kind, TypeId base,
@@ -2329,7 +2363,7 @@ static bool validate_handle_payload(Sema *s, TypeKind kind, TypeId payload,
                  "references cannot be used as concurrency payloads");
         return false;
     }
-    if (type_contains_drop(s, payload)) {
+    if (type_needs_drop(s, payload)) {
         diag_set(s->diag, E0349, off,
                  "drop types cannot be stored in concurrency payloads");
         return false;
@@ -4589,6 +4623,21 @@ static bool validate_field_type(Sema *s, TypeRef *tr, TypeId self_id,
     return true;
 }
 
+static bool instantiate_function(Sema *s, FunctionDecl *tmpl, TypeId *args,
+                                 size_t nargs, size_t off,
+                                 FunctionDecl **out);
+
+/* Instantiate `drop[T] Name[T]` for one concrete instance of `Name`. */
+static bool instantiate_struct_drop(Sema *s, StructDecl *sd, size_t off) {
+    FunctionDecl *fn = NULL;
+    if (!instantiate_function(s, sd->origin->drop_fn, sd->type_arg_ids,
+                              sd->ntype_args, off, &fn)) {
+        return false;
+    }
+    sd->drop_fn = fn;
+    return true;
+}
+
 static bool instantiate_struct(Sema *s, StructDecl *tmpl,
                                const TypeId *args, size_t nargs, size_t off,
                                TypeId *out) {
@@ -4647,13 +4696,6 @@ static bool instantiate_struct(Sema *s, StructDecl *tmpl,
             sema_pop_bind(s);
             return false;
         }
-        if (type_contains_drop(s, sd->fields[i].type.resolved)) {
-            s->inst_depth--;
-            sema_pop_bind(s);
-            diag_set(s->diag, E0349, sd->fields[i].type.span.offset,
-                     "drop types cannot be stored in aggregates");
-            return false;
-        }
         {
             size_t j;
             for (j = 0; j < i; j++) {
@@ -4670,6 +4712,9 @@ static bool instantiate_struct(Sema *s, StructDecl *tmpl,
         s->inst_depth--;
         sema_pop_bind(s);
         s->cur_mod = saved_mod;
+    }
+    if (tmpl->drop_fn != NULL && !instantiate_struct_drop(s, sd, off)) {
+        return false;
     }
     if (s->inst_depth == 0 && !check_aggregate_cycles(s)) {
         return false;
@@ -4757,14 +4802,6 @@ static bool instantiate_enum(Sema *s, EnumDecl *tmpl,
                                      true, false)) {
                 s->inst_depth--;
                 sema_pop_bind(s);
-                return false;
-            }
-            if (type_contains_drop(s, ed->variants[i].payload[pi].resolved)) {
-                s->inst_depth--;
-                sema_pop_bind(s);
-                diag_set(s->diag, E0349,
-                         ed->variants[i].payload[pi].span.offset,
-                         "drop types cannot be stored in aggregates");
                 return false;
             }
         }
@@ -5732,6 +5769,9 @@ static bool instantiate_function(Sema *s, FunctionDecl *tmpl, TypeId *args,
     }
     fn->is_template = false;
     fn->is_extern = false;
+    fn->is_drop = tmpl->is_drop;
+    fn->drop_type_name = tmpl->drop_type_name;
+    fn->drop_type_offset = tmpl->drop_type_offset;
     fn->emitted = false;
     fn->result_slot = UINT32_MAX;
     fn->ret_type_id = TID_INVALID;
@@ -6154,7 +6194,7 @@ static void typevec_append(Sema *s, TypeId t) {
     TypeVec *v = &s->local_types;
     TypeVec *ss = &s->slot_scope;
     TypeVec *rs = &s->slot_ref_scope;
-    U8Vec *m = &s->moved;
+    U32Vec *m = &s->moved;
     U8Vec *e = &s->ref_ext;
     if (v->len == v->cap) {
         size_t new_cap = v->cap == 0 ? 8 : v->cap * 2;
@@ -6170,8 +6210,8 @@ static void typevec_append(Sema *s, TypeId t) {
         if (new_cap < m->cap) {
             internal_error_fatal("moved vector overflow");
         }
-        m->items = (uint8_t *)arena_grow(s->arena, m->items, m->len, new_cap,
-                                         sizeof(uint8_t));
+        m->items = (uint32_t *)arena_grow(s->arena, m->items, m->len, new_cap,
+                                          sizeof(uint32_t));
         m->cap = new_cap;
     }
     if (e->len == e->cap) {
@@ -6285,14 +6325,22 @@ static uint32_t add_borrow(Sema *s, uint32_t slot, bool is_mut, bool is_match) {
     br->is_match = is_match;
     br->is_lexical = false;
     br->scope_depth = 0;
+    br->owner_slot = 0;
+    br->has_owner = false;
+    br->release_after_stmt = UINT32_MAX;
     return br->id;
 }
 
 static void add_lexical_borrow_at(Sema *s, uint32_t slot, bool is_mut,
                                   uint32_t scope_depth) {
+    BorrowRec *br;
     (void)add_borrow(s, slot, is_mut, false);
-    s->borrows[s->nborrows - 1].is_lexical = true;
-    s->borrows[s->nborrows - 1].scope_depth = scope_depth;
+    br = &s->borrows[s->nborrows - 1];
+    br->is_lexical = true;
+    br->scope_depth = scope_depth;
+    if (s->nll_collecting_local) {
+        br->owner_slot = BORROW_OWNER_PENDING;
+    }
 }
 
 static void add_lexical_borrow(Sema *s, uint32_t slot, bool is_mut) {
@@ -6301,9 +6349,79 @@ static void add_lexical_borrow(Sema *s, uint32_t slot, bool is_mut) {
 
 static void add_scoped_borrow(Sema *s, uint32_t slot, bool is_mut,
                               uint32_t depth) {
+    BorrowRec *br;
     (void)add_borrow(s, slot, is_mut, false);
-    s->borrows[s->nborrows - 1].is_lexical = true;
-    s->borrows[s->nborrows - 1].scope_depth = depth;
+    br = &s->borrows[s->nborrows - 1];
+    br->is_lexical = true;
+    br->scope_depth = depth;
+    br->owner_slot = 0;
+    br->has_owner = false;
+    br->release_after_stmt = UINT32_MAX;
+}
+
+static uint32_t nll_current_release_after(const Sema *s) {
+    uint32_t idx;
+    if (s->nll_ctx == NULL) {
+        return UINT32_MAX;
+    }
+    idx = s->nll_ctx->cur_stmt;
+    if ((size_t)idx >= s->nll_ctx->nstmts) {
+        return UINT32_MAX;
+    }
+    if (s->nll_ctx->pinned[idx]) {
+        return UINT32_MAX;
+    }
+    return s->nll_ctx->last_use[idx];
+}
+
+static void nll_finalize_local_borrows(Sema *s, uint32_t owner_slot,
+                                       uint32_t release_after,
+                                       bool attach_owner) {
+    size_t i;
+    uint32_t depth = (uint32_t)s->scope_count;
+    for (i = 0; i < s->nborrows; i++) {
+        BorrowRec *br = &s->borrows[i];
+        if (br->is_lexical && !br->has_owner &&
+            br->owner_slot == BORROW_OWNER_PENDING) {
+            if (attach_owner && br->scope_depth == depth) {
+                br->owner_slot = owner_slot;
+                br->has_owner = true;
+                br->release_after_stmt = release_after;
+            } else {
+                br->owner_slot = 0;
+            }
+        }
+    }
+}
+
+static void nll_clear_pending_borrows(Sema *s) {
+    size_t i;
+    for (i = 0; i < s->nborrows; i++) {
+        BorrowRec *br = &s->borrows[i];
+        if (br->is_lexical && !br->has_owner &&
+            br->owner_slot == BORROW_OWNER_PENDING) {
+            br->owner_slot = 0;
+        }
+    }
+}
+
+static void nll_release_after_stmt(Sema *s, uint32_t stmt_idx) {
+    size_t i;
+    size_t w = 0;
+    uint32_t depth = (uint32_t)s->scope_count;
+    for (i = 0; i < s->nborrows; i++) {
+        BorrowRec *br = &s->borrows[i];
+        if (br->is_lexical && br->scope_depth == depth &&
+            br->has_owner && br->release_after_stmt != UINT32_MAX &&
+            stmt_idx >= br->release_after_stmt) {
+            continue;
+        }
+        if (w != i) {
+            s->borrows[w] = *br;
+        }
+        w++;
+    }
+    s->nborrows = w;
 }
 
 static void remove_borrow_id(Sema *s, uint32_t id) {
@@ -6684,17 +6802,125 @@ static void promote_stored_refs(Sema *s, Expr *e) {
     }
 }
 
-static uint8_t *moved_snapshot(const Sema *s, size_t n) {
-    uint8_t *snap = (uint8_t *)xmalloc_or_fatal(n == 0 ? 1 : n);
+static void nll_pin_borrow_owner(Sema *s, uint32_t owner_slot) {
+    size_t i;
+    for (i = 0; i < s->nborrows; i++) {
+        BorrowRec *br = &s->borrows[i];
+        if (br->is_lexical && br->has_owner &&
+            br->owner_slot == owner_slot) {
+            br->release_after_stmt = UINT32_MAX;
+        }
+    }
+}
+
+static void nll_pin_rhs_borrow_owners(Sema *s, const Expr *e) {
+    size_t i;
+    if (e == NULL || e->resolved_type == TID_INVALID) {
+        return;
+    }
+    switch (e->kind) {
+    case EX_GROUP:
+        nll_pin_rhs_borrow_owners(s, e->u.group.inner);
+        break;
+    case EX_VAR:
+        if (!e->is_global && e->local_slot != UINT32_MAX &&
+            type_contains_ref(s, e->resolved_type)) {
+            nll_pin_borrow_owner(s, e->local_slot);
+        }
+        break;
+    case EX_FIELD:
+        if (type_contains_ref(s, e->resolved_type)) {
+            nll_pin_rhs_borrow_owners(s, e->u.field.base);
+        }
+        break;
+    case EX_INDEX:
+        if (type_contains_ref(s, e->resolved_type)) {
+            nll_pin_rhs_borrow_owners(s, e->u.index.base);
+        }
+        break;
+    case EX_SLICE:
+        if (type_contains_ref(s, e->resolved_type)) {
+            nll_pin_rhs_borrow_owners(s, e->u.slice.base);
+        }
+        break;
+    case EX_UNARY:
+        if (e->u.unary.op == UNARY_DEREF &&
+            type_contains_ref(s, e->resolved_type)) {
+            nll_pin_rhs_borrow_owners(s, e->u.unary.operand);
+        }
+        break;
+    case EX_STRUCT_LIT:
+        for (i = 0; i < e->u.struct_lit.nfields; i++) {
+            const Expr *v = e->u.struct_lit.fields[i].value;
+            if (v != NULL && type_contains_ref(s, v->resolved_type)) {
+                nll_pin_rhs_borrow_owners(s, v);
+            }
+        }
+        break;
+    case EX_VARIANT:
+        for (i = 0; i < e->u.variant.nargs; i++) {
+            const Expr *a = e->u.variant.args[i];
+            if (a != NULL && type_contains_ref(s, a->resolved_type)) {
+                nll_pin_rhs_borrow_owners(s, a);
+            }
+        }
+        break;
+    case EX_ARRAY_LIT:
+        for (i = 0; i < e->u.array_lit.count; i++) {
+            const Expr *a = e->u.array_lit.items[i];
+            if (a != NULL && type_contains_ref(s, a->resolved_type)) {
+                nll_pin_rhs_borrow_owners(s, a);
+            }
+        }
+        break;
+    case EX_CALL:
+        if (type_contains_ref(s, e->resolved_type)) {
+            for (i = 0; i < e->u.call.nargs; i++) {
+                const Expr *a = e->u.call.args[i];
+                if (a != NULL && type_contains_ref(s, a->resolved_type)) {
+                    nll_pin_rhs_borrow_owners(s, a);
+                }
+            }
+        }
+        break;
+    case EX_MATCH:
+        if (type_contains_ref(s, e->u.match_e.scrutinee->resolved_type)) {
+            nll_pin_rhs_borrow_owners(s, e->u.match_e.scrutinee);
+        }
+        for (i = 0; i < e->u.match_e.narms; i++) {
+            const Expr *v = e->u.match_e.arms[i].value;
+            if (v != NULL && type_contains_ref(s, v->resolved_type)) {
+                nll_pin_rhs_borrow_owners(s, v);
+            }
+        }
+        break;
+    case EX_TRY:
+        if (type_contains_ref(s, e->resolved_type) ||
+            type_contains_ref(s, e->u.try_expr.operand->resolved_type)) {
+            nll_pin_rhs_borrow_owners(s, e->u.try_expr.operand);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+static uint32_t *moved_snapshot(const Sema *s, size_t n) {
+    uint32_t *snap;
+    if (n > SIZE_MAX / sizeof(uint32_t)) {
+        internal_error_fatal("moved snapshot size overflow");
+    }
+    snap = (uint32_t *)xmalloc_or_fatal(n == 0 ? sizeof(uint32_t)
+                                               : n * sizeof(uint32_t));
     if (n > 0) {
-        memcpy(snap, s->moved.items, n);
+        memcpy(snap, s->moved.items, n * sizeof(uint32_t));
     }
     return snap;
 }
 
-static void moved_restore(Sema *s, size_t n, const uint8_t *snap) {
+static void moved_restore(Sema *s, size_t n, const uint32_t *snap) {
     if (n > 0) {
-        memcpy(s->moved.items, snap, n);
+        memcpy(s->moved.items, snap, n * sizeof(uint32_t));
     }
 }
 
@@ -6992,6 +7218,7 @@ static bool check_expr(Sema *s, Expr *e, TypeId want, DiagCode mismatch,
                        size_t mismatch_pos);
 static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out);
 static bool check_block_items(Sema *s, Stmt *block);
+static bool sema_has_goto_or_label(const Stmt *st);
 static bool sema_prepare_gotos(Sema *s, FunctionDecl *fn);
 static bool guarantees_return(const Stmt *st);
 
@@ -7018,7 +7245,7 @@ static bool consume_value(Sema *s, Expr *e) {
         if ((size_t)slot >= s->moved.len) {
             internal_error_fatal("bad local slot in move check");
         }
-        if (s->moved.items[slot]) {
+        if (s->moved.items[slot] != 0) {
             diag_set(s->diag, E0401, e->span.offset, NULL);
             return false;
         }
@@ -7038,7 +7265,7 @@ static bool consume_value(Sema *s, Expr *e) {
             diag_set(s->diag, E0402, e->span.offset, NULL);
             return false;
         }
-        s->moved.items[slot] = 1;
+        s->moved.items[slot] = SEMA_MOVED_WHOLE;
         e->moved_out = true;
         return true;
     }
@@ -7055,6 +7282,8 @@ static bool consume_value(Sema *s, Expr *e) {
         TypeId fty = e->resolved_type;
         TypeId rty;
         uint32_t slot;
+        uint32_t fidx;
+        uint32_t fbit;
         if (type_is_copy_id(s, fty)) {
             return true;
         }
@@ -7081,7 +7310,9 @@ static bool consume_value(Sema *s, Expr *e) {
         if ((size_t)slot >= s->moved.len) {
             internal_error_fatal("bad local slot in field move check");
         }
-        if (s->moved.items[slot]) {
+        fidx = e->field_index;
+        fbit = (fidx < 16u) ? (1u << fidx) : SEMA_MOVED_WHOLE;
+        if ((s->moved.items[slot] & (SEMA_MOVED_WHOLE | fbit)) != 0) {
             diag_set(s->diag, E0401, e->span.offset, NULL);
             return false;
         }
@@ -7102,7 +7333,7 @@ static bool consume_value(Sema *s, Expr *e) {
             return false;
         }
         base->local_slot = slot;
-        s->moved.items[slot] = 1;
+        s->moved.items[slot] |= fbit;
         return true;
     }
     default:
@@ -8991,26 +9222,70 @@ static bool synth_field(Sema *s, Expr *e, SType *out) {
     TypeId bty;
     TypeId struct_id;
     const StructDecl *sd;
+    Expr *base_var = unwrap_group_expr(e->u.field.base);
+    bool handled_local_struct = false;
+    uint32_t local_struct_slot = 0;
     size_t i;
-    if (!synth(s, e->u.field.base, &base_st)) {
-        return false;
+    if (base_var != NULL && base_var->kind == EX_VAR) {
+        ScopeEntry *ent = lookup_scope_value(s, base_var->u.var.name);
+        if (ent != NULL && ent->cd == NULL &&
+            !type_is_ref_id(s, ent->type) &&
+            type_kind(s, ent->type) == TY_STRUCT) {
+            Expr *g;
+            if (s->const_mode) {
+                diag_set(s->diag, const_error_code(s),
+                         base_var->u.var.name.offset,
+                         "local variable is not a compile-time constant");
+                return false;
+            }
+            if (!sema_defer_check_ref(s, ent->slot, ent->type,
+                                      base_var->u.var.name.offset)) {
+                return false;
+            }
+            if ((size_t)ent->slot >= s->moved.len) {
+                internal_error_fatal("bad local slot");
+            }
+            if ((s->moved.items[ent->slot] & SEMA_MOVED_WHOLE) != 0) {
+                diag_set(s->diag, E0401, base_var->span.offset, NULL);
+                return false;
+            }
+            if (has_mut_borrow(s, ent->slot)) {
+                diag_set(s->diag, E0402, base_var->u.var.name.offset, NULL);
+                return false;
+            }
+            base_var->local_slot = ent->slot;
+            for (g = e->u.field.base; g != NULL && g->kind == EX_GROUP;
+                 g = g->u.group.inner) {
+                set_real(g, ent->type);
+            }
+            set_real(base_var, ent->type);
+            bty = ent->type;
+            struct_id = ent->type;
+            local_struct_slot = ent->slot;
+            handled_local_struct = true;
+        }
     }
-    if (base_st.kind != SK_REAL) {
-        return report_mismatch(s, e, E0322, e->u.field.field.offset);
-    }
-    bty = base_st.type;
-    if (type_is_ref_id(s, bty)) {
-        TypeId inner = type_def(s, bty)->base;
-        if (type_kind(s, inner) != TY_STRUCT) {
+    if (!handled_local_struct) {
+        if (!synth(s, e->u.field.base, &base_st)) {
+            return false;
+        }
+        if (base_st.kind != SK_REAL) {
+            return report_mismatch(s, e, E0322, e->u.field.field.offset);
+        }
+        bty = base_st.type;
+        if (type_is_ref_id(s, bty)) {
+            TypeId inner = type_def(s, bty)->base;
+            if (type_kind(s, inner) != TY_STRUCT) {
+                diag_set(s->diag, E0322, e->u.field.field.offset, NULL);
+                return false;
+            }
+            struct_id = inner;
+        } else if (type_kind(s, bty) == TY_STRUCT) {
+            struct_id = bty;
+        } else {
             diag_set(s->diag, E0322, e->u.field.field.offset, NULL);
             return false;
         }
-        struct_id = inner;
-    } else if (type_kind(s, bty) == TY_STRUCT) {
-        struct_id = bty;
-    } else {
-        diag_set(s->diag, E0322, e->u.field.field.offset, NULL);
-        return false;
     }
     sd = struct_of_type(s, struct_id);
     if (sd == NULL) {
@@ -9019,6 +9294,14 @@ static bool synth_field(Sema *s, Expr *e, SType *out) {
     for (i = 0; i < sd->nfields; i++) {
         if (ident_eq(sd->fields[i].name, e->u.field.field)) {
             TypeId fty = sd->fields[i].type.resolved;
+            if (handled_local_struct) {
+                uint32_t fbit =
+                    (i < 16u) ? (1u << (uint32_t)i) : SEMA_MOVED_WHOLE;
+                if ((s->moved.items[local_struct_slot] & fbit) != 0) {
+                    diag_set(s->diag, E0401, e->span.offset, NULL);
+                    return false;
+                }
+            }
             if (type_is_ref_id(s, bty) &&
                 !type_is_ref_mut_id(s, bty) &&
                 type_contains_mut_ref(s, fty)) {
@@ -10405,7 +10688,7 @@ static bool sema_check_lambda_body(Sema *s, FunctionDecl *lf) {
     TypeId saved_ret = s->cur_ret;
     size_t saved_scope_count = s->scope_count;
     TypeVec saved_locals = s->local_types;
-    U8Vec saved_moved = s->moved;
+    U32Vec saved_moved = s->moved;
     U8Vec saved_ref_ext = s->ref_ext;
     TypeVec saved_slot_scope = s->slot_scope;
     TypeVec saved_slot_ref_scope = s->slot_ref_scope;
@@ -10413,6 +10696,9 @@ static bool sema_check_lambda_body(Sema *s, FunctionDecl *lf) {
     size_t saved_nborrows = s->nborrows;
     size_t saved_borrows_cap = s->borrows_cap;
     uint32_t saved_next_borrow = s->next_borrow_id;
+    NllBlockCtx *saved_nll_ctx = s->nll_ctx;
+    bool saved_has_goto = s->cur_fn_has_goto;
+    bool saved_nll_collect = s->nll_collecting_local;
     size_t saved_loop_top = s->loop_top;
     uint32_t saved_loop_depth = s->loop_depth;
     size_t saved_defer_top = s->defer_top;
@@ -10447,6 +10733,9 @@ static bool sema_check_lambda_body(Sema *s, FunctionDecl *lf) {
     s->nborrows = 0;
     s->borrows_cap = 0;
     s->next_borrow_id = 1;
+    s->nll_ctx = NULL;
+    s->cur_fn_has_goto = sema_has_goto_or_label(lf->body);
+    s->nll_collecting_local = false;
     s->in_global_init = false;
     s->const_mode = false;
 
@@ -10506,6 +10795,9 @@ static bool sema_check_lambda_body(Sema *s, FunctionDecl *lf) {
     s->nborrows = saved_nborrows;
     s->borrows_cap = saved_borrows_cap;
     s->next_borrow_id = saved_next_borrow;
+    s->nll_ctx = saved_nll_ctx;
+    s->cur_fn_has_goto = saved_has_goto;
+    s->nll_collecting_local = saved_nll_collect;
     s->loop_top = saved_loop_top;
     s->loop_depth = saved_loop_depth;
     s->defer_top = saved_defer_top;
@@ -11984,17 +12276,493 @@ static bool check_contract_clause(Sema *s, ContractClause *cl,
     return ok;
 }
 
-static bool check_block_items(Sema *s, Stmt *block) {
+static bool sema_has_goto_or_label(const Stmt *st) {
     size_t i;
-    size_t goto_mark = s->goto_top;
-    for (i = 0; i < block->u.block.count; i++) {
-        if (!check_stmt(s, block->u.block.items[i])) {
-            s->goto_top = goto_mark;
-            return false;
+    if (st == NULL) {
+        return false;
+    }
+    switch (st->kind) {
+    case ST_GOTO:
+    case ST_LABEL:
+        return true;
+    case ST_BLOCK:
+        for (i = 0; i < st->u.block.count; i++) {
+            if (sema_has_goto_or_label(st->u.block.items[i])) {
+                return true;
+            }
+        }
+        return false;
+    case ST_IF:
+        return sema_has_goto_or_label(st->u.if_s.then_stmt) ||
+               sema_has_goto_or_label(st->u.if_s.else_stmt);
+    case ST_WHILE:
+        return sema_has_goto_or_label(st->u.while_s.body);
+    case ST_FOR:
+        return sema_has_goto_or_label(st->u.for_s.body);
+    case ST_LOOP:
+        return sema_has_goto_or_label(st->u.loop_s.body);
+    case ST_DO_WHILE:
+        return sema_has_goto_or_label(st->u.do_s.body);
+    case ST_MATCH:
+        for (i = 0; i < st->u.match_s.narms; i++) {
+            if (sema_has_goto_or_label(st->u.match_s.arms[i].body)) {
+                return true;
+            }
+        }
+        return false;
+    case ST_UNCHECKED:
+        return sema_has_goto_or_label(st->u.unchecked_s.body);
+    case ST_DEFER:
+        return sema_has_goto_or_label(st->u.defer_s.body);
+    case ST_TRY:
+        return sema_has_goto_or_label(st->u.try_s.body) ||
+               sema_has_goto_or_label(st->u.try_s.catch_body);
+    case ST_SCOPE:
+        return sema_has_goto_or_label(st->u.scope_s.body);
+    case ST_SELECT:
+        for (i = 0; i < st->u.select_s.narms; i++) {
+            if (sema_has_goto_or_label(st->u.select_s.arms[i].body)) {
+                return true;
+            }
+        }
+        return false;
+    default:
+        return false;
+    }
+}
+
+static bool typeref_may_hold_ref(const TypeRef *tr) {
+    if (tr == NULL) {
+        return false;
+    }
+    return tr->is_ref || tr->is_slice || tr->is_named || tr->is_projection;
+}
+
+static void nll_stmt_scan(const Stmt *st, Ident name, bool in_defer,
+                          bool *used, bool *used_in_defer);
+
+static void nll_expr_scan(const Expr *e, Ident name, bool in_defer,
+                          bool *used, bool *used_in_defer) {
+    size_t i;
+    size_t bi;
+    if (e == NULL || (*used && *used_in_defer)) {
+        return;
+    }
+    switch (e->kind) {
+    case EX_INT:
+    case EX_FLOAT:
+    case EX_BOOL:
+    case EX_STR:
+        break;
+    case EX_VAR:
+        if (ident_eq(e->u.var.name, name)) {
+            *used = true;
+            if (in_defer) {
+                *used_in_defer = true;
+            }
+        }
+        break;
+    case EX_CALL:
+        if (ident_eq(e->u.call.callee, name)) {
+            *used = true;
+            if (in_defer) {
+                *used_in_defer = true;
+            }
+        }
+        for (i = 0; i < e->u.call.nargs; i++) {
+            nll_expr_scan(e->u.call.args[i], name, in_defer,
+                          used, used_in_defer);
+        }
+        break;
+    case EX_UNARY:
+        nll_expr_scan(e->u.unary.operand, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case EX_CHAIN:
+        nll_expr_scan(e->u.chain.first, name, in_defer,
+                      used, used_in_defer);
+        for (i = 0; i < e->u.chain.count; i++) {
+            nll_expr_scan(e->u.chain.rest[i], name, in_defer,
+                          used, used_in_defer);
+        }
+        break;
+    case EX_GROUP:
+        nll_expr_scan(e->u.group.inner, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case EX_FIELD:
+        nll_expr_scan(e->u.field.base, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case EX_BORROW:
+        nll_expr_scan(e->u.borrow.operand, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case EX_CAST:
+        nll_expr_scan(e->u.cast.operand, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case EX_STRUCT_LIT:
+        for (i = 0; i < e->u.struct_lit.nfields; i++) {
+            nll_expr_scan(e->u.struct_lit.fields[i].value, name, in_defer,
+                          used, used_in_defer);
+        }
+        break;
+    case EX_VARIANT:
+        for (i = 0; i < e->u.variant.nargs; i++) {
+            nll_expr_scan(e->u.variant.args[i], name, in_defer,
+                          used, used_in_defer);
+        }
+        break;
+    case EX_SPAWN:
+        for (i = 0; i < e->u.spawn.nargs; i++) {
+            nll_expr_scan(e->u.spawn.args[i], name, in_defer,
+                          used, used_in_defer);
+        }
+        break;
+    case EX_INDEX:
+        nll_expr_scan(e->u.index.base, name, in_defer,
+                      used, used_in_defer);
+        nll_expr_scan(e->u.index.index, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case EX_SLICE:
+        nll_expr_scan(e->u.slice.base, name, in_defer,
+                      used, used_in_defer);
+        nll_expr_scan(e->u.slice.lo, name, in_defer,
+                      used, used_in_defer);
+        nll_expr_scan(e->u.slice.hi, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case EX_ARRAY_LIT:
+        for (i = 0; i < e->u.array_lit.count; i++) {
+            nll_expr_scan(e->u.array_lit.items[i], name, in_defer,
+                          used, used_in_defer);
+        }
+        break;
+    case EX_TRY:
+        nll_expr_scan(e->u.try_expr.operand, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case EX_MATCH:
+        nll_expr_scan(e->u.match_e.scrutinee, name, in_defer,
+                      used, used_in_defer);
+        for (i = 0; i < e->u.match_e.narms; i++) {
+            const MatchArm *arm = &e->u.match_e.arms[i];
+            bool shadowed = false;
+            if (arm->pat_kind == PAT_ENUM) {
+                for (bi = 0; bi < arm->nbinds; bi++) {
+                    if (ident_eq(arm->binds[bi], name)) {
+                        shadowed = true;
+                        break;
+                    }
+                }
+            }
+            if (!shadowed) {
+                nll_expr_scan(arm->guard, name, in_defer,
+                              used, used_in_defer);
+                nll_expr_scan(arm->value, name, in_defer,
+                              used, used_in_defer);
+            }
+        }
+        break;
+    case EX_METHOD_CALL:
+        nll_expr_scan(e->u.method_call.receiver, name, in_defer,
+                      used, used_in_defer);
+        for (i = 0; i < e->u.method_call.nargs; i++) {
+            nll_expr_scan(e->u.method_call.args[i], name, in_defer,
+                          used, used_in_defer);
+        }
+        break;
+    case EX_INTERP:
+        for (i = 0; i < e->u.interp.nparts; i++) {
+            if (e->u.interp.parts[i].is_expr) {
+                nll_expr_scan(e->u.interp.parts[i].expr, name, in_defer,
+                              used, used_in_defer);
+            }
+        }
+        break;
+    case EX_LAMBDA: {
+        bool shadowed = false;
+        for (i = 0; i < e->u.lambda.nparams; i++) {
+            if (ident_eq(e->u.lambda.params[i].name, name)) {
+                shadowed = true;
+                break;
+            }
+        }
+        if (!shadowed) {
+            nll_stmt_scan(e->u.lambda.body, name, in_defer,
+                          used, used_in_defer);
+        }
+        break;
+    }
+    }
+}
+
+static void nll_stmt_scan(const Stmt *st, Ident name, bool in_defer,
+                          bool *used, bool *used_in_defer) {
+    size_t i;
+    size_t bi;
+    if (st == NULL || (*used && *used_in_defer)) {
+        return;
+    }
+    switch (st->kind) {
+    case ST_BLOCK:
+        for (i = 0; i < st->u.block.count; i++) {
+            const Stmt *item = st->u.block.items[i];
+            if (item == NULL) {
+                continue;
+            }
+            if (item->kind == ST_LOCAL &&
+                ident_eq(item->u.local.name, name)) {
+                nll_expr_scan(item->u.local.init, name, in_defer,
+                              used, used_in_defer);
+                break;
+            }
+            if (item->kind == ST_CONST && item->u.const_stmt.decl != NULL &&
+                ident_eq(item->u.const_stmt.decl->name, name)) {
+                break;
+            }
+            nll_stmt_scan(item, name, in_defer, used, used_in_defer);
+        }
+        break;
+    case ST_LOCAL:
+        nll_expr_scan(st->u.local.init, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case ST_CONST:
+    case ST_BREAK:
+    case ST_CONTINUE:
+    case ST_EMPTY:
+    case ST_GOTO:
+        break;
+    case ST_IF:
+        nll_expr_scan(st->u.if_s.cond, name, in_defer,
+                      used, used_in_defer);
+        nll_stmt_scan(st->u.if_s.then_stmt, name, in_defer,
+                      used, used_in_defer);
+        nll_stmt_scan(st->u.if_s.else_stmt, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case ST_WHILE:
+        for (i = 0; i < st->u.while_s.nclauses; i++) {
+            nll_expr_scan(st->u.while_s.clauses[i].expr, name, in_defer,
+                          used, used_in_defer);
+        }
+        nll_expr_scan(st->u.while_s.cond, name, in_defer,
+                      used, used_in_defer);
+        nll_stmt_scan(st->u.while_s.body, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case ST_FOR:
+        if (st->u.for_s.init != NULL &&
+            st->u.for_s.init->kind == ST_LOCAL &&
+            ident_eq(st->u.for_s.init->u.local.name, name)) {
+            nll_expr_scan(st->u.for_s.init->u.local.init, name, in_defer,
+                          used, used_in_defer);
+            break;
+        }
+        nll_stmt_scan(st->u.for_s.init, name, in_defer,
+                      used, used_in_defer);
+        for (i = 0; i < st->u.for_s.nclauses; i++) {
+            nll_expr_scan(st->u.for_s.clauses[i].expr, name, in_defer,
+                          used, used_in_defer);
+        }
+        nll_expr_scan(st->u.for_s.cond, name, in_defer,
+                      used, used_in_defer);
+        nll_stmt_scan(st->u.for_s.body, name, in_defer,
+                      used, used_in_defer);
+        nll_stmt_scan(st->u.for_s.step, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case ST_LOOP:
+        nll_stmt_scan(st->u.loop_s.body, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case ST_DO_WHILE:
+        nll_stmt_scan(st->u.do_s.body, name, in_defer,
+                      used, used_in_defer);
+        nll_expr_scan(st->u.do_s.cond, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case ST_RETURN:
+        nll_expr_scan(st->u.return_s.value, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case ST_ASSIGN:
+        nll_expr_scan(st->u.assign.target, name, in_defer,
+                      used, used_in_defer);
+        nll_expr_scan(st->u.assign.value, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case ST_EXPR:
+        nll_expr_scan(st->u.expr_s.expr, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case ST_MATCH:
+        nll_expr_scan(st->u.match_s.scrutinee, name, in_defer,
+                      used, used_in_defer);
+        for (i = 0; i < st->u.match_s.narms; i++) {
+            const MatchArm *arm = &st->u.match_s.arms[i];
+            bool shadowed = false;
+            if (arm->pat_kind == PAT_ENUM) {
+                for (bi = 0; bi < arm->nbinds; bi++) {
+                    if (ident_eq(arm->binds[bi], name)) {
+                        shadowed = true;
+                        break;
+                    }
+                }
+            }
+            if (!shadowed) {
+                nll_expr_scan(arm->guard, name, in_defer,
+                              used, used_in_defer);
+                nll_stmt_scan(arm->body, name, in_defer,
+                              used, used_in_defer);
+            }
+        }
+        break;
+    case ST_UNCHECKED:
+        nll_stmt_scan(st->u.unchecked_s.body, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case ST_DEFER:
+        nll_stmt_scan(st->u.defer_s.body, name, true,
+                      used, used_in_defer);
+        break;
+    case ST_LABEL:
+        nll_stmt_scan(st->u.label_s.body, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case ST_THROW:
+        nll_expr_scan(st->u.throw_s.value, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case ST_TRY:
+        nll_stmt_scan(st->u.try_s.body, name, in_defer,
+                      used, used_in_defer);
+        if (!ident_eq(st->u.try_s.catch_name, name)) {
+            nll_stmt_scan(st->u.try_s.catch_body, name, in_defer,
+                          used, used_in_defer);
+        }
+        break;
+    case ST_SCOPE:
+        nll_stmt_scan(st->u.scope_s.body, name, in_defer,
+                      used, used_in_defer);
+        break;
+    case ST_SELECT:
+        for (i = 0; i < st->u.select_s.narms; i++) {
+            nll_expr_scan(st->u.select_s.arms[i].action, name, in_defer,
+                          used, used_in_defer);
+            nll_stmt_scan(st->u.select_s.arms[i].body, name, in_defer,
+                          used, used_in_defer);
+        }
+        break;
+    }
+}
+
+static void nll_scan_block_last_uses(const Stmt *block, bool has_goto,
+                                     uint32_t *last_use, uint8_t *pinned) {
+    size_t n = block->u.block.count;
+    size_t d;
+    size_t j;
+    for (d = 0; d < n; d++) {
+        const Stmt *st = block->u.block.items[d];
+        uint32_t last = (uint32_t)d;
+        bool in_defer = false;
+        if (st == NULL || st->kind != ST_LOCAL ||
+            !typeref_may_hold_ref(&st->u.local.type)) {
+            last_use[d] = (uint32_t)d;
+            pinned[d] = 1u;
+            continue;
+        }
+        for (j = d + 1; j < n; j++) {
+            bool used = false;
+            bool defer_hit = false;
+            nll_stmt_scan(block->u.block.items[j], st->u.local.name,
+                          false, &used, &defer_hit);
+            if (used) {
+                last = (uint32_t)j;
+            }
+            if (defer_hit) {
+                in_defer = true;
+            }
+        }
+        last_use[d] = last;
+        pinned[d] = (has_goto || in_defer || last == (uint32_t)d) ? 1u : 0u;
+    }
+    for (d = n; d > 0; d--) {
+        size_t di = d - 1;
+        const Stmt *st = block->u.block.items[di];
+        if (st == NULL || st->kind != ST_LOCAL ||
+            !typeref_may_hold_ref(&st->u.local.type)) {
+            continue;
+        }
+        for (j = di + 1; j < n; j++) {
+            const Stmt *st2 = block->u.block.items[j];
+            bool used = false;
+            bool defer_hit = false;
+            if (st2 == NULL || st2->kind != ST_LOCAL ||
+                !typeref_may_hold_ref(&st2->u.local.type)) {
+                continue;
+            }
+            nll_expr_scan(st2->u.local.init, st->u.local.name,
+                          false, &used, &defer_hit);
+            if (used) {
+                if (pinned[j]) {
+                    pinned[di] = 1u;
+                } else if (last_use[j] > last_use[di]) {
+                    last_use[di] = last_use[j];
+                }
+            }
         }
     }
+}
+
+static bool check_block_items(Sema *s, Stmt *block) {
+    size_t i;
+    size_t n = block->u.block.count;
+    size_t goto_mark = s->goto_top;
+    uint32_t stack_last[64];
+    uint8_t stack_pin[64];
+    uint32_t *last_use = stack_last;
+    uint8_t *pinned = stack_pin;
+    bool heap_alloc = false;
+    NllBlockCtx ctx;
+    bool ok = true;
+
+    if (n > 64u) {
+        if (n > SIZE_MAX / sizeof(uint32_t)) {
+            internal_error_fatal("NLL block table overflow");
+        }
+        last_use = (uint32_t *)xmalloc_or_fatal(n * sizeof(uint32_t));
+        pinned = (uint8_t *)xmalloc_or_fatal(n * sizeof(uint8_t));
+        heap_alloc = true;
+    }
+    if (n > 0) {
+        nll_scan_block_last_uses(block, s->cur_fn_has_goto, last_use, pinned);
+    }
+    ctx.prev = s->nll_ctx;
+    ctx.nstmts = n;
+    ctx.last_use = last_use;
+    ctx.pinned = pinned;
+    ctx.cur_stmt = 0;
+    s->nll_ctx = &ctx;
+
+    for (i = 0; i < n; i++) {
+        ctx.cur_stmt = (uint32_t)i;
+        if (!check_stmt(s, block->u.block.items[i])) {
+            ok = false;
+            break;
+        }
+        nll_release_after_stmt(s, (uint32_t)i);
+    }
+    s->nll_ctx = ctx.prev;
     s->goto_top = goto_mark;
-    return true;
+    if (heap_alloc) {
+        free(last_use);
+        free(pinned);
+    }
+    return ok;
 }
 
 static bool check_local_decl(Sema *s, Stmt *st) {
@@ -12002,6 +12770,8 @@ static bool check_local_decl(Sema *s, Stmt *st) {
     TypeId t;
     uint32_t slot;
     uint32_t local_ref_scope = (uint32_t)s->scope_count;
+    uint32_t release_after;
+    bool prev_collect;
     bool is_ref;
     bool is_slice;
     bool contains_ref;
@@ -12021,7 +12791,11 @@ static bool check_local_decl(Sema *s, Stmt *st) {
         diag_set(s->diag, E0302, st->u.local.name.offset, NULL);
         return false;
     }
+    prev_collect = s->nll_collecting_local;
+    s->nll_collecting_local = true;
     if (!check_expr(s, st->u.local.init, t, E0304, SIZE_MAX)) {
+        nll_clear_pending_borrows(s);
+        s->nll_collecting_local = prev_collect;
         return false;
     }
     is_ref = type_is_ref_id(s, t);
@@ -12035,12 +12809,16 @@ static bool check_local_decl(Sema *s, Stmt *st) {
                 diag_set(s->diag, E0408,
                          st->u.local.init->span.offset,
                          "reference initializer has no valid target");
+                nll_clear_pending_borrows(s);
+                s->nll_collecting_local = prev_collect;
                 return false;
             }
             if (op->is_global) {
                 diag_set(s->diag, E0408,
                          st->u.local.init->span.offset,
                          "reference local cannot borrow a global variable");
+                nll_clear_pending_borrows(s);
+                s->nll_collecting_local = prev_collect;
                 return false;
             }
             add_lexical_borrow(s, op->local_slot,
@@ -12050,6 +12828,8 @@ static bool check_local_decl(Sema *s, Stmt *st) {
             diag_set(s->diag, E0402,
                      st->u.local.init->span.offset,
                      "cannot copy a mutable reference; borrow directly or pass it as a reborrow");
+            nll_clear_pending_borrows(s);
+            s->nll_collecting_local = prev_collect;
             return false;
         } else if (root != NULL &&
                    (root->kind == EX_VAR || root->kind == EX_FIELD ||
@@ -12061,6 +12841,8 @@ static bool check_local_decl(Sema *s, Stmt *st) {
                 diag_set(s->diag, E0408,
                          st->u.local.init->span.offset,
                          "reference local initializer must be a borrow expression or a reference variable");
+                nll_clear_pending_borrows(s);
+                s->nll_collecting_local = prev_collect;
                 return false;
             }
             ext = !o.local;
@@ -12071,6 +12853,8 @@ static bool check_local_decl(Sema *s, Stmt *st) {
             diag_set(s->diag, E0408,
                      st->u.local.init->span.offset,
                      "reference local initializer must be a borrow expression or a reference variable");
+            nll_clear_pending_borrows(s);
+            s->nll_collecting_local = prev_collect;
             return false;
         }
     } else if (is_slice) {
@@ -12091,6 +12875,8 @@ static bool check_local_decl(Sema *s, Stmt *st) {
                 diag_set(s->diag, E0408,
                          st->u.local.init->span.offset,
                          "slice local initializer must borrow a local fixed array or use a slice literal");
+                nll_clear_pending_borrows(s);
+                s->nll_collecting_local = prev_collect;
                 return false;
             }
         } else if (root != NULL && root->kind == EX_ARRAY_LIT) {
@@ -12102,6 +12888,8 @@ static bool check_local_decl(Sema *s, Stmt *st) {
                 diag_set(s->diag, E0408,
                          st->u.local.init->span.offset,
                          "slice local initializer must derive from a local slice variable");
+                nll_clear_pending_borrows(s);
+                s->nll_collecting_local = prev_collect;
                 return false;
             }
             if (type_is_slice_mut_id(s, base->resolved_type)) {
@@ -12113,12 +12901,16 @@ static bool check_local_decl(Sema *s, Stmt *st) {
                 diag_set(s->diag, E0402,
                          st->u.local.init->span.offset,
                          "cannot copy a mutable slice; borrow or slice directly");
+                nll_clear_pending_borrows(s);
+                s->nll_collecting_local = prev_collect;
                 return false;
             }
             if (type_kind(s, root->resolved_type) != TY_SLICE_SHARED) {
                 diag_set(s->diag, E0408,
                          st->u.local.init->span.offset,
                          "slice local initializer must be a slice variable");
+                nll_clear_pending_borrows(s);
+                s->nll_collecting_local = prev_collect;
                 return false;
             }
             ext = ref_slot_external(s, root->local_slot);
@@ -12126,6 +12918,8 @@ static bool check_local_decl(Sema *s, Stmt *st) {
             diag_set(s->diag, E0408,
                      st->u.local.init->span.offset,
                      "slice local initializer must be a borrow, slice literal, or slice variable");
+            nll_clear_pending_borrows(s);
+            s->nll_collecting_local = prev_collect;
             return false;
         }
     } else if (contains_ref) {
@@ -12141,6 +12935,10 @@ static bool check_local_decl(Sema *s, Stmt *st) {
         }
     }
     slot = alloc_slot(s, t);
+    release_after = nll_current_release_after(s);
+    nll_finalize_local_borrows(s, slot, release_after,
+                               is_ref || is_slice || contains_ref);
+    s->nll_collecting_local = prev_collect;
     slot_scope_set(s, slot, (uint32_t)s->scope_count);
     slot_ref_scope_set(s, slot, local_ref_scope);
     if (is_ref || is_slice || contains_ref) {
@@ -12338,7 +13136,8 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
                     return false;
                 }
             } else {
-                if (root_slot != UINT32_MAX && s->moved.items[root_slot]) {
+                if (root_slot != UINT32_MAX &&
+                    (s->moved.items[root_slot] & SEMA_MOVED_WHOLE) != 0) {
                     diag_set(s->diag, E0401, base->u.var.name.offset, NULL);
                     return false;
                 }
@@ -12540,11 +13339,18 @@ static bool check_ref_assignment_storage(Sema *s, Stmt *st,
     if (!target_has_ref) {
         return true;
     }
-    promote_stored_refs(s, rhs);
-    if (target_ref && type_is_ref_mut_id(s, target_type)) {
-        if (!consume_mut_ref_value(s, rhs, rhs->span.offset)) {
-            return false;
+    nll_pin_rhs_borrow_owners(s, rhs);
+    {
+        bool prev_collect = s->nll_collecting_local;
+        s->nll_collecting_local = false;
+        promote_stored_refs(s, rhs);
+        if (target_ref && type_is_ref_mut_id(s, target_type)) {
+            if (!consume_mut_ref_value(s, rhs, rhs->span.offset)) {
+                s->nll_collecting_local = prev_collect;
+                return false;
+            }
         }
+        s->nll_collecting_local = prev_collect;
     }
     o = expr_ref_origin(s, rhs);
     if (o.has_ref && o.local) {
@@ -12728,6 +13534,24 @@ static bool check_assign(Sema *s, Stmt *st) {
             type_needs_drop(s, target_type)) {
             st->u.assign.temp_slot = alloc_slot(s, target_type);
         }
+        if (st->u.assign.target->kind == EX_VAR &&
+            !st->u.assign.target->is_global && s->cur_fn != NULL &&
+            s->cur_fn->is_drop &&
+            st->u.assign.target->local_slot == 0 &&
+            type_has_drop_fields(s, target_type)) {
+            diag_set(s->diag, E0349, st->u.assign.target->span.offset,
+                     "cannot replace self in a drop body while its fields own destructors");
+            return false;
+        }
+        if (st->u.assign.target->kind == EX_FIELD &&
+            type_needs_drop(s, target_type)) {
+            const Expr *base = st->u.assign.target->u.field.base;
+            st->u.assign.temp_slot = alloc_slot(s, target_type);
+            if (type_is_ref_id(s, base->resolved_type)) {
+                st->u.assign.temp_slot2 =
+                    alloc_slot(s, base->resolved_type);
+            }
+        }
     }
     if (!check_ref_assignment_storage(s, st, target_type)) {
         return false;
@@ -12737,6 +13561,18 @@ static bool check_assign(Sema *s, Stmt *st) {
         uint32_t slot = st->u.assign.target->local_slot;
         if ((size_t)slot < s->moved.len) {
             s->moved.items[slot] = 0;
+        }
+    } else if (st->u.assign.target->kind == EX_FIELD) {
+        Expr *fb = unwrap_group_expr(st->u.assign.target->u.field.base);
+        if (fb != NULL && fb->kind == EX_VAR && !fb->is_global &&
+            !type_is_ref_id(s, fb->resolved_type) &&
+            type_kind(s, fb->resolved_type) == TY_STRUCT) {
+            uint32_t fidx = st->u.assign.target->field_index;
+            uint32_t fbit = (fidx < 16u) ? (1u << fidx) : SEMA_MOVED_WHOLE;
+            uint32_t slot = fb->local_slot;
+            if ((size_t)slot < s->moved.len) {
+                s->moved.items[slot] &= ~fbit;
+            }
         }
     }
     return true;
@@ -12967,11 +13803,48 @@ static bool check_match_pattern(Sema *s, MatchArm *arm,
     return false;
 }
 
+/* A match takes ownership of a named drop-managed scrutinee when some arm
+ * binds a drop-managed payload; otherwise the payload would have two owners. */
+static bool match_binds_drop_payload(const Sema *s, TypeId sty,
+                                     const MatchArm *arms, size_t narms) {
+    const EnumDecl *ed;
+    size_t ai;
+    if (type_kind(s, sty) != TY_ENUM || !type_needs_drop(s, sty)) {
+        return false;
+    }
+    ed = enum_of_type(s, sty);
+    if (ed == NULL) {
+        return false;
+    }
+    for (ai = 0; ai < narms; ai++) {
+        size_t vi;
+        if (arms[ai].pat_kind != PAT_ENUM || arms[ai].nbinds == 0) {
+            continue;
+        }
+        for (vi = 0; vi < ed->nvariants; vi++) {
+            const VariantDecl *vd = &ed->variants[vi];
+            size_t pi;
+            if (!ident_eq(vd->name, arms[ai].variant)) {
+                continue;
+            }
+            for (pi = 0; pi < vd->npayload; pi++) {
+                if (type_needs_drop(s, vd->payload[pi].resolved)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 static bool prepare_match_scrutinee(Sema *s, Expr *scr, size_t kw_offset,
                                     TypeId *out_ty, uint32_t *out_slot,
                                     bool *out_is_temp,
-                                    uint32_t *out_borrow_id) {
+                                    uint32_t *out_borrow_id,
+                                    const MatchArm *arms, size_t narms,
+                                    uint32_t *out_flag) {
     *out_borrow_id = UINT32_MAX;
+    *out_flag = UINT32_MAX;
     if (scr == NULL) {
         diag_set(s->diag, E0326, kw_offset, NULL);
         return false;
@@ -12999,6 +13872,15 @@ static bool prepare_match_scrutinee(Sema *s, Expr *scr, size_t kw_offset,
                 return false;
             }
             *out_ty = ty;
+            if (match_binds_drop_payload(s, ty, arms, narms)) {
+                if (!consume_value(s, scr)) {
+                    return false;
+                }
+                *out_slot = alloc_slot(s, ty);
+                *out_flag = alloc_slot(s, TID_BOOL);
+                *out_is_temp = true;
+                return true;
+            }
             *out_slot = slot;
             *out_is_temp = false;
             *out_borrow_id = add_borrow(s, slot, false, true);
@@ -13030,17 +13912,21 @@ static bool prepare_match_scrutinee(Sema *s, Expr *scr, size_t kw_offset,
         }
         *out_ty = st.type;
         *out_slot = alloc_slot(s, st.type);
+        if (type_needs_drop(s, st.type)) {
+            *out_flag = alloc_slot(s, TID_BOOL);
+        }
         *out_is_temp = true;
         return true;
     }
 }
 
 static void match_arm_bind(Sema *s, MatchArm *arm, TypeId scrut_ty,
-                           RefOrigin scr_orig) {
+                           RefOrigin scr_orig, bool owned) {
     const EnumDecl *ed;
     const VariantDecl *vd;
     size_t bi;
     arm->bind_slots = NULL;
+    arm->bind_flag_slots = NULL;
     if (arm->pat_kind != PAT_ENUM) {
         return;
     }
@@ -13051,6 +13937,8 @@ static void match_arm_bind(Sema *s, MatchArm *arm, TypeId scrut_ty,
     vd = &ed->variants[arm->variant_index];
     if (arm->nbinds > 0) {
         arm->bind_slots = (uint32_t *)arena_alloc(
+            s->arena, arm->nbinds * sizeof(uint32_t));
+        arm->bind_flag_slots = (uint32_t *)arena_alloc(
             s->arena, arm->nbinds * sizeof(uint32_t));
     }
     for (bi = 0; bi < arm->nbinds; bi++) {
@@ -13068,9 +13956,38 @@ static void match_arm_bind(Sema *s, MatchArm *arm, TypeId scrut_ty,
             slot_ref_scope_set(s, bslot, (uint32_t)s->scope_count);
         }
         arm->bind_slots[bi] = bslot;
+        arm->bind_flag_slots[bi] = UINT32_MAX;
         scope_add(s, &s->scopes[s->scope_count - 1], arm->binds[bi], bty,
                   bslot);
     }
+    for (bi = 0; owned && bi < arm->nbinds; bi++) {
+        if (type_needs_drop(s, vd->payload[bi].resolved)) {
+            arm->bind_flag_slots[bi] = alloc_slot(s, TID_BOOL);
+        }
+    }
+}
+
+/* A failing guard falls through to the next arm, so it must not consume the
+ * payload it inspects, and whatever it moves from outer scopes stays moved in
+ * every later arm. */
+static bool check_match_guard(Sema *s, MatchArm *arm, size_t pre_len,
+                              uint32_t *pre_snap) {
+    size_t i;
+    if (!check_expr(s, arm->guard, TID_BOOL, E0307, SIZE_MAX)) {
+        return false;
+    }
+    for (i = 0; i < arm->nbinds && arm->bind_slots != NULL; i++) {
+        if (s->moved.items[arm->bind_slots[i]] != 0) {
+            diag_set(s->diag, E0401, arm->guard->span.offset,
+                     "cannot move a pattern binding in a match guard");
+            return false;
+        }
+    }
+    for (i = 0; i < pre_len; i++) {
+        pre_snap[i] |= s->moved.items[i];
+    }
+    clear_temp_borrows(s);
+    return true;
 }
 
 static RefOrigin match_scrutinee_origin(Sema *s, Expr *scr,
@@ -13102,27 +14019,32 @@ static bool check_match(Sema *s, Stmt *st) {
     Expr *scr = st->u.match_s.scrutinee;
     TypeId sty = TID_INVALID;
     uint32_t sslot = 0;
+    uint32_t flag_slot = UINT32_MAX;
     bool is_temp = false;
     uint32_t match_borrow_id = UINT32_MAX;
     MatchCoverage cov;
     RefOrigin scr_orig;
     size_t pre_len;
-    uint8_t *pre_snap;
-    uint8_t *accum;
+    uint32_t *pre_snap;
+    uint32_t *accum;
     size_t ai;
     bool ok = false;
 
     if (!prepare_match_scrutinee(s, scr, st->u.match_s.kw_offset, &sty,
-                                 &sslot, &is_temp, &match_borrow_id)) {
+                                 &sslot, &is_temp, &match_borrow_id,
+                                 st->u.match_s.arms, st->u.match_s.narms,
+                                 &flag_slot)) {
         return false;
     }
     st->u.match_s.scrutinee_slot = sslot;
+    st->u.match_s.scrutinee_flag_slot = flag_slot;
     st->u.match_s.scrutinee_is_temp = is_temp;
     scr_orig = match_scrutinee_origin(s, scr, sty, sslot, is_temp);
     match_cov_init(&cov, s, sty);
     pre_len = s->local_types.len;
     pre_snap = moved_snapshot(s, pre_len);
-    accum = (uint8_t *)xcalloc_or_fatal(pre_len == 0 ? 1 : pre_len, 1);
+    accum = (uint32_t *)xcalloc_or_fatal(pre_len == 0 ? 1 : pre_len,
+                                         sizeof(uint32_t));
 
     for (ai = 0; ai < st->u.match_s.narms; ai++) {
         MatchArm *arm = &st->u.match_s.arms[ai];
@@ -13132,13 +14054,12 @@ static bool check_match(Sema *s, Stmt *st) {
             goto cleanup;
         }
         push_scope(s);
-        match_arm_bind(s, arm, sty, scr_orig);
+        match_arm_bind(s, arm, sty, scr_orig, flag_slot != UINT32_MAX);
         if (arm->guard != NULL) {
-            if (!check_expr(s, arm->guard, TID_BOOL, E0307, SIZE_MAX)) {
+            if (!check_match_guard(s, arm, pre_len, pre_snap)) {
                 pop_scope(s);
                 goto cleanup;
             }
-            clear_temp_borrows(s);
         }
         if (!check_stmt(s, arm->body)) {
             pop_scope(s);
@@ -13146,15 +14067,11 @@ static bool check_match(Sema *s, Stmt *st) {
         }
         pop_scope(s);
         for (bi = 0; bi < pre_len; bi++) {
-            if (s->moved.items[bi]) {
-                accum[bi] = 1;
-            }
+            accum[bi] |= s->moved.items[bi];
         }
     }
     for (ai = 0; ai < pre_len; ai++) {
-        if (accum[ai]) {
-            s->moved.items[ai] = 1;
-        }
+        s->moved.items[ai] |= accum[ai];
     }
     if (!match_cov_complete(&cov)) {
         diag_set(s->diag, E0325, st->u.match_s.kw_offset, NULL);
@@ -13176,6 +14093,7 @@ static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out) {
     Expr *scr = e->u.match_e.scrutinee;
     TypeId sty = TID_INVALID;
     uint32_t sslot = 0;
+    uint32_t flag_slot = UINT32_MAX;
     bool is_temp = false;
     uint32_t match_borrow_id = UINT32_MAX;
     MatchCoverage cov;
@@ -13185,8 +14103,8 @@ static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out) {
     size_t deferred_cap = 0;
     TypeId rty = want;
     size_t pre_len;
-    uint8_t *pre_snap;
-    uint8_t *accum;
+    uint32_t *pre_snap;
+    uint32_t *accum;
     size_t ai;
     bool ok = false;
 
@@ -13196,16 +14114,20 @@ static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out) {
         return false;
     }
     if (!prepare_match_scrutinee(s, scr, e->u.match_e.kw_offset, &sty,
-                                 &sslot, &is_temp, &match_borrow_id)) {
+                                 &sslot, &is_temp, &match_borrow_id,
+                                 e->u.match_e.arms, e->u.match_e.narms,
+                                 &flag_slot)) {
         return false;
     }
     e->u.match_e.scrutinee_slot = sslot;
+    e->u.match_e.scrutinee_flag_slot = flag_slot;
     e->u.match_e.scrutinee_is_temp = is_temp;
     scr_orig = match_scrutinee_origin(s, scr, sty, sslot, is_temp);
     match_cov_init(&cov, s, sty);
     pre_len = s->local_types.len;
     pre_snap = moved_snapshot(s, pre_len);
-    accum = (uint8_t *)xcalloc_or_fatal(pre_len == 0 ? 1 : pre_len, 1);
+    accum = (uint32_t *)xcalloc_or_fatal(pre_len == 0 ? 1 : pre_len,
+                                         sizeof(uint32_t));
 
     for (ai = 0; ai < e->u.match_e.narms; ai++) {
         MatchArm *arm = &e->u.match_e.arms[ai];
@@ -13215,13 +14137,12 @@ static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out) {
             goto cleanup;
         }
         push_scope(s);
-        match_arm_bind(s, arm, sty, scr_orig);
+        match_arm_bind(s, arm, sty, scr_orig, flag_slot != UINT32_MAX);
         if (arm->guard != NULL) {
-            if (!check_expr(s, arm->guard, TID_BOOL, E0307, SIZE_MAX)) {
+            if (!check_match_guard(s, arm, pre_len, pre_snap)) {
                 pop_scope(s);
                 goto cleanup;
             }
-            clear_temp_borrows(s);
         }
         if (rty != TID_INVALID) {
             if (!check_expr(s, arm->value, rty, E0356, SIZE_MAX)) {
@@ -13279,9 +14200,7 @@ static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out) {
         pop_scope(s);
         clear_temp_borrows(s);
         for (bi = 0; bi < pre_len; bi++) {
-            if (s->moved.items[bi]) {
-                accum[bi] = 1;
-            }
+            accum[bi] |= s->moved.items[bi];
         }
     }
     if (!match_cov_complete(&cov)) {
@@ -13317,9 +14236,7 @@ static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out) {
         }
     }
     for (ai = 0; ai < pre_len; ai++) {
-        if (accum[ai]) {
-            s->moved.items[ai] = 1;
-        }
+        s->moved.items[ai] |= accum[ai];
     }
     set_real(e, rty);
     *out = make_real(rty);
@@ -13835,7 +14752,8 @@ static bool sema_resolve_jump(Sema *s, Stmt *st) {
 
 static bool check_defer(Sema *s, Stmt *st) {
     size_t cutoff = s->local_types.len;
-    uint8_t *snap = moved_snapshot(s, cutoff);
+    uint32_t *snap = moved_snapshot(s, cutoff);
+    NllBlockCtx *saved_nll = s->nll_ctx;
     bool ok;
     if (s->defer_top >= SEMA_MAX_DEFERS) {
         internal_error_fatal("defer nesting overflow");
@@ -13843,7 +14761,9 @@ static bool check_defer(Sema *s, Stmt *st) {
     s->defers[s->defer_top].cutoff = cutoff;
     s->defers[s->defer_top].loop_watermark = s->loop_top;
     s->defer_top++;
+    s->nll_ctx = NULL;
     ok = check_stmt(s, st->u.defer_s.body);
+    s->nll_ctx = saved_nll;
     s->defer_top--;
     moved_restore(s, cutoff, snap);
     free(snap);
@@ -13853,9 +14773,9 @@ static bool check_defer(Sema *s, Stmt *st) {
 static bool check_select_stmt(Sema *s, Stmt *st) {
     size_t i;
     size_t pre_len;
-    uint8_t *base_snap;
-    uint8_t *pre_snap;
-    uint8_t *accum;
+    uint32_t *base_snap;
+    uint32_t *pre_snap;
+    uint32_t *accum;
     bool seen_default = false;
     if (st->u.select_s.narms == 0) {
         diag_set(s->diag, E0372, st->u.select_s.kw_offset,
@@ -13935,7 +14855,7 @@ static bool check_select_stmt(Sema *s, Stmt *st) {
     pre_len = s->local_types.len;
     base_snap = moved_snapshot(s, pre_len);
     pre_snap = moved_snapshot(s, pre_len);
-    accum = (uint8_t *)calloc(pre_len == 0 ? 1u : pre_len, sizeof(uint8_t));
+    accum = (uint32_t *)calloc(pre_len == 0 ? 1u : pre_len, sizeof(uint32_t));
     if (accum == NULL) {
         free(base_snap);
         free(pre_snap);
@@ -13953,9 +14873,7 @@ static bool check_select_stmt(Sema *s, Stmt *st) {
         {
             size_t bi;
             for (bi = 0; bi < pre_len; bi++) {
-                if (s->moved.items[bi]) {
-                    accum[bi] = 1u;
-                }
+                accum[bi] |= s->moved.items[bi];
             }
         }
     }
@@ -13963,9 +14881,7 @@ static bool check_select_stmt(Sema *s, Stmt *st) {
     {
         size_t bi;
         for (bi = 0; bi < pre_len; bi++) {
-            if (accum[bi]) {
-                s->moved.items[bi] = 1u;
-            }
+            s->moved.items[bi] |= accum[bi];
         }
     }
     free(base_snap);
@@ -13990,8 +14906,8 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
         return check_const_stmt(s, st);
     case ST_IF: {
         size_t pre_len;
-        uint8_t *pre_snap;
-        uint8_t *then_moved;
+        uint32_t *pre_snap;
+        uint32_t *then_moved;
         size_t i;
         if (!check_expr(s, st->u.if_s.cond, TID_BOOL, E0307, SIZE_MAX)) {
             return false;
@@ -14013,9 +14929,7 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
             }
         }
         for (i = 0; i < pre_len; i++) {
-            if (then_moved[i]) {
-                s->moved.items[i] = 1;
-            }
+            s->moved.items[i] |= then_moved[i];
         }
         free(pre_snap);
         free(then_moved);
@@ -14023,7 +14937,7 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
     }
     case ST_FOR: {
         size_t pre_len;
-        uint8_t *pre_snap;
+        uint32_t *pre_snap;
         size_t ci;
         pre_len = s->local_types.len;
         if (!sema_enter_loop(s, pre_len, st->u.for_s.has_label,
@@ -14039,7 +14953,12 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
         push_scope(s);
         pre_snap = moved_snapshot(s, pre_len);
         if (st->u.for_s.init != NULL) {
-            if (!check_stmt_inner(s, st->u.for_s.init)) {
+            NllBlockCtx *saved_nll = s->nll_ctx;
+            bool ok_init;
+            s->nll_ctx = NULL;
+            ok_init = check_stmt_inner(s, st->u.for_s.init);
+            s->nll_ctx = saved_nll;
+            if (!ok_init) {
                 sema_leave_loop(s);
                 pop_scope(s);
                 free(pre_snap);
@@ -14091,7 +15010,7 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
     }
     case ST_WHILE: {
         size_t pre_len;
-        uint8_t *pre_snap;
+        uint32_t *pre_snap;
         size_t ci;
         pre_len = s->local_types.len;
         if (!sema_enter_loop(s, pre_len, st->u.while_s.has_label,
@@ -14136,7 +15055,7 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
     }
     case ST_LOOP: {
         size_t pre_len = s->local_types.len;
-        uint8_t *pre_snap;
+        uint32_t *pre_snap;
         if (!sema_enter_loop(s, pre_len, st->u.loop_s.has_label,
                              st->u.loop_s.label, st->u.loop_s.loop_id)) {
             return false;
@@ -14160,7 +15079,7 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
     }
     case ST_DO_WHILE: {
         size_t pre_len = s->local_types.len;
-        uint8_t *pre_snap;
+        uint32_t *pre_snap;
         if (!sema_enter_loop(s, pre_len, st->u.do_s.has_label,
                              st->u.do_s.label, st->u.do_s.loop_id)) {
             return false;
@@ -14360,9 +15279,9 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
     case ST_TRY: {
         TypeId err;
         size_t pre_len;
-        uint8_t *pre_snap;
-        uint8_t *try_snap;
-        uint8_t *catch_snap;
+        uint32_t *pre_snap;
+        uint32_t *try_snap;
+        uint32_t *catch_snap;
         uint32_t slot;
         size_t mi;
         if (s->defer_top > 0) {
@@ -14400,9 +15319,7 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
         pop_scope(s);
         catch_snap = moved_snapshot(s, pre_len);
         for (mi = 0; mi < pre_len; mi++) {
-            if (try_snap[mi] || catch_snap[mi]) {
-                s->moved.items[mi] = 1;
-            }
+            s->moved.items[mi] |= try_snap[mi] | catch_snap[mi];
         }
         free(pre_snap);
         free(try_snap);
@@ -15900,8 +16817,72 @@ static bool check_type_decls(Sema *s) {
     return check_aggregate_cycles(s);
 }
 
+/* `drop[T, ...] Name[T, ...]` must pass its own unbounded parameters through
+ * in declaration order, so one destructor covers every instance of `Name`.
+ * Returns NULL when valid, else the diagnostic detail and its offset. */
+static const char *generic_drop_shape_error(const FunctionDecl *fn,
+                                            const StructDecl *sd,
+                                            size_t *off) {
+    const TypeRef *self_ty = &fn->params[0].type;
+    size_t i;
+    *off = fn->drop_type_offset;
+    if (sd->ntype_params == 0) {
+        return "generic drop target must be a generic struct";
+    }
+    if (sd->ntype_params != fn->ntype_params ||
+        self_ty->ntype_args != fn->ntype_params) {
+        return "generic drop must cover every type parameter of its struct";
+    }
+    for (i = 0; i < fn->ntype_params; i++) {
+        const GenericParamDecl *gp = &fn->type_params[i];
+        const TypeRef *arg = &self_ty->type_args[i];
+        if (gp->nbounds > 0) {
+            *off = gp->name.offset;
+            return "generic drop type parameters cannot have bounds";
+        }
+        if (gp->kind_arity != sd->type_params[i].kind_arity ||
+            !arg->is_named || arg->is_ref || arg->is_slice || arg->is_ptr ||
+            arg->is_array || arg->is_fn || arg->is_projection ||
+            arg->ntype_args != 0 || !ident_eq(arg->name, gp->name)) {
+            *off = arg->span.offset;
+            return "generic drop arguments must be its type parameters in order";
+        }
+    }
+    return NULL;
+}
+
+static bool signature_generic_drop(Sema *s, FunctionDecl *fn) {
+    StructDecl *sd = NULL;
+    bool is_struct = false;
+    const char *detail;
+    size_t off = fn->drop_type_offset;
+    if (!type_decl_lookup(s, fn->drop_type_name, &sd, NULL, &is_struct)) {
+        diag_set(s->diag, E0303, off, NULL);
+        return false;
+    }
+    if (!is_struct) {
+        diag_set(s->diag, E0349, off, "drop target must be a struct type");
+        return false;
+    }
+    if (!require_visible(s, sd->name_offset, sd->is_pub, off)) {
+        return false;
+    }
+    detail = generic_drop_shape_error(fn, sd, &off);
+    if (detail == NULL && sd->drop_fn != fn) {
+        detail = "duplicate drop declaration";
+    }
+    if (detail != NULL) {
+        diag_set(s->diag, E0349, off, detail);
+        return false;
+    }
+    return true;
+}
+
 static bool signature_function(Sema *s, FunctionDecl *fn) {
     size_t pi;
+    if (fn->is_template && fn->is_drop) {
+        return signature_generic_drop(s, fn);
+    }
     if (fn->is_template) {
         if (top_decl_conflict(s, fn->name, fn->name_offset, TD_FUNCTION,
                               true)) {
@@ -16027,12 +17008,11 @@ static bool signature_function(Sema *s, FunctionDecl *fn) {
                      "drop target must be a non-generic struct");
             return false;
         }
-        if (sd->drop_fn != NULL) {
+        if (sd->drop_fn != fn) {
             diag_set(s->diag, E0349, fn->drop_type_offset,
                      "duplicate drop declaration");
             return false;
         }
-        sd->drop_fn = fn;
     }
     if (fn->is_export) {
         s->ffi_ctx--;
@@ -16446,6 +17426,36 @@ static bool signature_prototype(Sema *s, FunctionDecl *fn) {
     return true;
 }
 
+/* Attach destructors to their structs before any type is resolved: generic
+ * instances created while checking declarations must already see them, and
+ * drop-dependent type rules must not depend on declaration order. Invalid
+ * targets stay unattached and are diagnosed by the signature pass. */
+static void drop_attach_pass(Sema *s) {
+    size_t i;
+    for (i = 0; i < s->prog->nitems; i++) {
+        TopItem *it = &s->prog->items[i];
+        FunctionDecl *fn;
+        StructDecl *sd = NULL;
+        bool is_struct = false;
+        size_t off = 0;
+        if (it->kind != TOP_FUNCTION) {
+            continue;
+        }
+        fn = (FunctionDecl *)it->ptr;
+        if (!fn->is_drop) {
+            continue;
+        }
+        s->has_drop = true;
+        if (type_decl_lookup(s, fn->drop_type_name, &sd, NULL, &is_struct) &&
+            is_struct && sd->drop_fn == NULL &&
+            (fn->is_template
+                 ? generic_drop_shape_error(fn, sd, &off) == NULL
+                 : sd->ntype_params == 0)) {
+            sd->drop_fn = fn;
+        }
+    }
+}
+
 static bool signature_pass(Sema *s) {
     size_t i;
     for (i = 0; i < s->prog->nitems; i++) {
@@ -16613,7 +17623,7 @@ static bool global_type_pass(Sema *s) {
                          "global type must be readable and Send");
                 return false;
             }
-            if (type_contains_drop(s, gd->type_id) && s->has_spawn) {
+            if (type_needs_drop(s, gd->type_id) && s->has_spawn) {
                 diag_set(s->diag, E0358, gd->type.span.offset,
                          "drop-managed globals require a single-threaded program");
                 return false;
@@ -16789,6 +17799,9 @@ static bool global_init_pass(Sema *s) {
             s->nborrows = 0;
             s->borrows_cap = 0;
             s->next_borrow_id = 1;
+            s->nll_ctx = NULL;
+            s->cur_fn_has_goto = false;
+            s->nll_collecting_local = false;
             s->scope_count = 0;
             s->loop_top = 0;
             s->loop_depth = 0;
@@ -17040,48 +18053,123 @@ static void sema_append_hidden_functions(Sema *s) {
     }
 }
 
-static bool drop_restrictions_check(Sema *s) {
+/* Shared field/payload rules for one component of a drop-managed aggregate. */
+static bool drop_component_check(Sema *s, TypeId owner, const TypeRef *part) {
+    uint8_t *seen;
+    bool cyclic;
+    if (part->resolved == TID_INVALID) {
+        return true;
+    }
+    if (type_contains_ref(s, part->resolved)) {
+        diag_set(s->diag, E0349, part->span.offset,
+                 "drop-managed types cannot contain references");
+        return false;
+    }
+    seen = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
+    if (seen == NULL) {
+        internal_error_fatal("out of memory checking drop types");
+    }
+    cyclic = type_reaches_id(s, part->resolved, owner, seen);
+    free(seen);
+    if (cyclic) {
+        diag_set(s->diag, E0349, part->span.offset,
+                 "recursive aggregate types cannot be drop-managed");
+        return false;
+    }
+    return true;
+}
+
+/* Runs once over declared types and again after bodies for the instances they
+ * created; `*from_struct`/`*from_enum` remember what was already checked. */
+static bool drop_restrictions_check(Sema *s, size_t *from_struct,
+                                    size_t *from_enum) {
     size_t i;
-    for (i = 0; i < s->prog->nstructs; i++) {
-        StructDecl *sd = s->prog->structs[i];
+    if (!s->has_drop) {
+        return true;
+    }
+    for (i = *from_struct; i < s->prog->nstructs; i++) {
+        const StructDecl *sd = s->prog->structs[i];
         size_t fi;
-        if (sd->origin == NULL && sd->ntype_params > 0) {
+        if ((sd->origin == NULL && sd->ntype_params > 0) ||
+            !type_needs_drop(s, sd->type_id)) {
             continue;
         }
         for (fi = 0; fi < sd->nfields; fi++) {
-            FieldDecl *fd = &sd->fields[fi];
-            if (type_contains_drop(s, fd->type.resolved)) {
-                diag_set(s->diag, E0349, fd->type.span.offset,
-                         "drop types cannot be stored in aggregates");
-                return false;
-            }
-            if (sd->drop_fn != NULL &&
-                type_contains_ref(s, fd->type.resolved)) {
-                diag_set(s->diag, E0349, fd->type.span.offset,
-                         "drop-managed types cannot contain references");
+            if (!drop_component_check(s, sd->type_id, &sd->fields[fi].type)) {
                 return false;
             }
         }
     }
-    for (i = 0; i < s->prog->nenums; i++) {
-        EnumDecl *ed = s->prog->enums[i];
+    *from_struct = i;
+    for (i = *from_enum; i < s->prog->nenums; i++) {
+        const EnumDecl *ed = s->prog->enums[i];
         size_t vi;
-        if (ed->origin == NULL && ed->ntype_params > 0) {
+        if ((ed->origin == NULL && ed->ntype_params > 0) ||
+            !type_needs_drop(s, ed->type_id)) {
             continue;
         }
         for (vi = 0; vi < ed->nvariants; vi++) {
             size_t pi;
             for (pi = 0; pi < ed->variants[vi].npayload; pi++) {
-                TypeRef *pr = &ed->variants[vi].payload[pi];
-                if (type_contains_drop(s, pr->resolved)) {
-                    diag_set(s->diag, E0349, pr->span.offset,
-                             "drop types cannot be stored in aggregates");
+                if (!drop_component_check(s, ed->type_id,
+                                          &ed->variants[vi].payload[pi])) {
                     return false;
                 }
             }
         }
     }
+    *from_enum = i;
     return true;
+}
+
+/* Aggregates that own drop-managed values without declaring `drop` get one
+ * hidden function each; declared destructors destroy their own fields. */
+static void sema_append_drop_glue(Sema *s) {
+    size_t i;
+    if (!s->has_drop) {
+        return;
+    }
+    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
+        const TypeDef *td = &s->prog->types[i];
+        FunctionDecl *fn;
+        size_t off;
+        if (td->kind == TY_STRUCT) {
+            if (td->st == NULL || td->st->drop_fn != NULL ||
+                (td->st->origin == NULL && td->st->ntype_params > 0)) {
+                continue;
+            }
+            off = td->st->name_offset;
+        } else if (td->kind == TY_ENUM) {
+            if (td->en == NULL ||
+                (td->en->origin == NULL && td->en->ntype_params > 0)) {
+                continue;
+            }
+            off = td->en->name_offset;
+        } else {
+            continue;
+        }
+        if (!type_needs_drop(s, (TypeId)i)) {
+            continue;
+        }
+        fn = (FunctionDecl *)arena_alloc(s->arena, sizeof(FunctionDecl));
+        memset(fn, 0, sizeof(*fn));
+        fn->name = sema_internal_ident(s, "__ag_drop", 9u);
+        fn->name_offset = off;
+        fn->ret_type_id = TID_VOID;
+        fn->nparams = 1;
+        fn->params = (Param *)arena_alloc(s->arena, sizeof(Param));
+        memset(fn->params, 0, sizeof(Param));
+        fn->params[0].name = sema_internal_ident(s, "self", 4u);
+        fn->params[0].type.resolved = (TypeId)i;
+        fn->local_count = 1;
+        fn->local_types = (TypeId *)arena_alloc(s->arena, sizeof(TypeId));
+        fn->local_types[0] = (TypeId)i;
+        fn->result_slot = UINT32_MAX;
+        fn->is_drop_glue = true;
+        fn->emitted = true;
+        sema_push_function(s, fn);
+        s->prog->types[i].drop_glue = fn;
+    }
 }
 
 static bool main_check(Sema *s, bool require_main) {
@@ -17159,6 +18247,9 @@ static bool body_pass(Sema *s) {
         s->nborrows = 0;
         s->borrows_cap = 0;
         s->next_borrow_id = 1;
+        s->nll_ctx = NULL;
+        s->cur_fn_has_goto = sema_has_goto_or_label(fn->body);
+        s->nll_collecting_local = false;
 
         push_scope(s);
         for (pi = 0; pi < fn->nparams; pi++) {
@@ -17718,6 +18809,8 @@ static bool exception_effect_pass(Sema *s) {
 static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
                             Diag *diag, bool require_main) {
     Sema s;
+    size_t drop_structs = 0;
+    size_t drop_enums = 0;
     memset(&s, 0, sizeof(s));
     s.prog = prog;
     s.src = src;
@@ -17727,6 +18820,7 @@ static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
     (void)program_scan_spawn(&s, &s.has_spawn);
     prog->has_spawn = s.has_spawn;
     sema_build_index(&s);
+    drop_attach_pass(&s);
     if (!trait_impl_structural_pass(&s)) {
         return false;
     }
@@ -17754,7 +18848,7 @@ static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
     if (!global_init_pass(&s)) {
         return false;
     }
-    if (!drop_restrictions_check(&s)) {
+    if (!drop_restrictions_check(&s, &drop_structs, &drop_enums)) {
         return false;
     }
     if (!main_check(&s, require_main)) {
@@ -17763,10 +18857,14 @@ static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
     if (!body_pass(&s)) {
         return false;
     }
+    if (!drop_restrictions_check(&s, &drop_structs, &drop_enums)) {
+        return false;
+    }
     if (!global_dependency_pass(&s)) {
         return false;
     }
     sema_append_hidden_functions(&s);
+    sema_append_drop_glue(&s);
     return exception_effect_pass(&s);
 }
 

@@ -3389,7 +3389,7 @@ static FunctionDecl *parse_extern(Parser *p) {
 
 static FunctionDecl *parse_drop(Parser *p) {
     const Token *kw = advance(p); /* drop */
-    const Token *type_tok = peek(p);
+    const Token *type_tok;
     Ident tname;
     Stmt *body;
     FunctionDecl *fn;
@@ -3397,12 +3397,25 @@ static FunctionDecl *parse_drop(Parser *p) {
     TypeRef self_ty;
     Param *params;
     Ident synth_name;
+    GenericParamDecl *gparams = NULL;
+    size_t ngparams = 0;
+    TypeRef *targs = NULL;
+    size_t ntargs = 0;
+    if (!parse_generic_param_decl(p, &gparams, &ngparams)) {
+        return NULL;
+    }
+    type_tok = peek(p);
     if (type_tok->kind != TK_IDENT) {
         fail_ident_expected(p, type_tok, "expected type name after drop");
         return NULL;
     }
     advance(p);
     tname = ident_from_token(p, type_tok);
+    if (peek(p)->kind == TK_LBRACKET) {
+        if (!parse_type_args(p, &targs, &ntargs, 0)) {
+            return NULL;
+        }
+    }
     if (peek(p)->kind != TK_LBRACE) {
         fail(p, E0202, peek(p)->span.offset, "expected '{'");
         return NULL;
@@ -3433,6 +3446,8 @@ static FunctionDecl *parse_drop(Parser *p) {
     self_ty.name = tname;
     self_ty.span = type_tok->span;
     self_ty.base_span = type_tok->span;
+    self_ty.type_args = targs;
+    self_ty.ntype_args = ntargs;
     self_ty.resolved = TID_INVALID;
     params = (Param *)arena_alloc(p->arena, sizeof(Param));
     memset(&params[0], 0, sizeof(params[0]));
@@ -3455,8 +3470,9 @@ static FunctionDecl *parse_drop(Parser *p) {
     fn->result_slot = UINT32_MAX;
     fn->ret_type_id = TID_INVALID;
     fn->index = 0;
-    fn->type_params = NULL;
-    fn->ntype_params = 0;
+    fn->type_params = gparams;
+    fn->ntype_params = ngparams;
+    fn->is_template = ngparams > 0;
     (void)kw;
     return fn;
 }

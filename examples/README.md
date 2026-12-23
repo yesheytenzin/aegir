@@ -3,7 +3,7 @@
 Every file under `examples/` is a complete, deterministic program with
 `// expect:` output directives; `tests/examples/run-examples.sh` runs each one
 through the differential conformance harness (VM, reference interpreter, and
-native backend) and `lang fmt --check` / `lang lint` are clean on the corpus.
+native backend) and `aegir fmt --check` / `aegir lint` are clean on the corpus.
 
 | Path | Topic | Highlights |
 |---|---|---|

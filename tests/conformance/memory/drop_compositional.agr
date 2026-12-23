@@ -1,0 +1,147 @@
+// test: aggregates destroy the drop-managed values they own, own drop first then fields in reverse
+// expect: scope
+// expect: 12
+// expect: 11
+// expect: 21
+// expect: sink
+// expect: 22
+// expect: 21
+// expect: 20
+// expect: 32
+// expect: 31
+// expect: 1
+// expect: 41
+// expect: 42
+// expect: overwritten
+// expect: 44
+// expect: 43
+// expect: replaced
+// expect: 0
+// expect: 60
+// expect: swap
+// expect: 61
+// expect: 901
+// expect: 902
+// expect: 903
+// expect: temp
+// expect: 72
+// expect: 71
+// expect: 70
+// expect: end
+// expect: 52
+// expect: 51
+// expect: 912
+// expect: 911
+struct Res {
+    i32 id;
+}
+
+drop Res {
+    print_i32(self.id);
+    print_nl();
+}
+
+struct Plain {
+    Res first;
+    i32 pad;
+    Res second;
+}
+
+struct Outer {
+    Res a;
+    Plain p;
+    str name;
+}
+
+drop Outer {
+    print_str(self.name);
+    print_nl();
+}
+
+struct Swap {
+    Res r;
+}
+
+drop Swap {
+    self.r = Res {
+        id: self.r.id + 1
+    };
+    print_str("swap");
+    print_nl();
+}
+
+global keep: Plain = plain(900);
+
+Res res(i32 id) {
+    return Res {
+        id: id
+    };
+}
+
+Plain plain(i32 base) {
+    return Plain {
+        first: res(base + 1),
+        pad: 0,
+        second: res(base + 2)
+    };
+}
+
+Outer outer(i32 base, str name) {
+    return Outer {
+        a: res(base),
+        p: plain(base),
+        name: name
+    };
+}
+
+i32 early(bool stop) {
+    Plain _p = plain(30);
+    if (stop) {
+        return 1;
+    }
+    print_str("not reached");
+    print_nl();
+    return 0;
+}
+
+void set_second(&mut Plain p, i32 id) {
+    p.second = res(id);
+}
+
+void sink(Outer o) {
+    print_i32(o.p.first.id);
+    print_nl();
+}
+
+i32 main() {
+    {
+        Plain _p = plain(10);
+        print_str("scope");
+        print_nl();
+    }
+    sink(outer(20, "sink"));
+    print_i32(early(true));
+    print_nl();
+    Plain q = plain(40);
+    q.first = res(43);
+    set_second(&mut q, 44);
+    print_str("overwritten");
+    print_nl();
+    q = plain(50);
+    print_str("replaced");
+    print_nl();
+    Plain moved = q;
+    print_i32(moved.pad);
+    print_nl();
+    {
+        Swap _s = Swap {
+            r: res(60)
+        };
+    }
+    keep.first = res(903);
+    keep = plain(910);
+    outer(70, "temp");
+    print_str("end");
+    print_nl();
+    return 0;
+}

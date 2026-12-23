@@ -1,0 +1,46 @@
+// test: a pending exception follows its task when cleanup yields to another worker
+// expect: ok
+void hop(i64 n) {
+    try {
+        defer {
+            thread_yield();
+            thread_yield();
+        }
+        throw Error::Code(n);
+    } catch (e) {
+        match (e) {
+            Error::Message(_m) => {
+                print_str("wrong exception");
+                print_nl();
+            }
+            Error::Code(c) => {
+                assert(c == n);
+            }
+        }
+    }
+}
+
+void worker(i64 base) {
+    i64 i = 0;
+    while (i < 100) {
+        hop(base + i);
+        i = i + 1;
+    }
+}
+
+i32 main() {
+    task_set_workers(4);
+    Thread a = async worker(0);
+    Thread b = async worker(1000);
+    Thread c = async worker(2000);
+    Thread d = async worker(3000);
+    Thread e = async worker(4000);
+    await(a);
+    await(b);
+    await(c);
+    await(d);
+    await(e);
+    print_str("ok");
+    print_nl();
+    return 0;
+}

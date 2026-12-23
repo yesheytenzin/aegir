@@ -27,7 +27,7 @@ authoritative and this file is defective. Terminal spellings are defined in
   | unary expression | leading `-`, `!`, `~`, `*`, or `&` (optionally `&mut`) is prefix; otherwise `postfix_expr` |
   | postfix expression | an expression followed by `.` and an identifier is field access, or a method call when followed by `(` optionally after explicit type arguments (lookahead scans balanced `[...]` then `(`), `[` starts indexing or range slicing `[lo..hi]`, and `?` is error propagation, repeatedly |
   | top-level `@` | `@` starts the declaration attributes `@repr(c)` before `struct` (§11.4) or `@thread_local` before `global` (§06.14); any other attribute is `E0351`, and `@thread_local` on a non-global declaration is `E0441` |
-  | top-level `drop` | `drop` starts `drop_decl` (`drop Type { ... }`, §07.9) |
+  | top-level `drop` | `drop` starts `drop_decl` (`drop Type { ... }` or `drop[T] Type[T] { ... }`, §07.9) |
   | statement `unchecked` | `unchecked` starts `unchecked_stmt` (`unchecked "annotation" block`, §05.14) |
   | block item `defer` | `defer` starts `defer_stmt` (`defer statement`, §05.17); outside direct block-item position it is `E0357` |
   | labeled loop or statement | `IDENT ":"` immediately followed by `while`, `for`, `loop`, or `do` attaches a `loop_label` for `break`/`continue` (§05.8); followed by any other statement it is a general statement label (`labeled_stmt`, §05.18); a label directly before a declaration is `E0204` and one before `}`/`;`-less EOF is `E0201`/`E0202` |
@@ -592,7 +592,7 @@ attribute      = "@" , identifier , [ "(" , identifier , ")" ] ;
 struct_decl    = [ attribute ] , "struct" , identifier ,
                  [ generic_params ] , "{" , field_decl ,
                  { field_decl } , "}" ;
-drop_decl      = "drop" , identifier , block ;
+drop_decl      = "drop" , [ generic_params ] , identifier , [ type_args ] , block ;
 unchecked_stmt = "unchecked" , string_literal , block ;
 postfix_expr   = primary_expr ,
                  { "." , identifier | "[" , expression , "]" | "?" } ;
@@ -605,7 +605,8 @@ postfix_expr   = primary_expr ,
   `global` declarations (§06.14) are accepted; invalid names, arguments,
   placement, or generic `@repr(c)` structs report `E0351`, and invalid
   `@thread_local` placement/type/initializer or alias use reports `E0441`.
-* `drop_decl` declares at most one destructor per non-generic struct
+* `drop_decl` declares at most one destructor per struct; a generic struct is
+  named with its own type parameters in order, `drop[T] Box[T] { ... }`
   (§07.9); `drop` is reserved in all positions.
 * `unchecked_stmt` requires a string literal annotation token immediately after
   `unchecked`; an empty or NUL-containing annotation is `E0350` (§05.14).

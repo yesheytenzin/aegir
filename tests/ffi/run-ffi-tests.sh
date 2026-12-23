@@ -1,9 +1,9 @@
 #!/bin/sh
-# Native FFI interop tests. Usage: tests/ffi/run-ffi-tests.sh [lang-binary]
+# Native FFI interop tests. Usage: tests/ffi/run-ffi-tests.sh [aegir-binary]
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
-LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/lang}}
+LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/aegir}}
 CC_BIN=${CC:-cc}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/aegir-ffi.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
@@ -21,7 +21,7 @@ check() {
 # 1. Check accepts extern declarations.
 check check "$LANG_BIN" check "$SCRIPT_DIR/ffi_tour.agr"
 
-# 2. Build helper object and link via lang build --link.
+# 2. Build helper object and link via aegir build --link.
 "$CC_BIN" -std=c11 -O2 -Wall -Wextra -Werror -c "$SCRIPT_DIR/helper.c" -o "$TMP/helper.o"
 "$LANG_BIN" build "$SCRIPT_DIR/ffi_tour.agr" --link "$TMP/helper.o" -o "$TMP/ffi_tour"
 cat > "$TMP/expected" <<'EOT'

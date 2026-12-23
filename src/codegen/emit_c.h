@@ -30,7 +30,7 @@ bool emit_c_module(const BcModule *mod, const EmitCOptions *opts,
 bool emit_c_header(const Program *prog, const BcModule *mod,
                    char **out_data, size_t *out_len, const char **err);
 
-/* Stable textual IR/bytecode disassembler used by `lang build --emit=ir` and
+/* Stable textual IR/bytecode disassembler used by `aegir build --emit=ir` and
  * golden tests. Returns false with *err on allocation failure. */
 bool bc_format_ir(const BcModule *mod, char **out_data, size_t *out_len,
                   const char **err);

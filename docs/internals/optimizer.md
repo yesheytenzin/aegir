@@ -26,11 +26,22 @@ module:
    become jumps to the continuation. `--trap-frames` builds disable inlining so
    trap reports retain exact function frames (VM/reference parity). The module
    is verified before and after every round.
-4. **Verified module rounds (at most 8):** each pass runs over every defined
-   function and the whole module is verified before and after the pass. A
-   verification failure returns false with an error naming the phase, pass,
-   and function; the driver (and package artifact builder) aborts with `E0000`
-   and emits no artifact.
+4. **Scalar replacement of aggregates** (`pass_sroa`): runs once after
+   inlining and before the fixpoint loop (verified before/after). Replaces
+   non-parameter, non-escaping local structs (`1..16` scalar fields, no
+   `make_ref`/`make_slice`/`array_set_local*`/`exc_take`, every store preceded
+   by `struct_new`/`zero` of the struct type, every load followed by
+   `field_get`/`pop`, definite initialization verified by forward CFG dataflow,
+   at least one `struct_new; store`, and within `IR_SSA_MAX_LOCALS`) with
+   per-field scalar locals. `struct_new; store` lowers to reverse-order field
+   stores; `zero; store` lowers to per-field `zero; store`; `load; field_get`
+   lowers to a field load; `load; pop` is deleted; and `field_set_local`
+   lowers to a field store. Counts are recorded in `scalar_replaced`.
+5. **Verified module rounds (at most 8):** each pass runs over every defined
+   function (skipping exception-capable functions) and the whole module is
+   verified before and after the pass. A verification failure returns false
+   with an error naming the phase, pass, and function; the driver (and package
+   artifact builder) aborts with `E0000` and emits no artifact.
    * **Peephole** (`pass_peephole`): constant folding (with overflow- and
      invalid-shift-count-preserving checks) for integer and IEEE float
      arithmetic/bitwise/shift/unary/cast/comparison operations, including
@@ -61,28 +72,53 @@ module:
      self-copies, and self-stores, and resets at branch targets, joins, calls,
      references, and stores (including local struct-field and array-element
      mutations). This is conservative register-like replacement of scalar
-     locals; aggregates are handled by the C compiler.
-   * **SSA/CFG constant propagation and dead-store elimination**
+     locals; aggregates are handled by `pass_sroa` and the C compiler.
+   * **SSA/CFG constant propagation, copy propagation, and transitive DSE**
      (`pass_ssa_cfg`, `src/ir/cfg.c`): builds and validates the CFG/SSA view
      of each defined function (basic blocks, predecessor/successor edges,
      reverse postorder, immediate dominators, natural loops, SSA versions/
      phis/use counts for non-escaped scalar Copy locals). Loads whose reaching
-     SSA version is a constant directly or through copy chains are rewritten
-     to equivalent constant pushes with the load's source span; phi versions
-     are conservatively unknown. If anything changed, the view is rebuilt and
-     re-validated. Dead scalar stores paired immediately with a pure
-     constant/load producer and whose version has zero uses (including phi
-     incoming uses) are then deleted with jump-target remapping, followed by
-     another rebuild/validation. Escaped, reference, and aggregate locals are
-     excluded; producer patterns never include trapping/effectful operations.
-   * **Proof-backed check elision** (`pass_check_elision`, disabled by
-     `--no-check-elision`): asks `bc_analyze_checks` for proven-safe sites and
-     rewrites them to unchecked IR forms (see below).
+     SSA version is a constant directly, through copy chains, or across
+     uniform phi inputs are rewritten to equivalent constant pushes with the
+     load's source span. Copy propagation follows `copy_valid` chains (with a
+     cycle guard) and rewrites `load y` to `load root_slot` when the root
+     local has matching type and holds `root_v` at the load site
+     (`copies_removed`). Liveness is seeded from reachable `load` use versions
+     and propagated backward through reachable phis so dead phi webs become
+     eligible for elimination. For any dead SSA `store`, a stack-neutral slice
+     of strictly pure, unconditionally non-trapping producer ops within the
+     same basic block (`nop`, constant pushes, `load`, `not_bool`, `bitnot_*`,
+     `neg_f*`, `cast`, `slice_len`, wrapping `add/sub/mul_u*`, bitwise
+     `and/or/xor_*`, float `add/sub/mul/div_f*`, and comparisons) is deleted
+     with jump-target remapping (`dead_stores`). Trapping ops are never sliced.
+     After each sub-phase that mutates bytecode, the CFG/SSA view is rebuilt
+     and re-validated.
+   * **Dominator-scoped GVN** (`pass_ssa_gvn`): performs an iterative
+     dominator-tree DFS over reachable blocks, matching pure non-trapping 1-op
+     (`arg0; unop`) and 2-op (`arg0; arg1; binop`, canonicalizing commutative
+     integer/bool/str ops) expressions over constants or SSA-eligible `load`s.
+     When a dominating `(holder_slot, holder_ver)` exists with matching type
+     and live version at the site, the expression is replaced with
+     `load holder_slot` (`copies_removed`) with jump-target remapping.
+   * **Loop-invariant code motion** (`pass_licm`): iterates `cfg.loops`
+     innermost-first, requiring a unique reachable preheader `pre` with
+     `pre->nsucc == 1 && pre->succ[0].target == header` and remaining within
+     `IR_SSA_MAX_LOCALS` (128). Hoists unconditionally pure non-trapping
+     slices of length `>= 2` whose every `load` is SSA-eligible and matches
+     `ssa.blocks[pre].exit_vers[ei]`. Inserts `[slice]; store tmp` before
+     `pre->end_pc` when `pre` ends in `jmp` to the header, or right after
+     `pre->end_pc` on fallthrough (keeping jumps targeting `header->start_pc`
+     pointing past the hoisted code), replaces the in-loop slice with
+     `load tmp`, and increments `elided`.
    Rounds stop when neither code length nor any optimizer counter changed.
-5. **Final verification:** `bc_verify` on the optimized module.
+6. **Proof-backed check elision** (`pass_check_elision`, disabled by
+   `--no-check-elision`): runs once after the fixpoint loop (verified
+   before/after), asking `bc_analyze_checks` for proven-safe sites on the
+   final optimized IR and rewriting them to unchecked IR forms (see below).
+7. **Final verification:** `bc_verify` on the optimized module.
 
 `opt_level <= 0` is a no-op after front-end verification in the driver.
-`-O1`/`-O2` run the pipeline; `-O2` is the default for `lang build` and
+`-O1`/`-O2` run the pipeline; `-O2` is the default for `aegir build` and
 `--release`. `-O3` runs the same verified front-end passes and only raises the
 host C compiler flag to `-O3`.
 
@@ -90,7 +126,7 @@ host C compiler flag to `-O3`.
 
 Typed bytecode v9 remains the encoded executable artifact; the CFG/SSA layer
 is a deterministic, verifier-checked analysis view constructed from verified
-bytecode and consumed by the optimizer and `lang build --emit=cfg`:
+bytecode and consumed by the optimizer and `aegir build --emit=cfg`:
 
 * `IrCfg` partitions the instruction range into basic blocks with explicit
   fallthrough/jump/branch edges, inverse sorted predecessor lists, reachability
@@ -115,7 +151,7 @@ bytecode and consumed by the optimizer and `lang build --emit=cfg`:
   local-block cells, 65,536 instructions, and no incoming edge to the entry
   block); larger functions get `ssa.available = false` with all checks
   retained. CFG construction remains available for any verified function.
-* `lang build --emit=cfg` prints the verified deterministic CFG/SSA dump
+* `aegir build --emit=cfg` prints the verified deterministic CFG/SSA dump
   (including per-function blocks, dom/rpo/loops, edge kinds, phis,
   def/use/const/copy annotations, and entry versions) without invoking `cc` or
   the cache; goldens live under `tests/golden/cfg/`.
@@ -127,13 +163,27 @@ for one function:
 
 * **Domain:** signed/unsigned integer intervals for local slots and stack
   values; comparisons carry a refinement fact (`op`, operand intervals, and
-  operand local-origin/version when the value came from a local load).
+  operand local-origin/version when the value came from a local load). Boolean
+  stack values additionally carry bounded asymmetric `when_true`/`when_false`
+  local-interval bounds (`CondBound`, up to 8 entries per polarity) so
+  short-circuit `&&`, `||`, and `!` preserve precise bounds on the active
+  branch without leaking symmetric assumptions into the opposite branch.
 * **Control flow:** a worklist over the verified CFG with join/widening.
-  Branch edges refine intervals on `lt`/`le`/`gt`/`ge`/`eq`/`ne`; infeasible
-  edges are dropped. Intervals are clamped to the operand type. Memory/alias
-  updates from references remain conservative: locals referenced by `&`/`&mut`
-  (`BC_MAKE_REF`) or reference parameters are marked escaped and stay at full
-  type range; builtins/calls also never refine through escaped state.
+  Branch edges refine intervals on `lt`/`le`/`gt`/`ge`/`eq`/`ne` as well as
+  `true_bounds`/`false_bounds`; infeasible edges are dropped. During
+  short-circuit joins (`&&`/`||` merging a comparison/boolean value with a
+  boolean constant), `merge_state` computes `true_bounds` and `false_bounds`
+  before updating local intervals/versions, keeps only the feasible side when
+  one incoming value cannot take that polarity, joins matching slot/version
+  entries when both can, clears symmetric `has_cmp` so e.g. the `else` branch
+  of `if (i >= 0 && i < 4)` never assumes `i >= 4`, and prunes any bound whose
+  version no longer matches after the locals merge. `BC_NOT_BOOL` swaps
+  extracted `true_bounds` and `false_bounds` and clears `has_cmp`; `BC_STORE`
+  strips bounds referencing the overwritten slot. Intervals are clamped to the
+  operand type. Memory/alias updates from references remain conservative:
+  locals referenced by `&`/`&mut` (`BC_MAKE_REF`) or reference parameters are
+  marked escaped and stay at full type range; builtins/calls also never refine
+  through escaped state.
 * **Transfer functions:** constant pushes, loads/stores, casts, arithmetic,
   bitwise/shift and float operations (conservatively full result intervals,
   never proof-elided), comparisons, arrays (including fixed-length index
@@ -202,8 +252,12 @@ arrays, and generic reference storage for source-declared references and
 inlining temporaries; sema enforces the lexical-origin/lifetime rules of
 §07.2 (`E0408`/`E0402`/`E0404`).
 
-`lang build --emit=proof` exposes the verified elisions as a deterministic,
-content-hashed JSON certificate (`src/ir/proof.c`). After the final `bc_verify`,
+`aegir build --emit=proof` exposes the verified elisions as a deterministic,
+content-hashed JSON certificate (`src/ir/proof.c`). `aegir build --check-proof <path>`
+independently validates a certificate against the re-verified module and
+`bc_analyze_checks`, and `aegir build --emit=proof-lean` emits a deterministic
+Lean 4 module (`Aegir.Generated.ProofCert`) with decidable `rfl` summary
+theorems. After the final `bc_verify`,
 the emitter re-runs `bc_analyze_checks` for each function and refuses to emit
 if any elided `*_NC`/`BC_OPF_NOCHECK` instruction lacks its required proof bit.
 The certificate records compiler/IR identity, the SHA-256 of the encoded
@@ -224,7 +278,7 @@ classifies every final-module check site per function as elided
 (checked overflow/division/bounds), giving `overflow`, `div`, and `bounds`
 pairs of `_elided`/`_retained` counts.
 
-`lang build -v` prints deterministic `optimizer: total ...` and per-function
+`aegir build -v` prints deterministic `optimizer: total ...` and per-function
 `optimizer: fn=<name> ...` lines to stderr with those check counts and SSA
 `const_propagated`/`dead_stores` counters. With
 `-v --json`, native builds emit one deterministic optimizer-statistics JSON
@@ -324,14 +378,15 @@ compiled by the host C compiler. Recent lowering improvements:
 
 The optimizer includes a bounded, deterministic CFG/SSA view over verified
 stack-machine bytecode with blocks, domination, natural loops, SSA def-use,
-dominance-based constant propagation (including copy chains), and dead-store
-elimination for non-escaped scalar Copy locals; every pass remains verified
-before/after with fail-closed `E0000` diagnostics. It is not a full SSA codegen
-IR replacement: SSA is versioned incrementally per pass (derived from and
-lowered back into bytecode), phi versions are conservatively unknown for
-constant propagation, and reference/aggregate/escaped storage stays outside
-SSA. Still deferred: escape/alias analysis, SSA scalar replacement of
-aggregates, loop-invariant code motion, global value numbering,
+dominance-based constant propagation (including copy chains and uniform phis),
+SSA copy propagation, transitive dead-phi and multi-op pure dead-store
+elimination, dominator-scoped GVN, loop-invariant code motion, local-struct
+escape analysis with SROA, and asymmetric short-circuit `&&`/`||`/`!` range
+refinement; every pass remains verified before/after with fail-closed `E0000`
+diagnostics. It is not a full SSA codegen IR replacement: SSA is versioned
+incrementally per pass (derived from and lowered back into bytecode), and
+reference, escaping-aggregate, and array storage stays outside SSA. Still
+deferred: general alias analysis, SROA for nested/aggregate-field structs,
 auto-vectorization, broader cross-block check-elision proofs, ownership-lowering
 IR, and cross-function inlining beyond the small-function threshold. Slot
 bounds proofs remain limited to fixed arrays; runtime slot buffers stay
@@ -339,6 +394,6 @@ capacity-checked. The optional direct verified-bytecode→LLVM IR tier
 (`--emit=llvm`/`--backend=llvm`), cross-package/module package LTO, and opt-in
 PGO flags are implemented with deterministic cache behavior as documented in
 [`backend-tiering.md`](backend-tiering.md); LLVM is still not part of the
-default build path, direct x86-64 machine-code emission is accepted via
-`--backend=native` (consuming the same verified optimized bytecode), and
-direct ARM64 machine-code codegen remains deferred.
+default build path, and direct x86-64/ARM64 machine-code emission is
+accepted via `--backend=native` (consuming the same verified optimized
+bytecode).

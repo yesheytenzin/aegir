@@ -5,7 +5,7 @@
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
-LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/lang}}
+LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/aegir}}
 PYTHON=${PYTHON:-python3}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/aegir-debug.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
@@ -158,7 +158,7 @@ else
     echo "SKIP debug/gdb-line-mapping (gdb not installed; install gdb to run; CI installs it)"
 fi
 
-# 7. Compiler ICE context handler format (unit-level: context API via lang version/help not enough).
+# 7. Compiler ICE context handler format (unit-level: context API via aegir version/help not enough).
 # Exercise an internal E0000 path by malformed environment? No source path exists;
 # verify the documented internal-error helper via unit tests instead.
 echo "debug tests: $failed failure(s)"

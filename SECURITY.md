@@ -23,7 +23,7 @@ In scope:
   strings).
 - Resource-limit bypasses that allow unbounded memory/CPU/output on bounded
   inputs (beyond documented semantics such as user program loops).
-- `lang verify` soundness bugs: reporting `proved` for a violated contract,
+- `aegir verify` soundness bugs: reporting `proved` for a violated contract,
   accepting unjustified waivers, unsafe solver invocation, or proof-cache
   poisoning/tampering/symlink traversal.
 - Module privacy bypass: cross-module access to a non-`pub` function/type/
@@ -80,7 +80,7 @@ for the Aegir repository, or the maintainer email listed on the repository
 profile), or use the contact in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 Include:
 
-- Compiler version (`lang version` / `lang version --json`) and commit/checkout
+- Compiler version (`aegir version` / `aegir version --json`) and commit/checkout
   info if available.
 - Exact command line and input file (minimized if possible).
 - Observed output, exit code, sanitizer report, or crash backtrace.

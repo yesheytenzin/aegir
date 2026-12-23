@@ -1,4 +1,4 @@
-// test: generic aggregate containing a drop type cannot be stored in an aggregate
+// test: a generic aggregate cannot become recursive and drop-managed at once
 // expect-error: E0349
 struct Res {
     i32 id;
@@ -6,12 +6,22 @@ struct Res {
 drop Res {
     print_i32(self.id);
 }
-struct Box[T] {
+struct Chain[T] {
     T v;
-}
-struct Holder {
-    Box[Res] b;
+    Option[Chain[T]] next;
 }
 i32 main() {
+    Chain[i32] ok = Chain[i32] {
+        v: 1,
+        next: Option[Chain[i32]]::None
+    };
+    print_i32(ok.v);
+    Chain[Res] bad = Chain[Res] {
+        v: Res {
+            id: 1
+        },
+        next: Option[Chain[Res]]::None
+    };
+    print_i32(bad.v.id);
     return 0;
 }

@@ -36,7 +36,9 @@ cd verification/lean && lake build
 | `Aegir/Machine.lean` | Abstract target stack machine and verified lowering | `compile_sound` |
 | `Aegir/StackVerify.lean` | Stack bytecode verifier (typed stack/CFG/jumps) and execution model | `verify_sound`, `preservation`, `progress`, `verify_no_typeMismatch` |
 | `Aegir/Ownership.lean` | Linear ownership, move/reinit/drop, lexical shared/mutable borrows | `check_sound`, `no_use_after_move`, `no_borrow_conflict`, `mut_borrow_unique`, `preservation` |
+| `Aegir/Wave2Ownership.lean` | NLL borrow release (with pinned borrows), 16-field partial moves, field-level reinitialization | `check_sound`, `nll_release_preserves_wf`, `partial_move_no_use_after_move`, `partial_move_sibling_safe`, `field_reinit_restores_live`, `no_borrow_conflict` |
 | `Aegir/Optimize.lean` | Constant folding, interval analysis, bounds certificate | `fold_sound`, `rangeI_sound`, `range_cert_sound`, `arrGet_elide_sound` |
+| `Aegir/Wave2Optimize.lean` | Short-circuit `&&`/`||`/`!` range refinement, branch folding, uniform-phi constant prop, LICM, SROA, proof-certificate verifier | `refine_and_or_not_sound`, `and_false_unsound_counterexample`, `branch_fold_sound`, `phi_const_sound`, `licm_hoist_sound`, `sroa_sound`, `verify_cert_sound` |
 | `Aegir/Certificate.lean` | End-to-end folding + lowering soundness | `compile_fold_sound` |
 | `Aegir/Examples.lean` | Concrete lowering/certificate examples | compiled by `lake build` |
 | `Aegir/Audit.lean` | `#print axioms` audit of all core theorems | checked by `lean-check.sh` |
@@ -64,7 +66,7 @@ The main results:
   mutable borrows unique, and preserve the binding/borrow invariant at every
   step.
 - The Aegir compiler now emits deterministic proof-carrying check-elision
-  certificates with `lang build --emit=proof` (schema documented in
+  certificates with `aegir build --emit=proof` (schema documented in
   `spec/tooling.md` and `docs/internals/optimizer.md`).
 
 ## What this means for safety, speed, and compile checking

@@ -1,7 +1,7 @@
 # Aegir Benchmarks
 
 The benchmark corpus measures release native programs built with
-`lang build -O2` against equivalent C (`cc -O2`) and Rust (`rustc -O`)
+`aegir build -O2` against equivalent C (`cc -O2`) and Rust (`rustc -O`)
 baselines. Each benchmark directory contains `bench.agr`, `bench.c`, `bench.rs`,
 and `expected.txt`; every program prints the same result and the harness
 verifies stdout before timing.
@@ -12,10 +12,10 @@ verifies stdout before timing.
 make bench          # build release compiler/runtime; regression + compile budgets
 make bench-strict   # enforce production runtime targets (C/Rust parity)
 make bench-report   # report timings/ratios without failing thresholds
-python3 tools/bench/run_bench.py --lang build/release/lang --out /tmp/summary.json --compile  # local run without overwriting reference results
+python3 tools/bench/run_bench.py --lang build/release/aegir --out /tmp/summary.json --compile  # local run without overwriting reference results
 ```
 
-`tools/bench/run_bench.py` builds each Aegir program with `lang build -O2`,
+`tools/bench/run_bench.py` builds each Aegir program with `aegir build -O2`,
 compiles the C baseline with `cc -O2` and the Rust baseline with `rustc -O`
 (`-pthread` where needed), verifies stdout, runs a warmup per binary plus
 interleaved timed rounds (default 9, rotating binary order to cancel host

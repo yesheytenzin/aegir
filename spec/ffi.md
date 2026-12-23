@@ -26,11 +26,11 @@ extern_decl = "extern" , string_literal , type , identifier ,
   normal `call_expr` syntax. Declarations may appear in any order and forward
   references are allowed like ordinary functions. Parameter count limit is 255
   (`E0205`) and duplicate parameter names are `E0313`.
-* `lang check` accepts valid `extern` declarations. The dev VM and reference
+* `aegir check` accepts valid `extern` declarations. The dev VM and reference
   interpreter cannot link host C symbols; if execution reaches a call to an
   `extern` function they trap `R0005` (`external call unavailable in VM`).
-  `lang build` (and `lang run --release`) compiles and links native C and calls
-  the host symbol. `lang build --link <obj-or-lib>` adds C objects/static
+  `aegir build` (and `aegir run --release`) compiles and links native C and calls
+  the host symbol. `aegir build --link <obj-or-lib>` adds C objects/static
   libraries to the link in addition to `librt`.
 * A call to an `extern "C"` or exported function whose signature contains a
   pointer, reference, slice, `str`, or callback type MUST occur lexically
@@ -161,7 +161,7 @@ and every field offset) and by C interop tests.
   functions and callback targets that may throw are rejected (`E0369`), and
   native wrappers/trampolines defensively trap `R0015` if an exception is
   pending. Calling a `NULL` function pointer traps `R0014`.
-* `src/runtime/` never invokes a shell, `system`, or `popen`; `lang build`
+* `src/runtime/` never invokes a shell, `system`, or `popen`; `aegir build`
   spawns the host C compiler with `fork`/`execvp` and an explicit argument
   vector (no shell interpolation). The generated program links only `librt`,
   libc, and pthreads and contains no compiler/VM symbols.
@@ -194,7 +194,7 @@ and every field offset) and by C interop tests.
   compiler emits `_Static_assert` checks for size, alignment, and every field
   offset in generated C and headers. Layout assertions hold for every
   `@repr(c)` struct and FFI-referenced flat struct passed by value.
-* **Generated headers.** `lang build <file.agr> --emit=header` prints a
+* **Generated headers.** `aegir build <file.agr> --emit=header` prints a
   deterministic, include-guarded C/C++-compatible header to stdout containing:
   `stdbool.h`/`stdint.h`/`stddef.h`; `ag_str`/`ag_slice` typedefs and layout
   assertions; runtime FFI helper declarations/`ag_alloc`/`ag_free`/C-string

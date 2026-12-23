@@ -10,7 +10,7 @@ optionally auto-import `stdlib/prelude.agr`, then recursively process
 `a/b.agr` or `a/b/mod.agr` under:
 
 1. the entry file's directory,
-2. the stdlib root (`$AEGIR_STDLIB` or paths relative to the `lang` binary),
+2. the stdlib root (`$AEGIR_STDLIB` or paths relative to the `aegir` binary),
 3. dependency package roots supplied by `pkg_prepare` (sorted by name).
 
 Canonical paths (`realpath`) deduplicate modules; a module already in the
@@ -65,10 +65,10 @@ stable while changing the package source hash.
 
 ## Standard library (`stdlib/`)
 
-Modules are plain Aegir source with validated `///` docs (`lang doc --check`)
+Modules are plain Aegir source with validated `//` docs (`aegir doc --check`)
 and a DAG enforced by `tools/docs/check_stdlib_dag.py`: `prelude` has no
 imports, `math -> core`, all other modules are leaves. Collections use the
 `buf_*`/`slot_load[T]`/`slot_store[T]` intrinsics with explicit `*_free`
 ownership. `make test` compiles stdlib conformance tests, `tests/stdlib`,
-doc examples (`lang test --docs`), and checks `lang fmt --check`/`lang lint`
+doc examples (`aegir test --docs`), and checks `aegir fmt --check`/`aegir lint`
 cleanliness.

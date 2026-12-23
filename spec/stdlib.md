@@ -4,7 +4,7 @@ The standard library lives in `stdlib/` and is written in Aegir source
 (`.agr`), compiled by the same compiler and prelude as user code. Only the
 documented runtime primitives (`librt` and the builtins in §03.2/§03.17) are
 implemented in C. Every public item carries a validated doc comment
-(`lang doc --check`), and the module import graph is an acyclic DAG enforced
+(`aegir doc --check`), and the module import graph is an acyclic DAG enforced
 by CI (`tools/docs/check_stdlib_dag.py`).
 
 ## §18.1 Module layout and stability
@@ -17,6 +17,7 @@ by CI (`tools/docs/check_stdlib_dag.py`).
 | `collections::map` | `collections/map.agr` | stable | insertion-ordered `Map[K, V]` (linear scan) |
 | `collections::set` | `collections/set.agr` | stable | `Set[T]` over explicit slot buffers |
 | `collections::lockfree` | `collections/lockfree.agr` | stable | unchecked-gated raw-pointer `i64` Treiber stack and Michael-Scott queue |
+| `collections::arena` | `collections/arena.agr` | stable | growable RAII region allocator `Arena` for `i64` slots |
 | `text::string` | `text/string.agr` | stable | prefix/suffix/find/contains, repeat, trim, digit/from_i64/parse_i64 |
 | `io` | `io/mod.agr` | stable | stdout/stderr line and label helpers |
 | `math` | `math/mod.agr` | stable | `gcd_u64`, `lcm_u64`, `clamp_i64`, `isqrt_u64`, seedable `Rng` |
@@ -27,7 +28,7 @@ by CI (`tools/docs/check_stdlib_dag.py`).
 Dependency DAG: `prelude` has no imports; `math -> core`; all other modules
 have no stdlib module imports (`sync` uses only builtins and `drop`). Importing a module outside this graph or a
 non-existent module is `E0341`/`E0342` as appropriate; cycles are rejected by
-the front end (`E0340`). `lang doc --check` validates doc completeness and
+the front end (`E0340`). `aegir doc --check` validates doc completeness and
 generated references; `tools/docs/check_stdlib_dag.py` checks edges.
 
 ## §18.2 Prelude API
@@ -114,7 +115,17 @@ and failures trap `R0013`; invalid indices/slots trap `R0010`.
   `LfStack`/`LfQueue` declare explicit `impl Send`/`impl Share` so scoped
   borrows can share a handle with workers. The module's eight raw-node sites
   carry inline `unchecked` invariant annotations and are reported by
-  `lang audit`; no unsafe operation is hidden outside those sites.
+  `aegir audit`; no unsafe operation is hidden outside those sites.
+* `collections::arena`: `Arena` (`arena_new(i64) -> Arena`,
+  `arena_alloc_i64(&mut Arena, i64) -> i64`,
+  `arena_get_i64(&Arena, i64) -> i64`,
+  `arena_set_i64(&mut Arena, i64, i64)`,
+  `arena_used(&Arena) -> i64`, `arena_cap(&Arena) -> i64`,
+  `arena_reset(&mut Arena)`, `arena_free(Arena)`). Backed by an explicit slot
+  buffer released deterministically by `drop Arena` inside a single inline
+  `unchecked` invariant site. Out-of-range `idx` in `arena_get_i64`/
+  `arena_set_i64` traps `R0012`; `arena_reset` resets `used` to 0 without
+  freeing capacity.
 
 ## §18.4 Text, math, I/O, OS, and testing APIs
 
@@ -149,10 +160,10 @@ and failures trap `R0013`; invalid indices/slots trap `R0010`.
 
 * Conformance: `tests/conformance/stdlib/*.agr`, `tests/conformance/m5/combinators.agr`,
   and `tests/stdlib/stdlib_test.agr`.
-* Doc tests: `lang test --docs` compiles and runs every `@example` in
-  generated `docs/reference/stdlib/*.md`; `lang doc --check` ensures generated
+* Doc tests: `aegir test --docs` compiles and runs every `@example` in
+  generated `docs/reference/stdlib/*.md`; `aegir doc --check` ensures generated
   markdown matches source doc comments.
-* `lang lint` and `lang fmt --check` are clean on the stdlib (or contain an
+* `aegir lint` and `aegir fmt --check` are clean on the stdlib (or contain an
   explicit justified `// lint: allow(...): reason` suppression).
 
 
@@ -163,7 +174,7 @@ The `os_channel_create`, `os_channel_send`, `os_channel_recv`, and
 existing `chan_create`, `chan_send`, `chan_recv`, and `chan_close` builtins.
 They remain stable-accepted during the deprecation window and carry
 `@deprecated 0.6.0-m5 <replacement>` doc markers, which drive lint warning
-`W0200` and the structured `lang fix --rule deprecated-item` rewrite
+`W0200` and the structured `aegir fix --rule deprecated-item` rewrite
 (`spec/compatibility.md` §20.2).
 
 ## §18.6 Synchronization (`sync`)
@@ -183,7 +194,7 @@ They remain stable-accepted during the deprecation window and carry
 `mutex_unlock`) per §10.6. No generic guard is provided because `drop` targets
 must be non-generic (`E0349`).
 
-Example (doc-tested by `lang doc --check`/`lang test --docs`):
+Example (doc-tested by `aegir doc --check`/`aegir test --docs`):
 `import sync; { MutexGuard g = mutex_guard(m); ... } mutex_lock(m);
 mutex_unlock(m);` demonstrates deterministic release. `sync` is independent
 of the bootstrap subset dual-stdlib trio (`io`/`testing`/`os`) and does not

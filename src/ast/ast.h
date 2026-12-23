@@ -395,6 +395,7 @@ struct Expr {
             size_t kw_offset;
             size_t rbrace_offset;
             uint32_t scrutinee_slot;
+            uint32_t scrutinee_flag_slot; /* drop flag when the match owns it */
             bool scrutinee_is_temp;
         } match_e;
         struct {
@@ -502,6 +503,7 @@ typedef struct MatchArm {
     /* Sema annotations. */
     uint32_t variant_index;
     uint32_t *bind_slots;
+    uint32_t *bind_flag_slots; /* drop flags of owned payload bindings */
 } MatchArm;
 
 typedef enum SelectArmKind {
@@ -585,6 +587,7 @@ struct Stmt {
             size_t kw_offset;
             size_t rbrace_offset;
             uint32_t scrutinee_slot;
+            uint32_t scrutinee_flag_slot; /* drop flag when the match owns it */
             bool scrutinee_is_temp;
         } match_s;
         struct {
@@ -731,6 +734,9 @@ typedef struct TypeDef {
     TypeId fn_ret;
     TypeId *fn_params; /* TY_FN / TY_FN_PTR parameter types */
     uint32_t nfn_params;
+    struct FunctionDecl *drop_glue; /* hidden destructor for aggregates that
+                                     * contain drop-managed values but declare
+                                     * no `drop` themselves */
 } TypeDef;
 
 typedef struct FunctionDecl {
@@ -773,6 +779,7 @@ typedef struct FunctionDecl {
     struct FunctionDecl *trait_method; /* matched trait signature for impl methods */
     bool is_init;            /* hidden runtime-global initializer */
     bool is_fini;            /* hidden runtime-global cleanup */
+    bool is_drop_glue;       /* hidden compositional destructor */
     Ident drop_type_name;
     size_t drop_type_offset;
     bool is_pub;            /* exported from its defining module */

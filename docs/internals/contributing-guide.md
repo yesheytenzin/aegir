@@ -36,7 +36,7 @@ below is executed on a clean temporary copy by
 * Lint warning: add code to `src/tools/lint.c` `LINT_CODES`, rule + structured
   fix if safe, `spec/diagnostics.md` §09.6, docs anchor, feature row, fixture
   under `tests/conformance/lint/` with `// expect-lint: W####`, tool tests for
-  JSON and `--fix`/`lang fix`.
+  JSON and `--fix`/`aegir fix`.
 * Update `spec/budgets.toml` and run `make spec-check`.
 
 ### Add a tool/CLI flag or JSON field
@@ -45,15 +45,15 @@ Update the command parser in `src/tools/` or `src/driver/driver.c`,
 and `tests/agent/run_agent_tests.py` where determinism/schema matters. Every
 `--json` output stays deterministic and versioned (`schema_version: 1`);
 human diagnostics go to stderr; check modes never mutate; unknown flags get
-suggestions. Keep `tests/golden/cli_help.txt` in sync via `lang --help`.
+suggestions. Keep `tests/golden/cli_help.txt` in sync via `aegir --help`.
 
 ### Change the standard library
-Use `///` doc blocks with `@module`, summary, `@param`, `@returns`, `@example`
+Use `//` doc blocks with `@module`, summary, `@param`, `@returns`, `@example`
 (fenced `agr` with `// expect:`), `@panics`/`@cost`, and `Stability:`. Run
-`build/release/lang doc build` to regenerate `docs/reference/stdlib/`, then
-`lang doc --check`, `lang test --docs`, `lang test tests/stdlib`, and
+`build/release/aegir doc build` to regenerate `docs/reference/stdlib/`, then
+`aegir doc --check`, `aegir test --docs`, `aegir test tests/stdlib`, and
 `tools/docs/check_stdlib_dag.py`. Deprecations need
-`@deprecated <since> <replacement>` (emits `W0200` and feeds `lang fix`).
+`@deprecated <since> <replacement>` (emits `W0200` and feeds `aegir fix`).
 
 ### Change bootstrap/self-hosting
 Follow [`docs/internals/selfhosting-guide.md`](selfhosting-guide.md): spec and
@@ -71,7 +71,7 @@ This exact walkthrough is run in a clean copy by
 make CONFIG=debug -j"$(nproc)"
 
 # 2. Run a trivial conformance test
-build/debug/lang test tests/conformance/syntax/hello.agr
+build/debug/aegir test tests/conformance/syntax/hello.agr
 
 # 3. Add a conformance test (new file under tests/conformance/m5/)
 mkdir -p tests/conformance/m5
@@ -98,7 +98,7 @@ status = "accepted"
 TOML
 
 # 5. Run the new test and the spec lockstep gate
-build/debug/lang test tests/conformance/m5/onboarding_hello.agr
+build/debug/aegir test tests/conformance/m5/onboarding_hello.agr
 make CONFIG=debug spec-check
 
 # 6. Check docs links
@@ -108,7 +108,7 @@ scripts/check-docs.sh
 Why this works: `spec-check` requires every `tests/conformance/**/*.agr` file
 to be referenced by an accepted feature row whose `spec` sections exist and
 whose `tests` paths exist. The new test's `// expect:` directive is consumed by
-both `lang test` and `tests/run-tests.sh`. For a real diagnostic change,
+both `aegir test` and `tests/run-tests.sh`. For a real diagnostic change,
 continue with the diagnostic checklist above; `make gate` is the final gate.
 
 ## Finding your way around
@@ -117,7 +117,7 @@ continue with the diagnostic checklist above; `make gate` is the final gate.
   `src/codegen` (C) / `src/vm` (dev VM) / `src/runtime` (`librt`).
 * Tools share the public front end (`src/driver/frontend.h`) and diagnostics
   (`src/common/diag.c`): `src/tools/{fmt,lint,doc,testcmd,lsp,pkg}.c`.
-* Tests: `tests/conformance/` (runner `tests/run-tests.sh` and `lang test`),
+* Tests: `tests/conformance/` (runner `tests/run-tests.sh` and `aegir test`),
   `tests/tools/`, `tests/lsp/`, `tests/verify/`, `tests/security/`,
   `tests/mutation/`, `tests/debug/`, `tests/compat/`, `tests/bootstrap/`,
   `tests/agent/`, `tests/onboarding/`.

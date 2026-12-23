@@ -1,30 +1,30 @@
-/// @module collections::lockfree
-/// Unchecked-gated raw-pointer lock-free node collections over `i64`
-/// payloads: a Treiber stack and a Michael-Scott queue. Nodes are allocated
-/// from raw memory (`raw_alloc`) and linked with atomic pointer-word
-/// operations; nodes are never freed or reused until `lf_*_destroy` runs, so
-/// ABA cannot occur while the collection is live.
-///
-/// Call `lf_stack_destroy`/`lf_queue_destroy` only when no thread is using
-/// the collection. Both handles are `Send` and `Share` via explicit marker
-/// implementations so scoped borrows can hand a shared reference to workers.
-///
-/// Stability: stable.
+// @module collections::lockfree
+// Unchecked-gated raw-pointer lock-free node collections over `i64`
+// payloads: a Treiber stack and a Michael-Scott queue. Nodes are allocated
+// from raw memory (`raw_alloc`) and linked with atomic pointer-word
+// operations; nodes are never freed or reused until `lf_*_destroy` runs, so
+// ABA cannot occur while the collection is live.
+//
+// Call `lf_stack_destroy`/`lf_queue_destroy` only when no thread is using
+// the collection. Both handles are `Send` and `Share` via explicit marker
+// implementations so scoped borrows can hand a shared reference to workers.
+//
+// Stability: stable.
 
-/// Lock-free LIFO stack of `i64` values backed by raw-pointer nodes.
-///
-/// Stability: stable.
-/// @example
-/// ```agr
-/// i32 main() {
-///     LfStack s = lf_stack_new();
-///     lf_stack_push(&s, 7);
-///     Option[i64] v = lf_stack_pop(&s);
-///     print_i64(option_unwrap_or[i64](v, 0)); print_nl(); // expect: 7
-///     lf_stack_destroy(&mut s);
-///     return 0;
-/// }
-/// ```
+// Lock-free LIFO stack of `i64` values backed by raw-pointer nodes.
+//
+// Stability: stable.
+// @example
+// ```agr
+// i32 main() {
+//     LfStack s = lf_stack_new();
+//     lf_stack_push(&s, 7);
+//     Option[i64] v = lf_stack_pop(&s);
+//     print_i64(option_unwrap_or[i64](v, 0)); print_nl(); // expect: 7
+//     lf_stack_destroy(&mut s);
+//     return 0;
+// }
+// ```
 pub struct LfStack {
     *mut i64 ctrl;
 }
@@ -34,20 +34,20 @@ impl Send for LfStack {
 impl Share for LfStack {
 }
 
-/// Lock-free FIFO queue of `i64` values backed by raw-pointer nodes.
-///
-/// Stability: stable.
-/// @example
-/// ```agr
-/// i32 main() {
-///     LfQueue q = lf_queue_new();
-///     lf_queue_push(&q, 5);
-///     Option[i64] v = lf_queue_pop(&q);
-///     print_i64(option_unwrap_or[i64](v, 0)); print_nl(); // expect: 5
-///     lf_queue_destroy(&mut q);
-///     return 0;
-/// }
-/// ```
+// Lock-free FIFO queue of `i64` values backed by raw-pointer nodes.
+//
+// Stability: stable.
+// @example
+// ```agr
+// i32 main() {
+//     LfQueue q = lf_queue_new();
+//     lf_queue_push(&q, 5);
+//     Option[i64] v = lf_queue_pop(&q);
+//     print_i64(option_unwrap_or[i64](v, 0)); print_nl(); // expect: 5
+//     lf_queue_destroy(&mut q);
+//     return 0;
+// }
+// ```
 pub struct LfQueue {
     *mut i64 ctrl;
 }
@@ -57,21 +57,21 @@ impl Send for LfQueue {
 impl Share for LfQueue {
 }
 
-/// Create an empty lock-free stack.
-///
-/// Stability: stable.
-/// @returns a new empty `LfStack`
-/// @panics traps R0013 when the control block allocation fails
-/// @cost allocates one 32-byte control block
-/// @example
-/// ```agr
-/// i32 main() {
-///     LfStack s = lf_stack_new();
-///     print_bool(option_is_none[i64](lf_stack_pop(&s))); print_nl(); // expect: true
-///     lf_stack_destroy(&mut s);
-///     return 0;
-/// }
-/// ```
+// Create an empty lock-free stack.
+//
+// Stability: stable.
+// @returns a new empty `LfStack`
+// @panics traps R0013 when the control block allocation fails
+// @cost allocates one 32-byte control block
+// @example
+// ```agr
+// i32 main() {
+//     LfStack s = lf_stack_new();
+//     print_bool(option_is_none[i64](lf_stack_pop(&s))); print_nl(); // expect: true
+//     lf_stack_destroy(&mut s);
+//     return 0;
+// }
+// ```
 pub LfStack lf_stack_new() {
     unchecked "new stack control block is zero-initialized so head and node list are empty" {
         *mut i64 ctrl = raw_alloc(32);
@@ -81,22 +81,22 @@ pub LfStack lf_stack_new() {
     }
 }
 
-/// Push `value` onto the stack. Lock-free and safe from concurrent callers.
-///
-/// Stability: stable.
-/// @param self stack to update
-/// @param value value to push
-/// @cost allocates one 24-byte node (reclaimed by `lf_stack_destroy`)
-/// @example
-/// ```agr
-/// i32 main() {
-///     LfStack s = lf_stack_new();
-///     lf_stack_push(&s, 3);
-///     print_i64(option_unwrap_or[i64](lf_stack_pop(&s), 0)); print_nl(); // expect: 3
-///     lf_stack_destroy(&mut s);
-///     return 0;
-/// }
-/// ```
+// Push `value` onto the stack. Lock-free and safe from concurrent callers.
+//
+// Stability: stable.
+// @param self stack to update
+// @param value value to push
+// @cost allocates one 24-byte node (reclaimed by `lf_stack_destroy`)
+// @example
+// ```agr
+// i32 main() {
+//     LfStack s = lf_stack_new();
+//     lf_stack_push(&s, 3);
+//     print_i64(option_unwrap_or[i64](lf_stack_pop(&s), 0)); print_nl(); // expect: 3
+//     lf_stack_destroy(&mut s);
+//     return 0;
+// }
+// ```
 pub void lf_stack_push(&LfStack self, i64 value) {
     unchecked "Treiber push publishes an immutable node with CAS on head and retirement list" {
         *mut i64 ctrl = self.ctrl;
@@ -120,22 +120,22 @@ pub void lf_stack_push(&LfStack self, i64 value) {
     }
 }
 
-/// Pop the most recently pushed value, if any. Lock-free.
-///
-/// Stability: stable.
-/// @param self stack to pop from
-/// @returns `Some(value)` or `None` when empty
-/// @cost O(1) retry loop, no allocation
-/// @example
-/// ```agr
-/// i32 main() {
-///     LfStack s = lf_stack_new();
-///     lf_stack_push(&s, 4);
-///     print_i64(option_unwrap_or[i64](lf_stack_pop(&s), 0)); print_nl(); // expect: 4
-///     lf_stack_destroy(&mut s);
-///     return 0;
-/// }
-/// ```
+// Pop the most recently pushed value, if any. Lock-free.
+//
+// Stability: stable.
+// @param self stack to pop from
+// @returns `Some(value)` or `None` when empty
+// @cost O(1) retry loop, no allocation
+// @example
+// ```agr
+// i32 main() {
+//     LfStack s = lf_stack_new();
+//     lf_stack_push(&s, 4);
+//     print_i64(option_unwrap_or[i64](lf_stack_pop(&s), 0)); print_nl(); // expect: 4
+//     lf_stack_destroy(&mut s);
+//     return 0;
+// }
+// ```
 pub Option[i64] lf_stack_pop(&LfStack self) {
     unchecked "Treiber pop unlinks the head with CAS; popped nodes stay allocated until destroy" {
         *mut i64 ctrl = self.ctrl;
@@ -153,21 +153,21 @@ pub Option[i64] lf_stack_pop(&LfStack self) {
     }
 }
 
-/// Release a quiescent stack and all of its nodes.
-///
-/// Stability: stable.
-/// @param self stack to release (must not be used concurrently)
-/// @cost frees every node and the control block
-/// @example
-/// ```agr
-/// i32 main() {
-///     LfStack s = lf_stack_new();
-///     lf_stack_push(&s, 1);
-///     lf_stack_destroy(&mut s);
-///     print_bool(true); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// Release a quiescent stack and all of its nodes.
+//
+// Stability: stable.
+// @param self stack to release (must not be used concurrently)
+// @cost frees every node and the control block
+// @example
+// ```agr
+// i32 main() {
+//     LfStack s = lf_stack_new();
+//     lf_stack_push(&s, 1);
+//     lf_stack_destroy(&mut s);
+//     print_bool(true); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub void lf_stack_destroy(&mut LfStack self) {
     unchecked "quiescent destruction walks the immutable retirement list and frees nodes" {
         *mut i64 ctrl = self.ctrl;
@@ -185,21 +185,21 @@ pub void lf_stack_destroy(&mut LfStack self) {
     }
 }
 
-/// Create an empty lock-free queue.
-///
-/// Stability: stable.
-/// @returns a new empty `LfQueue`
-/// @panics traps R0013 when allocation fails
-/// @cost allocates one 32-byte control block and one 24-byte sentinel
-/// @example
-/// ```agr
-/// i32 main() {
-///     LfQueue q = lf_queue_new();
-///     print_bool(option_is_none[i64](lf_queue_pop(&q))); print_nl(); // expect: true
-///     lf_queue_destroy(&mut q);
-///     return 0;
-/// }
-/// ```
+// Create an empty lock-free queue.
+//
+// Stability: stable.
+// @returns a new empty `LfQueue`
+// @panics traps R0013 when allocation fails
+// @cost allocates one 32-byte control block and one 24-byte sentinel
+// @example
+// ```agr
+// i32 main() {
+//     LfQueue q = lf_queue_new();
+//     print_bool(option_is_none[i64](lf_queue_pop(&q))); print_nl(); // expect: true
+//     lf_queue_destroy(&mut q);
+//     return 0;
+// }
+// ```
 pub LfQueue lf_queue_new() {
     unchecked "new queue control block links one zeroed sentinel as head and tail" {
         *mut i64 ctrl = raw_alloc(32);
@@ -214,22 +214,22 @@ pub LfQueue lf_queue_new() {
     }
 }
 
-/// Append `value` to the queue. Lock-free (Michael-Scott enqueue).
-///
-/// Stability: stable.
-/// @param self queue to update
-/// @param value value to append
-/// @cost allocates one 24-byte node (reclaimed by `lf_queue_destroy`)
-/// @example
-/// ```agr
-/// i32 main() {
-///     LfQueue q = lf_queue_new();
-///     lf_queue_push(&q, 8);
-///     print_i64(option_unwrap_or[i64](lf_queue_pop(&q), 0)); print_nl(); // expect: 8
-///     lf_queue_destroy(&mut q);
-///     return 0;
-/// }
-/// ```
+// Append `value` to the queue. Lock-free (Michael-Scott enqueue).
+//
+// Stability: stable.
+// @param self queue to update
+// @param value value to append
+// @cost allocates one 24-byte node (reclaimed by `lf_queue_destroy`)
+// @example
+// ```agr
+// i32 main() {
+//     LfQueue q = lf_queue_new();
+//     lf_queue_push(&q, 8);
+//     print_i64(option_unwrap_or[i64](lf_queue_pop(&q), 0)); print_nl(); // expect: 8
+//     lf_queue_destroy(&mut q);
+//     return 0;
+// }
+// ```
 pub void lf_queue_push(&LfQueue self, i64 value) {
     unchecked "Michael-Scott enqueue links an immutable node at tail with CAS and advances tail" {
         *mut i64 ctrl = self.ctrl;
@@ -257,23 +257,23 @@ pub void lf_queue_push(&LfQueue self, i64 value) {
     }
 }
 
-/// Remove and return the oldest value, if any. Lock-free (Michael-Scott
-/// dequeue).
-///
-/// Stability: stable.
-/// @param self queue to pop from
-/// @returns `Some(value)` or `None` when empty
-/// @cost O(1) retry loop, no allocation
-/// @example
-/// ```agr
-/// i32 main() {
-///     LfQueue q = lf_queue_new();
-///     lf_queue_push(&q, 6);
-///     print_i64(option_unwrap_or[i64](lf_queue_pop(&q), 0)); print_nl(); // expect: 6
-///     lf_queue_destroy(&mut q);
-///     return 0;
-/// }
-/// ```
+// Remove and return the oldest value, if any. Lock-free (Michael-Scott
+// dequeue).
+//
+// Stability: stable.
+// @param self queue to pop from
+// @returns `Some(value)` or `None` when empty
+// @cost O(1) retry loop, no allocation
+// @example
+// ```agr
+// i32 main() {
+//     LfQueue q = lf_queue_new();
+//     lf_queue_push(&q, 6);
+//     print_i64(option_unwrap_or[i64](lf_queue_pop(&q), 0)); print_nl(); // expect: 6
+//     lf_queue_destroy(&mut q);
+//     return 0;
+// }
+// ```
 pub Option[i64] lf_queue_pop(&LfQueue self) {
     unchecked "Michael-Scott dequeue advances head with CAS and reads the successor value" {
         *mut i64 ctrl = self.ctrl;
@@ -302,21 +302,21 @@ pub Option[i64] lf_queue_pop(&LfQueue self) {
     }
 }
 
-/// Release a quiescent queue and all of its nodes.
-///
-/// Stability: stable.
-/// @param self queue to release (must not be used concurrently)
-/// @cost frees every node and the control block
-/// @example
-/// ```agr
-/// i32 main() {
-///     LfQueue q = lf_queue_new();
-///     lf_queue_push(&q, 1);
-///     lf_queue_destroy(&mut q);
-///     print_bool(true); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// Release a quiescent queue and all of its nodes.
+//
+// Stability: stable.
+// @param self queue to release (must not be used concurrently)
+// @cost frees every node and the control block
+// @example
+// ```agr
+// i32 main() {
+//     LfQueue q = lf_queue_new();
+//     lf_queue_push(&q, 1);
+//     lf_queue_destroy(&mut q);
+//     print_bool(true); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub void lf_queue_destroy(&mut LfQueue self) {
     unchecked "quiescent destruction walks the immutable retirement list and frees nodes" {
         *mut i64 ctrl = self.ctrl;

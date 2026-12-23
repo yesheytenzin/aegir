@@ -1,6 +1,7 @@
 // bootstrap-expect-error: E0349
-// bootstrap-expect-span: 14:5
+// bootstrap-expect-span: 15:5
 // bootstrap-expect-message: invalid drop declaration
+// bootstrap-host-accepts
 struct Res {
     i32 id;
 }

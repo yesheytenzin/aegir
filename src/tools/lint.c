@@ -338,7 +338,7 @@ static void scope_add_l(LintCtx *x, Ident name) {
     x->scope_names[si][x->scope_lens[si]++] = name;
 }
 
-/* Extract `@deprecated <since> <replacement> ...` from the contiguous /// doc
+/* Extract `@deprecated <since> <replacement> ...` from the contiguous // doc
  * block immediately preceding a function declaration. */
 static bool func_deprecated(const AegirCompile *c, const FunctionDecl *fn,
                             char *out, size_t cap) {
@@ -378,8 +378,7 @@ static bool func_deprecated(const AegirCompile *c, const FunctionDecl *fn,
             while (p < end && (*p == ' ' || *p == '\t')) {
                 p++;
             }
-            if ((size_t)(end - p) < 3 || p[0] != '/' || p[1] != '/' ||
-                p[2] != '/') {
+            if ((size_t)(end - p) < 2 || p[0] != '/' || p[1] != '/') {
                 break;
             }
             {
@@ -1351,7 +1350,7 @@ int cmd_lint(int argc, char **argv) {
     size_t total = 0;
 
     static const char *const LINT_USAGE =
-        "usage: lang lint <files...> [--json] [--fix] [--allow W####] "
+        "usage: aegir lint <files...> [--json] [--fix] [--allow W####] "
         "[--deny W####]\n";
     for (; i < argc; i++) {
         const char *a = argv[i];
@@ -1365,12 +1364,12 @@ int cmd_lint(int argc, char **argv) {
         } else if (strcmp(a, "--deny") == 0 || strcmp(a, "--allow") == 0) {
             bool is_deny = strcmp(a, "--deny") == 0;
             if (i + 1 >= argc) {
-                fprintf(stderr, "lang: error: missing argument for '%s'\n%s",
+                fprintf(stderr, "aegir: error: missing argument for '%s'\n%s",
                         a, LINT_USAGE);
                 return 2;
             }
             if (!lint_known_code(argv[i + 1])) {
-                fprintf(stderr, "lang: error: unknown lint code '%s'\n",
+                fprintf(stderr, "aegir: error: unknown lint code '%s'\n",
                         argv[i + 1]);
                 return 2;
             }
@@ -1378,29 +1377,29 @@ int cmd_lint(int argc, char **argv) {
             else { if (nallow < 32) allow[nallow++] = argv[++i]; }
         } else if (strncmp(a, "--deny=", 7) == 0) {
             if (!lint_known_code(a + 7)) {
-                fprintf(stderr, "lang: error: unknown lint code '%s'\n", a + 7);
+                fprintf(stderr, "aegir: error: unknown lint code '%s'\n", a + 7);
                 return 2;
             }
             if (ndeny < 32) deny[ndeny++] = a + 7;
         } else if (strncmp(a, "--allow=", 8) == 0) {
             if (!lint_known_code(a + 8)) {
-                fprintf(stderr, "lang: error: unknown lint code '%s'\n", a + 8);
+                fprintf(stderr, "aegir: error: unknown lint code '%s'\n", a + 8);
                 return 2;
             }
             if (nallow < 32) allow[nallow++] = a + 8;
         } else if (a[0] == '-' && a[1] != '\0') {
-            fprintf(stderr, "lang: error: unknown option '%s'\n", a);
+            fprintf(stderr, "aegir: error: unknown option '%s'\n", a);
             return 2;
         } else {
             if (nfiles >= 256) {
-                fprintf(stderr, "lang: error: too many files\n");
+                fprintf(stderr, "aegir: error: too many files\n");
                 return 2;
             }
             files[nfiles++] = a;
         }
     }
     if (nfiles == 0) {
-        fprintf(stderr, "lang: error: missing input file\n");
+        fprintf(stderr, "aegir: error: missing input file\n");
         return 2;
     }
     if (json) {
@@ -1414,7 +1413,7 @@ int cmd_lint(int argc, char **argv) {
             memset(&diag, 0, sizeof(diag));
             lrc = aegir_compile_load_path(files[i], &c, &diag, &err_no, true);
             if (lrc == 2) {
-                fprintf(stderr, "lang: error: cannot read '%s': %s\n",
+                fprintf(stderr, "aegir: error: cannot read '%s': %s\n",
                         files[i], strerror(err_no));
                 aegir_compile_destroy(&c);
                 return 2;
@@ -1449,7 +1448,7 @@ int cmd_lint(int argc, char **argv) {
             memset(&diag, 0, sizeof(diag));
             lrc = aegir_compile_load_path(files[i], &c, &diag, &err_no, true);
             if (lrc == 2) {
-                fprintf(stderr, "lang: error: cannot read '%s': %s\n",
+                fprintf(stderr, "aegir: error: cannot read '%s': %s\n",
                         files[i], strerror(err_no));
                 rc = 2;
                 continue;
@@ -1593,7 +1592,7 @@ static int fix_preflight(const char *path, bool json) {
     memset(&diag, 0, sizeof(diag));
     lrc = aegir_compile_load_path(path, &c, &diag, &err_no, true);
     if (lrc == 2) {
-        fprintf(stderr, "lang: error: cannot read '%s': %s\n", path,
+        fprintf(stderr, "aegir: error: cannot read '%s': %s\n", path,
                 strerror(err_no));
         aegir_compile_destroy(&c);
         return 2;
@@ -1622,7 +1621,7 @@ static int fix_preflight(const char *path, bool json) {
 
 int cmd_fix(int argc, char **argv) {
     static const char *const FIX_USAGE =
-        "usage: lang fix [files...] [--rule <name>] [--check] [--json] "
+        "usage: aegir fix [files...] [--rule <name>] [--check] [--json] "
         "[--write]\n"
         "rules: deprecated-item, redundant-cast, unreachable-statement\n";
     const char *files[256];
@@ -1659,14 +1658,14 @@ int cmd_fix(int argc, char **argv) {
                 name = a + 7;
             } else {
                 if (i + 1 >= argc) {
-                    fprintf(stderr, "lang: error: missing argument for "
+                    fprintf(stderr, "aegir: error: missing argument for "
                                     "'--rule'\n%s", FIX_USAGE);
                     return 2;
                 }
                 name = argv[++i];
             }
             if (!fix_rule_code(name, &code)) {
-                fprintf(stderr, "lang: error: unknown fix rule '%s'\n%s",
+                fprintf(stderr, "aegir: error: unknown fix rule '%s'\n%s",
                         name, FIX_USAGE);
                 return 2;
             }
@@ -1674,23 +1673,23 @@ int cmd_fix(int argc, char **argv) {
                 rule_codes[nrules++] = code;
             }
         } else if (a[0] == '-' && a[1] != '\0') {
-            fprintf(stderr, "lang: error: unknown option '%s'\n%s", a,
+            fprintf(stderr, "aegir: error: unknown option '%s'\n%s", a,
                     FIX_USAGE);
             return 2;
         } else {
             if (nfiles >= sizeof(files) / sizeof(files[0])) {
-                fprintf(stderr, "lang: error: too many files\n");
+                fprintf(stderr, "aegir: error: too many files\n");
                 return 2;
             }
             files[nfiles++] = a;
         }
     }
     if (nfiles == 0) {
-        fprintf(stderr, "lang: error: missing input file\n%s", FIX_USAGE);
+        fprintf(stderr, "aegir: error: missing input file\n%s", FIX_USAGE);
         return 2;
     }
     if (check && write_flag) {
-        fprintf(stderr, "lang: error: --check cannot be combined with --write\n%s",
+        fprintf(stderr, "aegir: error: --check cannot be combined with --write\n%s",
                 FIX_USAGE);
         return 2;
     }
@@ -1708,7 +1707,7 @@ int cmd_fix(int argc, char **argv) {
         free(changed_arr);
         free(ok_arr);
         free(fixed_arr);
-        fprintf(stderr, "lang: error: out of memory\n");
+        fprintf(stderr, "aegir: error: out of memory\n");
         return 2;
     }
     for (i = 0; i < (int)nfiles; i++) {
@@ -1763,7 +1762,7 @@ int cmd_fix(int argc, char **argv) {
     } else {
         for (i = 0; i < (int)nfiles; i++) {
             if (!ok_arr[i]) {
-                fprintf(stderr, "lang: error: cannot fix '%s'\n", files[i]);
+                fprintf(stderr, "aegir: error: cannot fix '%s'\n", files[i]);
             } else if (changed_arr[i]) {
                 if (check) {
                     printf("would fix %s (%zu replacement(s))\n", files[i],

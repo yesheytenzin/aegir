@@ -1,0 +1,21 @@
+// test: a destructor cannot replace self while its fields own destructors
+// expect-error: E0349
+struct Res {
+    i32 id;
+}
+drop Res {
+    print_i32(self.id);
+}
+struct Holder {
+    Res r;
+}
+drop Holder {
+    self = Holder {
+        r: Res {
+            id: 2
+        }
+    };
+}
+i32 main() {
+    return 0;
+}

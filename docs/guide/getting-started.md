@@ -23,22 +23,22 @@ From the repository root:
 make
 ```
 
-This builds the compiler at `build/release/lang`. Confirm the version and
+This builds the compiler at `build/release/aegir`. Confirm the version and
 inspect the available commands:
 
 ```sh
-build/release/lang version
-build/release/lang --help
+build/release/aegir version
+build/release/aegir --help
 ```
 
-`lang version` prints:
+`aegir version` prints:
 
 ```text
 aegir 0.6.0-m5
 ```
 
-M5 offers `lang run <file.agr>` (VM or `--release` native), `lang build <file.agr>`
-`lang check <file.agr>`, `lang version`, and `lang --help`. See the [CLI
+M5 offers `aegir run <file.agr>` (VM or `--release` native), `aegir build <file.agr>`
+`aegir check <file.agr>`, `aegir version`, and `aegir --help`. See the [CLI
 reference](../reference/cli.md).
 
 ## Hello, world
@@ -57,7 +57,7 @@ i32 main() {
 Run it:
 
 ```sh
-build/release/lang run hello.agr
+build/release/aegir run hello.agr
 ```
 
 Expected output:
@@ -74,10 +74,10 @@ syntax. The entry point must be exactly `i32 main()` with no parameters.
 To check a program without executing it, use:
 
 ```sh
-build/release/lang check hello.agr
+build/release/aegir check hello.agr
 ```
 
-On success `lang check` prints nothing and exits `0`.
+On success `aegir check` prints nothing and exits `0`.
 
 ## Variables and types
 
@@ -269,7 +269,7 @@ i32 main() {
 }
 ```
 
-`build/release/lang check bad.agr` writes to stderr:
+`build/release/aegir check bad.agr` writes to stderr:
 
 ```text
 bad.agr:2:13: error[E0304]: type mismatch in initializer
@@ -319,7 +319,7 @@ runtime error[R0001]: division by zero
 
 A normal run exits with `main`'s returned `i32` masked to its low 8 bits:
 `return 0;` exits 0, `return 42;` exits 42, `return 256;` exits 0, and
-`return -1;` exits 255. CLI usage errors exit `2` and print `lang: error:
+`return -1;` exits 255. CLI usage errors exit `2` and print `aegir: error:
 <message>` plus a usage line to stderr.
 
 ## M1 types, matching, casts, and borrows
@@ -439,16 +439,16 @@ Build a native executable (plain C11 emitted from verified bytecode, compiled
 by `cc -O2` and linked with `librt`):
 
 ```sh
-build/release/lang build hello.agr -o hello_native
+build/release/aegir build hello.agr -o hello_native
 ./hello_native
-build/release/lang run --release hello.agr
+build/release/aegir run --release hello.agr
 ```
 
 Inspect deterministic IR or generated C without invoking `cc`:
 
 ```sh
-build/release/lang build --emit=ir hello.agr
-build/release/lang build --emit=c hello.agr
+build/release/aegir build --emit=ir hello.agr
+build/release/aegir build --emit=c hello.agr
 ```
 
 FFI uses `extern "C"` declarations covering scalars, flat structs, pointers,
@@ -515,8 +515,8 @@ Attach pure contract clauses to functions and loops and run the verification
 gate:
 
 ```sh
-build/release/lang verify examples/tour/m3_tour.agr --list
-build/release/lang run examples/tour/m3_tour.agr
+build/release/aegir verify examples/tour/m3_tour.agr --list
+build/release/aegir run examples/tour/m3_tour.agr
 ```
 
 Runtime contract violations trap `R0006`–`R0009` with source-located stack

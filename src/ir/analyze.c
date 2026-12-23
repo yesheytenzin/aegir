@@ -28,12 +28,22 @@ typedef struct Interval {
     uint64_t hi;
 } Interval;
 
+#define ANALYZE_MAX_COND_BOUNDS 8u
+
+typedef struct CondBound {
+    uint32_t slot;
+    uint32_t ver;
+    Interval iv;
+} CondBound;
+
 typedef struct Val {
     TypeId type;
     Interval iv;
     bool has_origin;
     uint32_t origin_slot;
     uint32_t origin_ver;
+    bool has_bool_const;
+    bool bool_const;
     bool has_cmp;
     BcOp cmp_op;
     Interval cmp_lhs_iv;
@@ -44,6 +54,10 @@ typedef struct Val {
     bool cmp_rhs_origin;
     uint32_t cmp_rhs_slot;
     uint32_t cmp_rhs_ver;
+    CondBound true_bounds[ANALYZE_MAX_COND_BOUNDS];
+    uint8_t ntrue;
+    CondBound false_bounds[ANALYZE_MAX_COND_BOUNDS];
+    uint8_t nfalse;
 } Val;
 
 typedef struct Work {
@@ -729,32 +743,120 @@ static void set_flag(Analyzer *a, uint32_t pc, uint8_t bit) {
     a->flags[pc] |= bit;
 }
 
-/* Apply comparison truth to local intervals. Returns false when the branch
- * is provably infeasible under the current constraints. */
-static bool refine_one(Analyzer *a, Work *w, uint32_t slot, uint32_t ver,
-                       Interval other, ArgKind k, BcOp rel, bool lhs_is_x) {
-    Interval cur;
-    Interval next;
-    int64_t lo;
-    int64_t hi;
-    uint64_t ulo;
-    uint64_t uhi;
-    if (slot >= a->nloc || a->escaped[slot] ||
-        kind_of_int_type(a->fn->local_types[slot]) != k ||
-        w->vers[slot] != ver) {
-        return true;
+static Interval iv_intersect(Interval a, Interval b, ArgKind k) {
+    Interval r;
+    if (kind_is_signed(k)) {
+        int64_t alo = iv_slo(a);
+        int64_t blo = iv_slo(b);
+        int64_t ahi = iv_shi(a);
+        int64_t bhi = iv_shi(b);
+        r.lo = u_of(alo > blo ? alo : blo);
+        r.hi = u_of(ahi < bhi ? ahi : bhi);
+    } else {
+        r.lo = a.lo > b.lo ? a.lo : b.lo;
+        r.hi = a.hi < b.hi ? a.hi : b.hi;
     }
-    cur = w->locs[slot];
+    return r;
+}
+
+static ArgKind cmp_arg_kind(BcOp op) {
+    switch (op) {
+    case BC_EQ_I32: case BC_NE_I32: case BC_LT_I32: case BC_LE_I32:
+    case BC_GT_I32: case BC_GE_I32: return AK_I32;
+    case BC_EQ_I64: case BC_NE_I64: case BC_LT_I64: case BC_LE_I64:
+    case BC_GT_I64: case BC_GE_I64: return AK_I64;
+    case BC_EQ_U32: case BC_NE_U32: case BC_LT_U32: case BC_LE_U32:
+    case BC_GT_U32: case BC_GE_U32: return AK_U32;
+    case BC_EQ_U64: case BC_NE_U64: case BC_LT_U64: case BC_LE_U64:
+    case BC_GT_U64: case BC_GE_U64: return AK_U64;
+    default: return AK_NONE;
+    }
+}
+
+static BcOp cmp_rel_negate(BcOp op) {
+    switch (op) {
+    case BC_LT_I32: case BC_LT_I64: return BC_GE_I64;
+    case BC_LE_I32: case BC_LE_I64: return BC_GT_I64;
+    case BC_GT_I32: case BC_GT_I64: return BC_LE_I64;
+    case BC_GE_I32: case BC_GE_I64: return BC_LT_I64;
+    case BC_EQ_I32: case BC_EQ_I64: return BC_NE_I64;
+    case BC_NE_I32: case BC_NE_I64: return BC_EQ_I64;
+    case BC_LT_U32: case BC_LT_U64: return BC_GE_U64;
+    case BC_LE_U32: case BC_LE_U64: return BC_GT_U64;
+    case BC_GT_U32: case BC_GT_U64: return BC_LE_U64;
+    case BC_GE_U32: case BC_GE_U64: return BC_LT_U64;
+    case BC_EQ_U32: case BC_EQ_U64: return BC_NE_U64;
+    case BC_NE_U32: case BC_NE_U64: return BC_EQ_U64;
+    default: return op;
+    }
+}
+
+static void cond_bounds_strip_slot(CondBound *bounds, uint8_t *count,
+                                   uint32_t slot) {
+    uint8_t rd;
+    uint8_t wr = 0;
+    for (rd = 0; rd < *count; rd++) {
+        if (bounds[rd].slot != slot) {
+            bounds[wr++] = bounds[rd];
+        }
+    }
+    *count = wr;
+}
+
+static bool cond_bounds_add_or_intersect(CondBound *bounds, uint8_t *count,
+                                         uint32_t slot, uint32_t ver,
+                                         Interval iv, ArgKind k) {
+    uint8_t idx;
+    Interval clamped = iv_clamp(iv, k);
+    if (iv_empty(clamped, k)) {
+        return false;
+    }
+    for (idx = 0; idx < *count; idx++) {
+        if (bounds[idx].slot == slot) {
+            Interval next = iv_intersect(bounds[idx].iv, clamped, k);
+            if (iv_empty(next, k)) {
+                return false;
+            }
+            bounds[idx].iv = next;
+            return true;
+        }
+    }
+    if (*count < ANALYZE_MAX_COND_BOUNDS) {
+        bounds[*count].slot = slot;
+        bounds[*count].ver = ver;
+        bounds[*count].iv = clamped;
+        (*count)++;
+    }
+    return true;
+}
+
+static bool cond_bounds_equal(const CondBound *a, uint8_t na,
+                              const CondBound *b, uint8_t nb) {
+    uint8_t idx;
+    if (na != nb) {
+        return false;
+    }
+    for (idx = 0; idx < na; idx++) {
+        if (a[idx].slot != b[idx].slot || a[idx].ver != b[idx].ver ||
+            !iv_equal(a[idx].iv, b[idx].iv)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Refine a single interval under relation (cur rel other) or (other rel cur).
+ * Returns false when the intersection is empty (infeasible edge). */
+static bool refine_interval(Interval cur, Interval other, ArgKind k,
+                            BcOp rel, bool lhs_is_x, Interval *out) {
     if (iv_empty(cur, k)) return false;
     if (kind_is_signed(k)) {
-        int64_t clo = iv_slo(cur);
-        int64_t chi = iv_shi(cur);
+        int64_t lo = iv_slo(cur);
+        int64_t hi = iv_shi(cur);
         int64_t olo = iv_slo(other);
         int64_t ohi = iv_shi(other);
         int64_t mn = kind_smin(k);
         int64_t mx = kind_smax(k);
-        lo = clo;
-        hi = chi;
         if (!lhs_is_x) {
             /* Convert y rel x into x rel' y. */
             if (rel == BC_LT_I32 || rel == BC_LT_I64) rel = BC_GT_I32;
@@ -768,13 +870,8 @@ static bool refine_one(Analyzer *a, Work *w, uint32_t slot, uint32_t ver,
             if (ohi < hi) hi = ohi;
             break;
         case BC_LT_I32: case BC_LT_I64:
-            /* x < y: y <= mx and y >= mn; also y could equal mn so x <= mx-1;
-             * if y has a tighter upper bound, x <= y_hi - 1. */
             if (ohi > mx) ohi = mx;
-            if (ohi <= mn) {
-                /* No y > mn? Wait x < y <= mn is impossible if y <= mn. */
-                return false;
-            }
+            if (ohi <= mn) return false;
             if (hi > ohi - 1) hi = ohi - 1;
             if (hi >= mx && ohi == mx) hi = mx - 1;
             break;
@@ -801,16 +898,14 @@ static bool refine_one(Analyzer *a, Work *w, uint32_t slot, uint32_t ver,
         if (lo < mn) lo = mn;
         if (hi > mx) hi = mx;
         if (lo > hi) return false;
-        next.lo = u_of(lo);
-        next.hi = u_of(hi);
+        out->lo = u_of(lo);
+        out->hi = u_of(hi);
     } else {
-        uint64_t clo = cur.lo;
-        uint64_t chi = cur.hi;
+        uint64_t ulo = cur.lo;
+        uint64_t uhi = cur.hi;
         uint64_t olo = other.lo;
         uint64_t ohi = other.hi;
         uint64_t mx = kind_umax(k);
-        ulo = clo;
-        uhi = chi;
         if (!lhs_is_x) {
             if (rel == BC_LT_U32 || rel == BC_LT_U64) rel = BC_GT_U32;
             else if (rel == BC_LE_U32 || rel == BC_LE_U64) rel = BC_GE_U32;
@@ -848,53 +943,174 @@ static bool refine_one(Analyzer *a, Work *w, uint32_t slot, uint32_t ver,
             break;
         }
         if (ulo > uhi) return false;
-        next.lo = ulo;
-        next.hi = uhi;
+        out->lo = ulo;
+        out->hi = uhi;
+    }
+    return true;
+}
+
+/* Apply comparison truth to local intervals. Returns false when the branch
+ * is provably infeasible under the current constraints. */
+static bool refine_one(Analyzer *a, Work *w, uint32_t slot, uint32_t ver,
+                       Interval other, ArgKind k, BcOp rel, bool lhs_is_x) {
+    Interval next;
+    if (slot >= a->nloc || a->escaped[slot] ||
+        kind_of_int_type(a->fn->local_types[slot]) != k ||
+        w->vers[slot] != ver) {
+        return true;
+    }
+    if (!refine_interval(w->locs[slot], other, k, rel, lhs_is_x, &next)) {
+        return false;
     }
     w->locs[slot] = next;
     return true;
 }
 
+/* Extract sound local interval bounds implied when `val` evaluates to
+ * `truth` under state `w`. Returns false if that truth value is provably
+ * infeasible under `w` and `val`. */
+static bool extract_cond_bounds(const Analyzer *a, const Work *w,
+                                const Val *val, bool truth,
+                                CondBound *out_bounds, uint8_t *out_n) {
+    const CondBound *existing = truth ? val->true_bounds : val->false_bounds;
+    uint8_t nexist = truth ? val->ntrue : val->nfalse;
+    uint8_t ei;
+    uint32_t s;
+    *out_n = 0;
+    if (val->has_bool_const && val->bool_const != truth) {
+        return false;
+    }
+    /* Apply val->has_cmp first so comparison operand slots get priority. */
+    if (val->has_cmp) {
+        ArgKind ck = cmp_arg_kind(val->cmp_op);
+        if (ck != AK_NONE) {
+            BcOp rel = truth ? val->cmp_op : cmp_rel_negate(val->cmp_op);
+            Interval l = iv_clamp(val->cmp_lhs_iv, ck);
+            Interval r = iv_clamp(val->cmp_rhs_iv, ck);
+            if (val->cmp_lhs_origin &&
+                val->cmp_lhs_slot < a->nloc &&
+                !a->escaped[val->cmp_lhs_slot] &&
+                kind_of_int_type(a->fn->local_types[val->cmp_lhs_slot]) == ck &&
+                w->vers[val->cmp_lhs_slot] == val->cmp_lhs_ver) {
+                Interval next;
+                if (!refine_interval(w->locs[val->cmp_lhs_slot], r, ck, rel,
+                                     true, &next)) {
+                    return false;
+                }
+                if (!cond_bounds_add_or_intersect(out_bounds, out_n,
+                                                  val->cmp_lhs_slot,
+                                                  val->cmp_lhs_ver,
+                                                  next, ck)) {
+                    return false;
+                }
+            }
+            if (val->cmp_rhs_origin &&
+                val->cmp_rhs_slot < a->nloc &&
+                !a->escaped[val->cmp_rhs_slot] &&
+                kind_of_int_type(a->fn->local_types[val->cmp_rhs_slot]) == ck &&
+                w->vers[val->cmp_rhs_slot] == val->cmp_rhs_ver) {
+                Interval next;
+                if (!refine_interval(w->locs[val->cmp_rhs_slot], l, ck, rel,
+                                     false, &next)) {
+                    return false;
+                }
+                if (!cond_bounds_add_or_intersect(out_bounds, out_n,
+                                                  val->cmp_rhs_slot,
+                                                  val->cmp_rhs_ver,
+                                                  next, ck)) {
+                    return false;
+                }
+            }
+        }
+    }
+    /* Keep existing conditional bounds matching current versions. */
+    for (ei = 0; ei < nexist; ei++) {
+        const CondBound *cb = &existing[ei];
+        ArgKind bk;
+        if (cb->slot >= a->nloc || a->escaped[cb->slot] ||
+            w->vers[cb->slot] != cb->ver) {
+            continue;
+        }
+        bk = kind_of_int_type(a->fn->local_types[cb->slot]);
+        if (bk == AK_NONE) {
+            continue;
+        }
+        if (!cond_bounds_add_or_intersect(out_bounds, out_n, cb->slot,
+                                          cb->ver, cb->iv, bk)) {
+            return false;
+        }
+    }
+    /* Capture any non-escaped integer local strictly tighter than full. */
+    for (s = 0; s < a->nloc; s++) {
+        ArgKind sk;
+        if (a->escaped[s]) {
+            continue;
+        }
+        sk = kind_of_int_type(a->fn->local_types[s]);
+        if (sk == AK_NONE) {
+            continue;
+        }
+        if (iv_empty(w->locs[s], sk)) {
+            return false;
+        }
+        if (!iv_equal(w->locs[s], iv_full(sk))) {
+            if (!cond_bounds_add_or_intersect(out_bounds, out_n, s,
+                                              w->vers[s], w->locs[s], sk)) {
+                return false;
+            }
+        }
+    }
+    /* Drop any entries that ended up at the full type interval. */
+    {
+        uint8_t wr = 0;
+        for (ei = 0; ei < *out_n; ei++) {
+            ArgKind bk = kind_of_int_type(
+                a->fn->local_types[out_bounds[ei].slot]);
+            if (bk != AK_NONE && !iv_equal(out_bounds[ei].iv, iv_full(bk))) {
+                out_bounds[wr++] = out_bounds[ei];
+            }
+        }
+        *out_n = wr;
+    }
+    return true;
+}
+
 static bool refine_state(Analyzer *a, Work *w, const Val *cond, bool truth) {
+    const CondBound *bounds = truth ? cond->true_bounds : cond->false_bounds;
+    uint8_t nbounds = truth ? cond->ntrue : cond->nfalse;
+    uint8_t bi;
     BcOp op;
     ArgKind k;
     Interval l;
     Interval r;
     bool ok = true;
+    if (cond->has_bool_const) {
+        if (cond->bool_const != truth) {
+            return false;
+        }
+    }
+    for (bi = 0; bi < nbounds; bi++) {
+        const CondBound *cb = &bounds[bi];
+        if (cb->slot < a->nloc && !a->escaped[cb->slot] &&
+            w->vers[cb->slot] == cb->ver) {
+            ArgKind bk = kind_of_int_type(a->fn->local_types[cb->slot]);
+            if (bk != AK_NONE) {
+                Interval next = iv_intersect(w->locs[cb->slot], cb->iv, bk);
+                if (iv_empty(next, bk)) {
+                    return false;
+                }
+                w->locs[cb->slot] = next;
+            }
+        }
+    }
     if (!cond->has_cmp) return true;
     op = cond->cmp_op;
-    switch (op) {
-    case BC_EQ_I32: case BC_NE_I32: case BC_LT_I32: case BC_LE_I32:
-    case BC_GT_I32: case BC_GE_I32:
-        k = AK_I32; break;
-    case BC_EQ_I64: case BC_NE_I64: case BC_LT_I64: case BC_LE_I64:
-    case BC_GT_I64: case BC_GE_I64:
-        k = AK_I64; break;
-    case BC_EQ_U32: case BC_NE_U32: case BC_LT_U32: case BC_LE_U32:
-    case BC_GT_U32: case BC_GE_U32:
-        k = AK_U32; break;
-    case BC_EQ_U64: case BC_NE_U64: case BC_LT_U64: case BC_LE_U64:
-    case BC_GT_U64: case BC_GE_U64:
-        k = AK_U64; break;
-    default:
+    k = cmp_arg_kind(op);
+    if (k == AK_NONE) {
         return true;
     }
     if (!truth) {
-        switch (op) {
-        case BC_LT_I32: case BC_LT_I64: op = BC_GE_I64; break;
-        case BC_LE_I32: case BC_LE_I64: op = BC_GT_I64; break;
-        case BC_GT_I32: case BC_GT_I64: op = BC_LE_I64; break;
-        case BC_GE_I32: case BC_GE_I64: op = BC_LT_I64; break;
-        case BC_EQ_I32: case BC_EQ_I64: op = BC_NE_I64; break;
-        case BC_NE_I32: case BC_NE_I64: op = BC_EQ_I64; break;
-        case BC_LT_U32: case BC_LT_U64: op = BC_GE_U64; break;
-        case BC_LE_U32: case BC_LE_U64: op = BC_GT_U64; break;
-        case BC_GT_U32: case BC_GT_U64: op = BC_LE_U64; break;
-        case BC_GE_U32: case BC_GE_U64: op = BC_LT_U64; break;
-        case BC_EQ_U32: case BC_EQ_U64: op = BC_NE_U64; break;
-        case BC_NE_U32: case BC_NE_U64: op = BC_EQ_U64; break;
-        default: break;
-        }
+        op = cmp_rel_negate(op);
     }
     l = iv_clamp(cond->cmp_lhs_iv, k);
     r = iv_clamp(cond->cmp_rhs_iv, k);
@@ -911,20 +1127,6 @@ static bool refine_state(Analyzer *a, Work *w, const Val *cond, bool truth) {
         if (!ok) return false;
     }
     return true;
-}
-
-static ArgKind cmp_arg_kind(BcOp op) {
-    switch (op) {
-    case BC_EQ_I32: case BC_NE_I32: case BC_LT_I32: case BC_LE_I32:
-    case BC_GT_I32: case BC_GE_I32: return AK_I32;
-    case BC_EQ_I64: case BC_NE_I64: case BC_LT_I64: case BC_LE_I64:
-    case BC_GT_I64: case BC_GE_I64: return AK_I64;
-    case BC_EQ_U32: case BC_NE_U32: case BC_LT_U32: case BC_LE_U32:
-    case BC_GT_U32: case BC_GE_U32: return AK_U32;
-    case BC_EQ_U64: case BC_NE_U64: case BC_LT_U64: case BC_LE_U64:
-    case BC_GT_U64: case BC_GE_U64: return AK_U64;
-    default: return AK_NONE;
-    }
 }
 
 /* Widen an interval whose bound moved on a delayed loop back edge. This
@@ -1018,6 +1220,101 @@ static bool merge_state(Analyzer *a, uint32_t pc, const Work *src,
                 dv->has_origin = false;
                 *changed = true;
             }
+            if (dv->type == (TypeId)TID_BOOL) {
+                /* Merge asymmetric when_true/when_false conditional bounds
+                 * BEFORE dst.locs/dst.vers are mutated by the locals loop. */
+                bool d_can_t = !dv->has_bool_const || dv->bool_const;
+                bool s_can_t = !sv->has_bool_const || sv->bool_const;
+                bool d_can_f = !dv->has_bool_const || !dv->bool_const;
+                bool s_can_f = !sv->has_bool_const || !sv->bool_const;
+                bool either_const = dv->has_bool_const || sv->has_bool_const;
+                uint32_t side;
+                for (side = 0; side < 2u; side++) {
+                    bool truth = (side == 0u);
+                    bool d_can = truth ? d_can_t : d_can_f;
+                    bool s_can = truth ? s_can_t : s_can_f;
+                    CondBound db[ANALYZE_MAX_COND_BOUNDS];
+                    CondBound sb[ANALYZE_MAX_COND_BOUNDS];
+                    CondBound merged[ANALYZE_MAX_COND_BOUNDS];
+                    uint8_t ndb = 0;
+                    uint8_t nsb = 0;
+                    uint8_t nm = 0;
+                    bool df = d_can &&
+                              extract_cond_bounds(a, &dst, dv, truth, db,
+                                                  &ndb);
+                    bool sf = s_can &&
+                              extract_cond_bounds(a, src, sv, truth, sb,
+                                                  &nsb);
+                    CondBound *target = truth ? dv->true_bounds
+                                              : dv->false_bounds;
+                    uint8_t *ntarget = truth ? &dv->ntrue : &dv->nfalse;
+                    if (df && !sf) {
+                        if (ndb > 0u) {
+                            memcpy(merged, db,
+                                   (size_t)ndb * sizeof(CondBound));
+                        }
+                        nm = ndb;
+                    } else if (sf && !df) {
+                        if (nsb > 0u) {
+                            memcpy(merged, sb,
+                                   (size_t)nsb * sizeof(CondBound));
+                        }
+                        nm = nsb;
+                    } else if (df && sf) {
+                        uint8_t j;
+                        uint8_t m;
+                        for (j = 0; j < ndb; j++) {
+                            uint32_t slot = db[j].slot;
+                            ArgKind bk = kind_of_int_type(
+                                a->fn->local_types[slot]);
+                            if (bk == AK_NONE ||
+                                dst.vers[slot] != src->vers[slot]) {
+                                continue;
+                            }
+                            for (m = 0; m < nsb; m++) {
+                                if (sb[m].slot == slot &&
+                                    sb[m].ver == db[j].ver) {
+                                    Interval ji = iv_join(db[j].iv, sb[m].iv,
+                                                          bk);
+                                    if (widen) {
+                                        ji = iv_widen(db[j].iv, ji, bk);
+                                    }
+                                    if (!iv_equal(ji, iv_full(bk)) &&
+                                        nm < ANALYZE_MAX_COND_BOUNDS) {
+                                        merged[nm].slot = slot;
+                                        merged[nm].ver = db[j].ver;
+                                        merged[nm].iv = ji;
+                                        nm++;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (!cond_bounds_equal(target, *ntarget, merged, nm)) {
+                        if (nm > 0u) {
+                            memcpy(target, merged,
+                                   (size_t)nm * sizeof(CondBound));
+                        }
+                        *ntarget = nm;
+                        *changed = true;
+                    }
+                }
+                if (either_const && dv->has_cmp) {
+                    /* Short-circuit &&/|| merges must rely on asymmetric
+                     * true_bounds/false_bounds, never symmetric has_cmp. */
+                    dv->has_cmp = false;
+                    *changed = true;
+                }
+            }
+            if (dv->has_bool_const != sv->has_bool_const ||
+                (dv->has_bool_const && dv->bool_const != sv->bool_const)) {
+                if (dv->has_bool_const) {
+                    dv->has_bool_const = false;
+                    dv->bool_const = false;
+                    *changed = true;
+                }
+            }
             d_cmp_fresh = !dv->has_cmp ||
                 ((!dv->cmp_lhs_origin ||
                   (dv->cmp_lhs_slot < a->nloc &&
@@ -1099,6 +1396,33 @@ static bool merge_state(Analyzer *a, uint32_t pc, const Work *src,
                 *changed = true;
             }
         }
+        /* Prune any conditional bounds whose version no longer matches
+         * dst.vers[slot] after the locals merge. */
+        for (i = 0; i < sp; i++) {
+            Val *dv = &dst.stack[i];
+            uint32_t side;
+            if (dv->type != (TypeId)TID_BOOL) {
+                continue;
+            }
+            for (side = 0; side < 2u; side++) {
+                CondBound *bounds = (side == 0u) ? dv->true_bounds
+                                                 : dv->false_bounds;
+                uint8_t *cnt = (side == 0u) ? &dv->ntrue : &dv->nfalse;
+                uint8_t rd;
+                uint8_t wr = 0;
+                for (rd = 0; rd < *cnt; rd++) {
+                    uint32_t slot = bounds[rd].slot;
+                    if (slot < a->nloc && !a->escaped[slot] &&
+                        dst.vers[slot] == bounds[rd].ver) {
+                        bounds[wr++] = bounds[rd];
+                    }
+                }
+                if (wr != *cnt) {
+                    *cnt = wr;
+                    *changed = true;
+                }
+            }
+        }
     }
     return true;
 }
@@ -1177,8 +1501,12 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
         return push_val(w, val_top((TypeId)TID_F32), a->maxd);
     case BC_PUSH_F64:
         return push_val(w, val_top((TypeId)TID_F64), a->maxd);
-    case BC_PUSH_BOOL:
-        return push_val(w, val_top((TypeId)TID_BOOL), a->maxd);
+    case BC_PUSH_BOOL: {
+        Val v = val_top((TypeId)TID_BOOL);
+        v.has_bool_const = true;
+        v.bool_const = (ins->imm != 0u);
+        return push_val(w, v, a->maxd);
+    }
     case BC_PUSH_STR:
         return push_val(w, val_top((TypeId)TID_STR), a->maxd);
     case BC_LOAD: {
@@ -1237,6 +1565,8 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
                     v->cmp_rhs_origin = false;
                 }
             }
+            cond_bounds_strip_slot(v->true_bounds, &v->ntrue, slot);
+            cond_bounds_strip_slot(v->false_bounds, &v->nfalse, slot);
         }
         return true;
     }
@@ -1290,9 +1620,24 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
     case BC_GT_F64: case BC_GE_F64:
         if (!pop_val(w, &rhs) || !pop_val(w, &lhs)) return false;
         return push_val(w, val_top((TypeId)TID_BOOL), a->maxd);
-    case BC_NOT_BOOL:
+    case BC_NOT_BOOL: {
+        Val v = val_top((TypeId)TID_BOOL);
         if (!pop_val(w, &lhs)) return false;
-        return push_val(w, val_top((TypeId)TID_BOOL), a->maxd);
+        if (lhs.has_bool_const) {
+            v.has_bool_const = true;
+            v.bool_const = !lhs.bool_const;
+        }
+        if (!extract_cond_bounds(a, w, &lhs, false, v.true_bounds,
+                                 &v.ntrue)) {
+            v.ntrue = 0;
+        }
+        if (!extract_cond_bounds(a, w, &lhs, true, v.false_bounds,
+                                 &v.nfalse)) {
+            v.nfalse = 0;
+        }
+        v.has_cmp = false;
+        return push_val(w, v, a->maxd);
+    }
     case BC_ADD_I32: case BC_SUB_I32: case BC_MUL_I32:
     case BC_DIV_I32: case BC_MOD_I32:
     case BC_ADD_I64: case BC_SUB_I64: case BC_MUL_I64:
@@ -1985,6 +2330,37 @@ static bool analyze_function(const BcModule *mod, const BcFunction *fn,
             }
             free(t_locs); free(t_vers); free(t_stack);
             free(f_locs); free(f_vers); free(f_stack);
+            continue;
+        }
+        if (op == BC_CONTRACT_CHECK ||
+            (op == BC_CALL_BUILTIN && ins->operand == (uint32_t)BI_ASSERT)) {
+            Val cond;
+            Interval *saved_locs = NULL;
+            if (!pop_val(&cur, &cond)) {
+                *err = "range analysis stack underflow";
+                ok = false;
+                goto done;
+            }
+            if (a.nloc > 0) {
+                saved_locs = (Interval *)malloc((size_t)a.nloc * sizeof(Interval));
+                if (saved_locs == NULL) {
+                    *err = "out of memory in range analysis";
+                    ok = false;
+                    goto done;
+                }
+                memcpy(saved_locs, cur.locs, (size_t)a.nloc * sizeof(Interval));
+            }
+            if (!refine_state(&a, &cur, &cond, true) && saved_locs != NULL) {
+                memcpy(cur.locs, saved_locs, (size_t)a.nloc * sizeof(Interval));
+            }
+            free(saved_locs);
+            if (pc + 1u < a.npc) {
+                if (!propagate(&a, pc, pc + 1u, &cur)) {
+                    *err = "range analysis merge failed";
+                    ok = false;
+                    goto done;
+                }
+            }
             continue;
         }
         okstep = exec_step(&a, pc, &cur);

@@ -1,4 +1,4 @@
-# Internals: `lang lsp`
+# Internals: `aegir lsp`
 
 `src/tools/lsp.c` implements a JSON-RPC 2.0 language server over stdio
 (`Content-Length` framing, maximum message size guarded) with no third-party
@@ -19,7 +19,7 @@ dependencies and no shelling out. Normative contract: `spec/tooling.md` §17.5.
   surrogate pairs for astral code points), and clamp out-of-range positions.
   All LSP ranges are 0-based lines + UTF-16 characters; compiler diagnostics
   are converted to these ranges and preserve code/message wording parity with
-  `lang check --json` (byte offsets/1-based columns in JSON; line/UTF-16 in
+  `aegir check --json` (byte offsets/1-based columns in JSON; line/UTF-16 in
   LSP).
 * **Features:** hover (types/signatures/docs), definition/declaration across
   loaded modules, completion (locals, params, functions, types, keywords),
@@ -35,4 +35,4 @@ dependencies and no shelling out. Normative contract: `spec/tooling.md` §17.5.
 Tests: `tests/lsp/run_lsp_tests.py` drives real JSON-RPC transcripts covering
 initialize/capabilities, didOpen/didChange/didSave/didClose, hover/definition/
 declaration/completion/symbols, formatting, code actions, UTF-16 diagnostic
-parity with `lang check --json`, malformed messages, and clean shutdown.
+parity with `aegir check --json`, malformed messages, and clean shutdown.

@@ -1,4 +1,4 @@
-// Minimal VS Code client wiring `lang lsp --stdio` (tree-sitter grammar lives
+// Minimal VS Code client wiring `aegir lsp --stdio` (tree-sitter grammar lives
 // in grammar/tree-sitter and TextMate fallback in syntaxes/).
 const { workspace } = require("vscode");
 const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
@@ -6,7 +6,7 @@ const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
 let client;
 function activate(context) {
   const config = workspace.getConfiguration("aegir");
-  const command = config.get("serverPath", "lang");
+  const command = config.get("serverPath", "aegir");
   const serverOptions = {
     command,
     args: ["lsp", "--stdio"],

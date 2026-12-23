@@ -16,6 +16,7 @@ EXPECTED = {
     "collections::map": set(),
     "collections::set": set(),
     "collections::lockfree": set(),
+    "collections::arena": set(),
     "text::string": set(),
     "io": set(),
     "math": {"core"},

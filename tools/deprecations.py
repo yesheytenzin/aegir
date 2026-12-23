@@ -16,7 +16,7 @@ def scan():
         pending = None
         for line in lines:
             m = re.search(r"@deprecated\s+(\S+)\s+(\S+)(.*)", line)
-            if m and line.lstrip().startswith("///"):
+            if m and line.lstrip().startswith("//"):
                 pending = (m.group(1), m.group(2), m.group(3).strip())
                 continue
             if pending is not None:
@@ -30,7 +30,7 @@ def scan():
                         "reason": pending[2],
                     })
                     pending = None
-                elif line.strip() and not line.lstrip().startswith("///"):
+                elif line.strip() and not line.lstrip().startswith("//"):
                     pending = None
     return items
 

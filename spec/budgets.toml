@@ -230,9 +230,9 @@
 #     assertion, `R0013` allocation failure) => 14.
 #   - +7 lint warning codes (`W0101`–`W0106`, `W0199`) are tracked separately
 #     below and do not count as compile diagnostics (the compiler never emits
-#     them; only `lang lint` does).
+#     them; only `aegir lint` does).
 #   - compile-time budgets unchanged: M4 adds module loading and optional
-#     package hashing/caching outside the cold hello path; `lang check` still
+#     package hashing/caching outside the cold hello path; `aegir check` still
 #     stays well under 500 ms and native hello build under 5000 ms.
 # Deferred string format-specifier and goto/general-label slice update
 # justification (language-blueprint, compiler-frontend, type-system,

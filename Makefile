@@ -1,9 +1,9 @@
 # Aegir M4 compiler, runtime, tooling, verification, and release build.
 #
 # Common invocations:
-#   make                     # build build/release/lang (default)
-#   make CONFIG=debug        # build build/debug/lang
-#   make CONFIG=asan         # build build/asan/lang (ASan + UBSan)
+#   make                     # build build/release/aegir (default)
+#   make CONFIG=debug        # build build/debug/aegir
+#   make CONFIG=asan         # build build/asan/aegir (ASan + UBSan)
 #   make test                # spec-check + VM/ref/native conformance + FFI + goldens + optimizer + properties
 #   make unit                # build and run host unit tests
 #   make fuzz                # build and smoke-run libFuzzer targets (clang)
@@ -53,7 +53,7 @@ $(error unknown CONFIG '$(CONFIG)' (expected debug, release, asan, or tsan))
 endif
 
 OBJDIR := build/$(CONFIG)
-BIN := $(OBJDIR)/lang
+BIN := $(OBJDIR)/aegir
 LIBRT := $(OBJDIR)/librt.a
 
 SRCS := $(sort $(wildcard src/*.c) $(wildcard src/*/*.c))
@@ -74,7 +74,7 @@ LINK = $(CC) $(CFLAGS) $(CONFIG_CFLAGS) $(LDFLAGS) $(CONFIG_LDFLAGS)
 
 .DELETE_ON_ERROR:
 .PHONY: all debug release asan tsan run test test-vm test-native unit spec-check \
-	fuzz property mutation mutation-full golden-check optimizer-test test-ffi bench bench-report bench-strict tsan-test clean distclean help native-backend-test \
+	fuzz property mutation mutation-full golden-check optimizer-test test-ffi bench bench-report bench-strict tsan-test clean distclean help native-backend-test native-arm64-test \
 	verify security debug-test gate ci-local release-dry-run tools-test lsp-test docs-test \
 	stage0 stage1 stage2 fixpoint bootstrap selfhost-test stage0-update-pin \
 	compat-test fix-test agent-test onboarding-test lint-check platform-test release-test
@@ -84,6 +84,7 @@ all: $(BIN) $(LIBRT) ## Build the compiler binary and runtime library for $(CONF
 $(BIN): $(OBJS)
 	@mkdir -p "$(dir $@)"
 	$(LINK) -o "$@" $(OBJS) $(LDLIBS)
+	@ln -sfn aegir "$(OBJDIR)/lang" # former command name
 
 $(LIBRT): $(OBJDIR)/src/runtime/rt.o
 	@mkdir -p "$(dir $@)"
@@ -158,7 +159,7 @@ mutation: $(BIN) ## Run deterministic conformance mutation harness and harness s
 mutation-full: ## Run full-corpus deterministic mutation harness and self-tests
 	@$(MAKE) mutation MUTATION_FLAGS=--full
 
-verify: $(BIN) ## Run lang verify contract/annotation/solver/cache tests
+verify: $(BIN) ## Run aegir verify contract/annotation/solver/cache tests
 	tests/verify/run-verify-tests.sh "$(BIN)"
 
 security: $(BIN) $(SECURITY_HARNESS) ## Run adversarial/security regression suite and forbidden-call scan
@@ -213,6 +214,9 @@ unit: $(UNIT_BIN) ## Build and run host-side unit tests
 native-backend-test: $(BIN) $(LIBRT) ## Run direct machine-code backend tests
 	tests/tools/run_native_backend_tests.sh "$(BIN)"
 
+native-arm64-test: $(BIN) $(LIBRT) ## Run ARM64 machine-code programs under QEMU and compare with x86-64
+	tests/native_arm64/run_native_arm64_tests.sh "$(BIN)"
+
 # libFuzzer targets (clang -fsanitize=fuzzer,address,undefined).
 FUZZ_CC ?= clang
 FUZZ_DIR := build/fuzz
@@ -249,17 +253,17 @@ fuzz: $(FUZZ_BINS) ## Build libFuzzer targets and run bounded smoke fuzzing
 	@echo "fuzz: OK"
 
 bench: release ## Run release runtime benchmarks vs C/Rust and compile-time budgets
-	"$(PYTHON)" tools/bench/run_bench.py --lang build/release/lang --check --compile
+	"$(PYTHON)" tools/bench/run_bench.py --lang build/release/aegir --check --compile
 
 bench-report: release ## Report release benchmark timings without failing thresholds
-	"$(PYTHON)" tools/bench/run_bench.py --lang build/release/lang --compile
+	"$(PYTHON)" tools/bench/run_bench.py --lang build/release/aegir --compile
 
 bench-strict: release ## Enforce production C/Rust runtime targets and compile budgets
-	"$(PYTHON)" tools/bench/run_bench.py --lang build/release/lang --strict --compile
+	"$(PYTHON)" tools/bench/run_bench.py --lang build/release/aegir --strict --compile
 
 tsan-test: ## Run concurrency conformance under ThreadSanitizer (VM and native)
 	@$(MAKE) CONFIG=tsan all
-	tests/run-tests.sh --native -run 'concurrency/' build/tsan/lang
+	tests/run-tests.sh --native -run 'concurrency/' build/tsan/aegir
 
 $(UNIT_BIN): $(UNIT_OBJS) $(LIB_OBJS)
 	@mkdir -p "$(dir $@)"
@@ -289,7 +293,7 @@ stage0: ## Build and pin stage0 (host compiler from src/) under build/$(BOOT_CON
 	$(MAKE) CONFIG=$(BOOT_CONFIG) all
 	scripts/stage0-hash.sh verify
 	mkdir -p "$(BOOTDIR)/stage0"
-	cp "$(BOOTDIR)/lang" "$(BOOTDIR)/stage0/lang"
+	cp "$(BOOTDIR)/aegir" "$(BOOTDIR)/stage0/aegir"
 	cp "$(BOOTDIR)/librt.a" "$(BOOTDIR)/stage0/librt.a"
 
 stage0-update-pin: ## Deliberately update the pinned stage0 source hash
@@ -308,13 +312,13 @@ bootstrap: ## Run the complete stage0 -> stage1 -> stage2 -> fixpoint lane
 	$(MAKE) BOOT_CONFIG=$(BOOT_CONFIG) stage0 stage1 stage2 fixpoint
 
 selfhost-test: stage1 stage2 fixpoint ## Run self-hosted subset/stdlib/parity/determinism tests
-	BOOT_CONFIG=$(BOOT_CONFIG) LANG_BIN="$(ROOT)/$(BOOTDIR)/lang" tests/bootstrap/run_selfhost_tests.sh --cfg "$(BOOT_CONFIG)"
+	BOOT_CONFIG=$(BOOT_CONFIG) LANG_BIN="$(ROOT)/$(BOOTDIR)/aegir" tests/bootstrap/run_selfhost_tests.sh --cfg "$(BOOT_CONFIG)"
 
 compat-test: $(BIN) ## Run compatibility corpus, deprecation/fix, and migration tests
 	tests/compat/run_compat_tests.sh "$(BIN)"
 	tests/tools/run_fix_tests.sh "$(BIN)"
 
-fix-test: $(BIN) ## Run lang fix + deprecation tests
+fix-test: $(BIN) ## Run aegir fix + deprecation tests
 	tests/tools/run_fix_tests.sh "$(BIN)"
 
 agent-test: $(BIN) ## Run deterministic agent-ergonomics evaluation harness

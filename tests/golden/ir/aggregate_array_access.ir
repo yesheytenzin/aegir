@@ -30,7 +30,7 @@ func 0 name=sum_box flags=0 nparams=1 locals=5 ret=2
   0004: load 1 0 @8:12
   0005: push_i64 0 4 @8:16
   0006: lt_i64 0 0 @8:14
-  0007: jmp_if_false 25 0 @8:14
+  0007: jmp_if_false 23 0 @8:14
   0008: load 0 0 @9:18
   0009: deref_load 0 0 @9:20
   0010: field_get 14 0 @9:20
@@ -41,15 +41,13 @@ func 0 name=sum_box flags=0 nparams=1 locals=5 ret=2
   0015: load 3 0 @9:24
   0016: add_i32 0 0 @9:15
   0017: store 2 0 @9:15
-  0018: push_i64 0 1 @10:14
-  0019: store 4 0 @10:14
-  0020: load 1 0 @10:14
-  0021: push_i64 0 1 @10:14
-  0022: add_i64 1 0 @10:11
-  0023: store 1 0 @10:11
-  0024: jmp 4 0 @10:11
-  0025: load 2 0 @12:12
-  0026: return_value 0 0 @12:12
+  0018: load 1 0 @10:14
+  0019: push_i64 0 1 @10:14
+  0020: add_i64 1 0 @10:11
+  0021: store 1 0 @10:11
+  0022: jmp 4 0 @10:11
+  0023: load 2 0 @12:12
+  0024: return_value 0 0 @12:12
 func 1 name=main flags=0 nparams=0 locals=7 ret=2
   local 0 type=16
   local 1 type=14
@@ -76,7 +74,7 @@ func 1 name=main flags=0 nparams=0 locals=7 ret=2
   0015: load 3 0 @8:12
   0016: push_i64 0 4 @8:16
   0017: lt_i64 0 0 @8:14
-  0018: jmp_if_false 36 0 @8:14
+  0018: jmp_if_false 34 0 @8:14
   0019: load 2 0 @9:18
   0020: deref_load 0 0 @9:20
   0021: field_get 14 0 @9:20
@@ -87,19 +85,17 @@ func 1 name=main flags=0 nparams=0 locals=7 ret=2
   0026: load 5 0 @9:24
   0027: add_i32 0 0 @9:15
   0028: store 4 0 @9:15
-  0029: push_i64 0 1 @10:14
-  0030: store 6 0 @10:14
-  0031: load 3 0 @10:14
-  0032: push_i64 0 1 @10:14
-  0033: add_i64 1 0 @10:11
-  0034: store 3 0 @10:11
-  0035: jmp 15 0 @10:11
-  0036: load 4 0 @12:12
-  0037: jmp 38 0 @12:12
-  0038: call_builtin 0 0 @17:5
-  0039: call_builtin 8 0 @18:5
-  0040: push_i32 0 0 @19:12
-  0041: return_value 0 0 @19:12
+  0029: load 3 0 @10:14
+  0030: push_i64 0 1 @10:14
+  0031: add_i64 1 0 @10:11
+  0032: store 3 0 @10:11
+  0033: jmp 15 0 @10:11
+  0034: load 4 0 @12:12
+  0035: jmp 36 0 @12:12
+  0036: call_builtin 0 0 @17:5
+  0037: call_builtin 8 0 @18:5
+  0038: push_i32 0 0 @19:12
+  0039: return_value 0 0 @19:12
 func 2 name=option_is_some flags=0 nparams=0 locals=0 ret=0
   0000: return_void 0 0 @0:0
 func 3 name=option_is_none flags=0 nparams=0 locals=0 ret=0

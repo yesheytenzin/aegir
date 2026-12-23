@@ -102,7 +102,7 @@ bool pkg_record_root_artifact(PkgContext *ctx, const void *compile,
                               const void *mod);
 bool pkg_root_artifact_valid(const PkgContext *ctx);
 
-/* CLI: lang add|remove|update|tree|fetch|vendor. */
+/* CLI: aegir add|remove|update|tree|fetch|vendor. */
 int cmd_pkg(int argc, char **argv);
 bool pkg_is_command(const char *cmd);
 

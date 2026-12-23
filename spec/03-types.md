@@ -31,7 +31,7 @@ declarations with the same name in the type namespace collide with `E0302`).
 | `Thread` | thread join handle | predeclared type name (not a keyword); move-only, not Send, consumed by `join`/`detach` (§10.1) |
 | `buf` | runtime slot buffer handle | predeclared type name (not a keyword); Copy handle (not Send) created by `buf_new`, used by `collections` (§03.17, §07.7) |
 | `T[N]` | fixed-length array | N in 1..65,536; element type may be a Copy scalar (`bool`/integers/`f32`/`f64`/`str`) or a reference type (`&T`/`&mut T`, lexed as `&T[N]`/`&mut T[N]`); never `void`, arrays, `Thread`, or user aggregates (`E0343`); Copy for scalar/str elements, move-only for reference elements; §03.15 |
-| `struct Name { ... }` | user-defined product type | fields may be Copy scalars, nested structs/enums, fixed arrays of those, references (`&T`/`&mut T`, with §07.2 lexical-origin rules; drop-managed structs cannot contain references, `E0349`), and inhabited recursive aggregate types (boxed pointer-sized values, §03.1/§07.8); move-only (§07.1); generic definitions §03.16 |
+| `struct Name { ... }` | user-defined product type | fields may be Copy scalars, nested structs/enums, fixed arrays of those, references (`&T`/`&mut T`, with §07.2 lexical-origin rules; drop-managed types cannot contain references, `E0349`), and inhabited recursive aggregate types (boxed pointer-sized values, §03.1/§07.8); move-only (§07.1); generic definitions §03.16 |
 | `enum Name { ... }` | user-defined sum type | variants with zero or more payload entries of any non-void value type except `Thread`, including references (with §07.2 lexical-origin rules) and inhabited recursive aggregate types; move-only (§07.1); generic definitions §03.16 |
 | `Option[T]`, `Result[T, E]` | prelude generic enums | defined in `stdlib/prelude.agr` and auto-imported (§14.2, §18.1) |
 | `&T` | shared reference | read-only view of a local or caller target; allowed as a parameter, local, return, struct field, enum payload, array element (`&T[N]`), or generic type argument; Copy non-owning view subject to §07.2 lexical-origin rules |
@@ -69,10 +69,9 @@ declarations with the same name in the type namespace collide with `E0302`).
   (`&T[N]`/`&mut T[N]`), and generic type arguments accept references under
   the lexical-origin rules of §07.2. Arrays may only have Copy scalar/`str`
   or reference element types (§03.15); reference arrays are move-only. A
-  drop-managed type cannot be stored directly or transitively in
-  fields/payloads (`E0349`), which also rejects a `drop`-managed recursive
-  type's own recursive fields, and a drop-managed struct cannot contain
-  references directly or transitively (`E0349`).
+  struct or enum that stores a drop-managed value in a field or payload is
+  itself drop-managed (§07.9). A drop-managed type cannot be recursive and
+  cannot contain references, directly or transitively (`E0349`).
 * **Copy vs move types:** `bool`, all integer types, `f32`, `f64`, `str`,
   `chan`, `mutex`, `atomic`, `buf`, fixed arrays of Copy scalars/`str`, and
   reference view types are Copy for ownership purposes; `Thread`, fixed arrays
@@ -91,8 +90,8 @@ declarations with the same name in the type namespace collide with `E0302`).
   `drop Type { ... }` destructor (the type becomes drop-managed, §07.9); the
   destructor body treats `self` as the moved-in value of `Type` (fields read
   through `self.field`, moving `self` is `E0349`). A value of a drop-managed
-  type may be used as a local, parameter, or return type, but not directly or
-  transitively as a struct field or enum payload type (`E0349`). `@repr(c)`
+  type may be used as a local, parameter, or return type and as a struct field
+  or enum payload type, which makes the containing type drop-managed too. `@repr(c)`
   applies only to non-generic structs whose fields are C-compatible (`E0351`,
   §11.4).
 * **No implicit conversions** between any types, including integer
@@ -699,8 +698,8 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
   terminating enum base case and use boxed values, while uninhabited cycles
   are `E0328`. `void` is `E0319`; references remain rejected only in cast
   targets, constants/globals, and explicit slot builtin type arguments
-  (`E0327`). A drop-managed struct cannot contain references or drop-managed
-  fields (`E0349`); reference fields follow §07.2. Duplicate field
+  (`E0327`). A drop-managed struct cannot contain references or be recursive
+  (`E0349`); reference fields follow §07.2. Duplicate field
   names are `E0302` at the second field name. Duplicate type names in the
   type namespace are `E0302` at the second type declaration.
 * Struct literal `Name { f: e, ... }`:
@@ -1221,13 +1220,18 @@ The M4 builtin functions added in §03.2 have the following typing:
   `ensures` clauses and destructor drops (§07.9, §04.19). `?` is rejected in
   contract clauses (`E0333`) and deferred bodies (`E0357`).
 * **`drop` declarations.** Top-level `drop Type { ... }` resolves `Type` to a
-  non-generic struct declaration and declares its destructor; the synthetic
+  struct declaration and declares its destructor; `drop[T] Type[T] { ... }`
+  declares it for every instance of a generic struct, and must list exactly
+  the struct's type parameters, in order and without bounds (`E0349`); the synthetic
   function has one parameter `self: Type` (accessed as `self.field`), return
-  `void`, and is not callable from source. Unknown/non-struct/generic targets
-  or duplicate `drop` declarations are `E0349` at the target type token.
-  `drop` target association happens after all type/function signatures are
-  collected; `drop` bodies are typechecked like ordinary functions, except
-  moving `self` (`E0349`) and nested drop-managed fields are rejected.
+  `void`, and is not callable from source. Non-struct targets, a
+  non-generic `drop` naming a generic struct, and duplicate `drop`
+  declarations are `E0349` at the target type token.
+  `drop` targets are associated before any type is checked, so the rules do
+  not depend on declaration order; `drop` bodies are typechecked like ordinary
+  functions (once per instance for a generic `drop`), except that moving
+  `self`, and replacing `self` as a whole when its fields own destructors, are
+  `E0349`.
 * **`@repr(c)`.** `@name(arg)` is accepted only as exactly `@repr(c)` before
   a non-generic `struct` declaration; any other spelling/placement is `E0351`.
   Every field of a `@repr(c)` struct must satisfy the C-compatible field

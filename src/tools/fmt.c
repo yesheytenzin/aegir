@@ -1800,7 +1800,7 @@ int cmd_fmt(int argc, char **argv) {
     for (; i < argc; i++) {
         const char *a = argv[i];
         if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
-            printf("usage: lang fmt [files...] [--check] [--stdin] [--json] "
+            printf("usage: aegir fmt [files...] [--check] [--stdin] [--json] "
                    "[--line-width=N] [--config=PATH] [--no-config]\n");
             return 0;
         } else if (strcmp(a, "--check") == 0) {
@@ -1813,13 +1813,13 @@ int cmd_fmt(int argc, char **argv) {
             no_config = true;
         } else if (strncmp(a, "--config=", 9) == 0) {
             if (a[9] == '\0') {
-                fprintf(stderr, "lang: error: --config requires a path\n");
+                fprintf(stderr, "aegir: error: --config requires a path\n");
                 return 2;
             }
             explicit_config = a + 9;
         } else if (strcmp(a, "--config") == 0) {
             if (i + 1 >= argc || argv[i + 1][0] == '\0') {
-                fprintf(stderr, "lang: error: --config requires a path\n");
+                fprintf(stderr, "aegir: error: --config requires a path\n");
                 return 2;
             }
             explicit_config = argv[++i];
@@ -1827,16 +1827,16 @@ int cmd_fmt(int argc, char **argv) {
             unsigned long long v = 0;
             int pr = fmt_parse_decimal(a + 13, strlen(a + 13), &v);
             if (pr != 0 || v < 1u || v > (unsigned long long)INT_MAX) {
-                fprintf(stderr, "lang: error: invalid --line-width\n");
+                fprintf(stderr, "aegir: error: invalid --line-width\n");
                 return 2;
             }
             cli_width = (int)v;
         } else if (a[0] == '-' && a[1] != '\0') {
-            fprintf(stderr, "lang: error: unknown option '%s'\n", a);
+            fprintf(stderr, "aegir: error: unknown option '%s'\n", a);
             return 2;
         } else {
             if (nfiles >= sizeof(files) / sizeof(files[0])) {
-                fprintf(stderr, "lang: error: too many files\n");
+                fprintf(stderr, "aegir: error: too many files\n");
                 return 2;
             }
             files[nfiles++] = a;
@@ -1844,7 +1844,7 @@ int cmd_fmt(int argc, char **argv) {
     }
     if (explicit_config != NULL && no_config) {
         fprintf(stderr,
-                "lang: error: cannot combine --config with --no-config\n");
+                "aegir: error: cannot combine --config with --no-config\n");
         return 2;
     }
     if (use_stdin) {
@@ -1858,11 +1858,11 @@ int cmd_fmt(int argc, char **argv) {
         if (!aegir_fmt_resolve_width(NULL, explicit_config, no_config,
                                      cli_width, &width, errbuf,
                                      sizeof(errbuf))) {
-            fprintf(stderr, "lang: error: %s\n", errbuf);
+            fprintf(stderr, "aegir: error: %s\n", errbuf);
             return 2;
         }
         if (!read_all_fd(0, &data, &len)) {
-            fprintf(stderr, "lang: error: cannot read stdin\n");
+            fprintf(stderr, "aegir: error: cannot read stdin\n");
             return 2;
         }
         if (!validate_parse("<stdin>", data, len, &diag, &src)) {
@@ -1878,7 +1878,7 @@ int cmd_fmt(int argc, char **argv) {
         source_destroy(&src);
         if (!aegir_format_buffer((const char *)data, len, width, &formatted,
                                  &flen)) {
-            fprintf(stderr, "lang: error: cannot format stdin\n");
+            fprintf(stderr, "aegir: error: cannot format stdin\n");
             free(data);
             return 1;
         }
@@ -1922,7 +1922,7 @@ int cmd_fmt(int argc, char **argv) {
         return 0;
     }
     if (nfiles == 0) {
-        fprintf(stderr, "lang: error: missing input file (or use --stdin)\n");
+        fprintf(stderr, "aegir: error: missing input file (or use --stdin)\n");
         return 2;
     }
     {
@@ -1933,7 +1933,7 @@ int cmd_fmt(int argc, char **argv) {
             free(file_width);
             free(file_changed);
             free(file_ok);
-            fprintf(stderr, "lang: error: out of memory\n");
+            fprintf(stderr, "aegir: error: out of memory\n");
             return 2;
         }
         for (i = 0; i < (int)nfiles; i++) {
@@ -1941,7 +1941,7 @@ int cmd_fmt(int argc, char **argv) {
             if (!aegir_fmt_resolve_width(files[i], explicit_config,
                                          no_config, cli_width, &width,
                                          errbuf, sizeof(errbuf))) {
-                fprintf(stderr, "lang: error: %s\n", errbuf);
+                fprintf(stderr, "aegir: error: %s\n", errbuf);
                 free(file_width);
                 free(file_changed);
                 free(file_ok);
@@ -1963,7 +1963,7 @@ int cmd_fmt(int argc, char **argv) {
             int width = file_width[i];
             f = fopen(path, "rb");
             if (f == NULL) {
-                fprintf(stderr, "lang: error: cannot read '%s': %s\n", path,
+                fprintf(stderr, "aegir: error: cannot read '%s': %s\n", path,
                         strerror(errno));
                 free(file_width);
                 free(file_changed);
@@ -1973,7 +1973,7 @@ int cmd_fmt(int argc, char **argv) {
             (void)read_all_fd(fileno(f), &data, &len);
             fclose(f);
             if (data == NULL) {
-                fprintf(stderr, "lang: error: cannot read '%s'\n", path);
+                fprintf(stderr, "aegir: error: cannot read '%s'\n", path);
                 free(file_width);
                 free(file_changed);
                 free(file_ok);
@@ -1997,7 +1997,7 @@ int cmd_fmt(int argc, char **argv) {
                 source_destroy(&src);
                 if (!aegir_format_buffer((const char *)data, len, width,
                                          &formatted, &flen)) {
-                    fprintf(stderr, "lang: error: cannot format '%s'\n",
+                    fprintf(stderr, "aegir: error: cannot format '%s'\n",
                             path);
                     any_error = true;
                     ok = false;
@@ -2015,7 +2015,7 @@ int cmd_fmt(int argc, char **argv) {
                     } else if (changed) {
                         if (!write_file_atomic(path, formatted, flen)) {
                             fprintf(stderr,
-                                    "lang: error: cannot write '%s'\n",
+                                    "aegir: error: cannot write '%s'\n",
                                     path);
                             any_error = true;
                             ok = false;

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DEFAULT_CORPUS = ROOT / "tests/conformance"
 DEFAULT_RUNNER = ROOT / "tests/run-tests.sh"
-DEFAULT_LANG = ROOT / "build/release/lang"
+DEFAULT_LANG = ROOT / "build/release/aegir"
 
 
 class MutationError(RuntimeError):
@@ -450,7 +450,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="Deterministic conformance/negative mutation harness")
     ap.add_argument("--lang", default=str(DEFAULT_LANG),
-                    help="lang compiler binary (default: build/release/lang)")
+                    help="lang compiler binary (default: build/release/aegir)")
     ap.add_argument("--runner", default=str(DEFAULT_RUNNER),
                     help="conformance runner (default: tests/run-tests.sh)")
     ap.add_argument("--corpus", default=None,
@@ -487,7 +487,7 @@ def main(argv: list[str] | None = None) -> int:
     lang_bin = pathlib.Path(args.lang).resolve()
     runner = pathlib.Path(args.runner).resolve()
     if not lang_bin.is_file() or not os.access(lang_bin, os.X_OK):
-        print(f"mutation: lang binary not executable: {lang_bin}", file=sys.stderr)
+        print(f"mutation: aegir binary not executable: {lang_bin}", file=sys.stderr)
         return 2
     if not runner.is_file() or not os.access(runner, os.X_OK):
         print(f"mutation: runner not executable: {runner}", file=sys.stderr)

@@ -1,9 +1,9 @@
 #!/bin/sh
-# Security regression suite. Usage: run-security-tests.sh <lang> [harness]
+# Security regression suite. Usage: run-security-tests.sh <aegir> [harness]
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
-LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/lang}}
+LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/aegir}}
 HARNESS=$2
 PYTHON=${PYTHON:-python3}
 TIMEOUT_BIN=""

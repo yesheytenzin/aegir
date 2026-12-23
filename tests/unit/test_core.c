@@ -5,7 +5,9 @@
 #include <string.h>
 
 #include "codegen/emit_c.h"
+#include "codegen/emit_native.h"
 #include "codegen/llvm.h"
+#include "codegen/native_arm64.h"
 #include "common/arena.h"
 #include "common/diag.h"
 #include "common/float.h"
@@ -18,10 +20,12 @@
 #include "ir/layout.h"
 #include "ir/lower.h"
 #include "ir/optimize.h"
+#include "ir/proof.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
 #include "runtime/rt.h"
 #include "sema/sema.h"
+#include "verify/verify.h"
 #include "vm/vm.h"
 
 static int failures = 0;
@@ -1768,6 +1772,7 @@ static void test_optimizer_invariants_and_edges(void) {
         "    if (idx >= 0 && idx < 4) { return a[idx] as i64; }\n"
         "    return -1;\n"
         "}\n"
+        "i64 pick_raw(i64 idx, i32[4] a) { return a[idx] as i64; }\n"
         "i64 div_pos(i64 a, i64 b) {\n"
         "    if (b > 0) { return a / b; }\n"
         "    return 0;\n"
@@ -1775,7 +1780,7 @@ static void test_optimizer_invariants_and_edges(void) {
         "i64 div_raw(i64 a, i64 b) { return a / b; }\n"
         "i32 main() {\n"
         "    i32[4] a = [10, 20, 30, 40];\n"
-        "    return (pick(2, a) + div_pos(14, 2) + div_raw(14, 2)) as i32;\n"
+        "    return (pick(2, a) + pick_raw(2, a) - 30 + div_pos(14, 2) + div_raw(14, 2)) as i32;\n"
         "}\n";
 
     /* Invalid input modules fail closed with a clear optimizer diagnostic. */
@@ -3977,6 +3982,633 @@ static void test_error_values_completion(void) {
     }
 }
 
+static void test_wave1_memory_optimizer_proofs(void) {
+    const char *err = NULL;
+
+    /* 1. VM raw-pointer safety checks: UAF, double-free, OOB, valid access. */
+    {
+        const char *uaf =
+            "i32 main() {\n"
+            "    unchecked \"test uaf\" {\n"
+            "        *mut i64 p = raw_alloc(8);\n"
+            "        raw_free(p);\n"
+            "        i64 v = *p;\n"
+            "        return v as i32;\n"
+            "    }\n"
+            "}\n";
+        BcModule *m = compile_text_module(uaf, "unit_vm_uaf.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            VmResult vr = vm_run(m);
+            CHECK(vr.trapped && vr.trap == VM_TRAP_R0000);
+            destroy_text_module(m);
+        }
+    }
+    {
+        const char *dfree =
+            "i32 main() {\n"
+            "    unchecked \"test double free\" {\n"
+            "        *mut i64 p = raw_alloc(8);\n"
+            "        raw_free(p);\n"
+            "        raw_free(p);\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n";
+        BcModule *m = compile_text_module(dfree, "unit_vm_dfree.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            VmResult vr = vm_run(m);
+            CHECK(vr.trapped && vr.trap == VM_TRAP_R0000);
+            destroy_text_module(m);
+        }
+    }
+    {
+        const char *oob =
+            "i32 main() {\n"
+            "    unchecked \"test oob\" {\n"
+            "        *mut i64 p = raw_alloc(8);\n"
+            "        i64 v = *(p + 1);\n"
+            "        raw_free(p);\n"
+            "        return v as i32;\n"
+            "    }\n"
+            "}\n";
+        BcModule *m = compile_text_module(oob, "unit_vm_oob.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            VmResult vr = vm_run(m);
+            CHECK(vr.trapped && vr.trap == VM_TRAP_R0010);
+            destroy_text_module(m);
+        }
+    }
+    {
+        const char *ok_raw =
+            "i32 main() {\n"
+            "    unchecked \"test valid\" {\n"
+            "        *mut i64 p = raw_alloc(8);\n"
+            "        *p = 77;\n"
+            "        i64 v = ptr_atomic_load(p);\n"
+            "        u64 end_addr = ptr_addr(p + 1);\n"
+            "        raw_free(p);\n"
+            "        if (end_addr == 0) { return 1; }\n"
+            "        return v as i32;\n"
+            "    }\n"
+            "}\n";
+        BcModule *m = compile_text_module(ok_raw, "unit_vm_raw_ok.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            VmResult vr = vm_run(m);
+            CHECK(!vr.trapped && vr.exit_value == 77);
+            destroy_text_module(m);
+        }
+    }
+
+    /* 2. Contract-guided check elision (requires & assert). */
+    {
+        const char *src_bounds =
+            "i32 pick(i64 i) requires i >= 0; requires i < 4;\n"
+            "{\n"
+            "    i32[4] a = [10, 20, 30, 40];\n"
+            "    return a[i];\n"
+            "}\n"
+            "i32 main() { return pick(2); }\n";
+        BcModule *m = compile_text_module(src_bounds, "unit_contract_bounds.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            OptStats stats;
+            memset(&stats, 0, sizeof(stats));
+            CHECK(optimize_module_ex(m, 2, true, false, &stats, &err));
+            CHECK(bc_verify(m, &err));
+            CHECK(stats.bounds_elided >= 1u);
+            {
+                VmResult vr = vm_run(m);
+                CHECK(!vr.trapped && vr.exit_value == 30);
+            }
+            destroy_text_module(m);
+        }
+    }
+    {
+        const char *src_div =
+            "i64 safe_div(i64 x, i64 d) requires d > 0;\n"
+            "{\n"
+            "    return x / d;\n"
+            "}\n"
+            "i32 main() { return safe_div(42, 6) as i32; }\n";
+        BcModule *m = compile_text_module(src_div, "unit_contract_div.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            OptStats stats;
+            memset(&stats, 0, sizeof(stats));
+            CHECK(optimize_module_ex(m, 2, true, false, &stats, &err));
+            CHECK(bc_verify(m, &err));
+            CHECK(stats.div_elided >= 1u);
+            {
+                VmResult vr = vm_run(m);
+                CHECK(!vr.trapped && vr.exit_value == 7);
+            }
+            destroy_text_module(m);
+        }
+    }
+    {
+        const char *src_ovf =
+            "i64 bump(i64 x) {\n"
+            "    assert(x >= 0);\n"
+            "    assert(x <= 1000);\n"
+            "    return x + 1;\n"
+            "}\n"
+            "i32 main() { return bump(41) as i32; }\n";
+        BcModule *m = compile_text_module(src_ovf, "unit_assert_ovf.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            OptStats stats;
+            memset(&stats, 0, sizeof(stats));
+            CHECK(optimize_module_ex(m, 2, true, false, &stats, &err));
+            CHECK(bc_verify(m, &err));
+            CHECK(stats.overflow_elided >= 1u);
+            {
+                VmResult vr = vm_run(m);
+                CHECK(!vr.trapped && vr.exit_value == 42);
+            }
+            destroy_text_module(m);
+        }
+    }
+
+    /* 3. SSA phi constant propagation and constant branch folding. */
+    {
+        const char *src_phi =
+            "i32 phi_const(bool flag) {\n"
+            "    i32 x = 0;\n"
+            "    if (flag) {\n"
+            "        x = 17;\n"
+            "    } else {\n"
+            "        x = 17;\n"
+            "    }\n"
+            "    return x;\n"
+            "}\n"
+            "i32 branch_fold() {\n"
+            "    if (true) { return 55; }\n"
+            "    return 99;\n"
+            "}\n"
+            "i32 main() {\n"
+            "    return phi_const(true) + phi_const(false) + branch_fold();\n"
+            "}\n";
+        BcModule *m = compile_text_module(src_phi, "unit_phi_branch.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            OptStats stats;
+            IrCfg cfg;
+            IrSsa ssa;
+            memset(&stats, 0, sizeof(stats));
+            memset(&cfg, 0, sizeof(cfg));
+            memset(&ssa, 0, sizeof(ssa));
+            CHECK(optimize_module_ex(m, 2, true, false, &stats, &err));
+            CHECK(bc_verify(m, &err));
+            CHECK(stats.const_propagated >= 1u);
+            CHECK(stats.folded >= 1u);
+            if (m->nfuncs > 0u) {
+                CHECK(ir_cfg_build(m, &m->funcs[0], &cfg, &ssa, &err));
+                CHECK(ir_cfg_verify(m, &m->funcs[0], &cfg, &ssa, &err));
+                ir_cfg_destroy(&cfg);
+                ir_ssa_destroy(&ssa);
+            }
+            {
+                VmResult vr = vm_run(m);
+                CHECK(!vr.trapped && vr.exit_value == 89);
+            }
+            destroy_text_module(m);
+        }
+    }
+
+    /* 4. Proof-certificate verifier and Lean 4 exporters. */
+    {
+        const char *src_cert =
+            "i64 inc(i64 x) requires x >= 0; requires x <= 10; { return x + 1; }\n"
+            "i32 main() { return inc(4) as i32; }\n";
+        BcModule *m = compile_text_module(src_cert, "unit_proof_cert.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            OptStats stats;
+            ProofCertificateOptions opts;
+            ProofCertificateOptions bad_opts;
+            char *cert = NULL;
+            size_t cert_len = 0;
+            char *tampered = NULL;
+            char *lean1 = NULL;
+            char *lean2 = NULL;
+            size_t lean1_len = 0;
+            size_t lean2_len = 0;
+            memset(&stats, 0, sizeof(stats));
+            CHECK(optimize_module_ex(m, 2, true, false, &stats, &err));
+            memset(&opts, 0, sizeof(opts));
+            opts.compiler_version = AEGIR_VERSION;
+            opts.opt_level = 2;
+            opts.check_elision = true;
+            CHECK(bc_format_proof_certificate(m, &opts, &cert, &cert_len, &err));
+            CHECK(cert != NULL && cert_len > 0u);
+            CHECK(bc_verify_proof_certificate(m, &opts, cert, cert_len, &err));
+            /* Mismatched options must fail verification. */
+            bad_opts = opts;
+            bad_opts.opt_level = 0;
+            CHECK(!bc_verify_proof_certificate(m, &bad_opts, cert, cert_len,
+                                               &err));
+            /* Tampered hash must fail verification. */
+            tampered = (char *)malloc(cert_len + 1u);
+            CHECK(tampered != NULL);
+            if (tampered != NULL) {
+                char *hpos;
+                memcpy(tampered, cert, cert_len + 1u);
+                hpos = strstr(tampered, "\"ir_sha256\":\"");
+                CHECK(hpos != NULL);
+                if (hpos != NULL) {
+                    char *dig = hpos + strlen("\"ir_sha256\":\"");
+                    *dig = (*dig == '0') ? '1' : '0';
+                    CHECK(!bc_verify_proof_certificate(m, &opts, tampered,
+                                                       cert_len, &err));
+                }
+                free(tampered);
+            }
+            /* Deterministic Lean 4 export without proof escapes. */
+            CHECK(bc_format_proof_lean(m, &opts, &lean1, &lean1_len, &err));
+            CHECK(bc_format_proof_lean(m, &opts, &lean2, &lean2_len, &err));
+            CHECK(lean1 != NULL && lean2 != NULL && lean1_len == lean2_len);
+            if (lean1 != NULL && lean2 != NULL) {
+                CHECK(memcmp(lean1, lean2, lean1_len) == 0);
+                CHECK(strstr(lean1, "namespace Aegir.Generated.ProofCert") != NULL);
+                CHECK(strstr(lean1, "theorem summary_total_ok") != NULL);
+                CHECK(strstr(lean1, "sorry") == NULL);
+                CHECK(strstr(lean1, "admit") == NULL);
+                CHECK(strstr(lean1, "axiom") == NULL);
+            }
+            free(cert);
+            free(lean1);
+            free(lean2);
+            destroy_text_module(m);
+        }
+    }
+    {
+        const char *src_ver =
+            "i64 add1(i64 x) requires x >= 0; ensures result > x; { return x + 1; }\n"
+            "i32 main() { return add1(3) as i32; }\n";
+        AegirCompile c;
+        Diag diag;
+        int err_no = 0;
+        VerifyOptions vopts;
+        VerifyReport *rep = NULL;
+        char *lean1 = NULL;
+        char *lean2 = NULL;
+        size_t lean1_len = 0;
+        size_t lean2_len = 0;
+        int loaded;
+        aegir_compile_init(&c);
+        diag_clear(&diag);
+        loaded = aegir_compile_load_text("unit_verify_lean.agr",
+                                         (const uint8_t *)src_ver,
+                                         strlen(src_ver), &c, &diag,
+                                         &err_no, true);
+        CHECK(loaded == 0);
+        if (loaded == 0) {
+            int checked = aegir_compile_check(&c, &diag);
+            CHECK(checked == 0);
+            if (checked == 0) {
+                memset(&vopts, 0, sizeof(vopts));
+                vopts.no_cache = true;
+                vopts.timeout_ms = 2000;
+                vopts.build_dir = "/tmp/aegir-unit-verify";
+                (void)verify_run(c.prog, c.vsrc != NULL ? c.vsrc : &c.src,
+                                 "unit_verify_lean.agr", &vopts, &rep);
+                CHECK(rep != NULL);
+                if (rep != NULL) {
+                    CHECK(verify_format_lean(rep, &lean1, &lean1_len, &err));
+                    CHECK(verify_format_lean(rep, &lean2, &lean2_len, &err));
+                    CHECK(lean1 != NULL && lean2 != NULL && lean1_len == lean2_len);
+                    if (lean1 != NULL && lean2 != NULL) {
+                        CHECK(memcmp(lean1, lean2, lean1_len) == 0);
+                        CHECK(strstr(lean1, "namespace Aegir.Generated.VerifyObligations") != NULL);
+                        CHECK(strstr(lean1, "theorem obligations_length_ok") != NULL);
+                        CHECK(strstr(lean1, "sorry") == NULL);
+                        CHECK(strstr(lean1, "admit") == NULL);
+                        CHECK(strstr(lean1, "axiom") == NULL);
+                    }
+                    free(lean1);
+                    free(lean2);
+                    verify_report_free(rep);
+                }
+            }
+        }
+        aegir_compile_destroy(&c);
+    }
+}
+
+static void test_wave2_all_tracks(void) {
+    const char *err = NULL;
+
+    /* 1. Runtime empty str_concat zero-alloc fast path & closed chan ring. */
+    {
+        const uint8_t *a = (const uint8_t *)"hello";
+        const uint8_t *p1 = NULL, *p2 = NULL, *p3 = NULL;
+        uint32_t l1 = 99, l2 = 99, l3 = 99;
+        rt_str_concat(NULL, 0, NULL, 0, &p1, &l1);
+        rt_str_concat(a, 5, NULL, 0, &p2, &l2);
+        rt_str_concat(NULL, 0, a, 5, &p3, &l3);
+        CHECK(l1 == 0);
+        CHECK(p2 == a && l2 == 5);
+        CHECK(p3 == a && l3 == 5);
+    }
+    {
+        RtChan *c = rt_chan_create(4);
+        CHECK(c != NULL);
+        if (c != NULL) {
+            int64_t v = 0;
+            CHECK(rt_chan_send(c, 99));
+            rt_chan_close(c);
+            CHECK(rt_chan_recv(c, &v) && v == 99);
+            CHECK(!rt_chan_recv(c, &v));
+        }
+    }
+
+    /* 2. NLL borrow release after last use + unused borrow preservation. */
+    {
+        const char *nll_ok =
+            "i32 main() {\n"
+            "    i32 x = 10;\n"
+            "    &mut i32 r = &mut x;\n"
+            "    *r = 25;\n"
+            "    x = x + 1;\n"
+            "    return x;\n"
+            "}\n";
+        BcModule *m = compile_text_module(nll_ok, "unit_nll_ok.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            VmResult vr = vm_run(m);
+            CHECK(!vr.trapped && vr.exit_value == 26);
+            destroy_text_module(m);
+        }
+    }
+    {
+        const char *nll_unused =
+            "i32 main() {\n"
+            "    i32 x = 10;\n"
+            "    &i32 r = &x;\n"
+            "    x = 2;\n"
+            "    return 0;\n"
+            "}\n";
+        const char *pos = strstr(nll_unused, "x = 2;");
+        CHECK(pos != NULL);
+        if (pos != NULL) {
+            CHECK(check_text_diag(nll_unused, "unit_nll_unused.agr",
+                                  E0403, (size_t)(pos - nll_unused)));
+        }
+    }
+
+    /* 3. Field-level partial moves, sibling reads, and field reinit. */
+    {
+        const char *pmove_ok =
+            "struct Inner { i32 v; }\n"
+            "struct Pair { Inner a; Inner b; }\n"
+            "i32 main() {\n"
+            "    Pair p = Pair { a: Inner { v: 10 }, b: Inner { v: 32 } };\n"
+            "    Inner x = p.a;\n"
+            "    Inner y = p.b;\n"
+            "    p.a = Inner { v: 1 };\n"
+            "    p.b = Inner { v: 2 };\n"
+            "    return x.v + y.v + p.a.v + p.b.v;\n"
+            "}\n";
+        BcModule *m = compile_text_module(pmove_ok, "unit_pmove_ok.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            VmResult vr = vm_run(m);
+            CHECK(!vr.trapped && vr.exit_value == 45);
+            destroy_text_module(m);
+        }
+    }
+    {
+        const char *pmove_bad =
+            "struct Inner { i32 v; }\n"
+            "struct Pair { Inner a; Inner b; }\n"
+            "i32 main() {\n"
+            "    Pair p = Pair { a: Inner { v: 1 }, b: Inner { v: 2 } };\n"
+            "    Inner x = p.a;\n"
+            "    Pair q = p;\n"
+            "    return x.v + q.b.v;\n"
+            "}\n";
+        const char *pos = strstr(pmove_bad, "= p;");
+        CHECK(pos != NULL);
+        if (pos != NULL) {
+            CHECK(check_text_diag(pmove_bad, "unit_pmove_bad.agr",
+                                  E0401, (size_t)(pos + 2 - pmove_bad)));
+        }
+    }
+
+    /* 4. Short-circuit && / || / ! range refinement + else soundness. */
+    {
+        const char *and_src =
+            "i32 pick_and(i64 i) {\n"
+            "    i32[4] a = [1, 2, 3, 4];\n"
+            "    if (i >= 0 && i < 4) {\n"
+            "        return a[i];\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+            "i32 pick_or(i64 i) {\n"
+            "    i32[4] a = [5, 6, 7, 8];\n"
+            "    if (i < 0 || i >= 4) {\n"
+            "        return 0;\n"
+            "    }\n"
+            "    return a[i];\n"
+            "}\n"
+            "i32 pick_not(i64 i) {\n"
+            "    i32[4] a = [9, 10, 11, 12];\n"
+            "    if (!(i < 0 || i >= 4)) {\n"
+            "        return a[i];\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+            "i64 bump_assert(i64 x) {\n"
+            "    assert(x >= 0 && x <= 100);\n"
+            "    return x + 1;\n"
+            "}\n"
+            "i32 main() {\n"
+            "    return pick_and(2) + pick_or(1) + pick_not(3) + (bump_assert(9) as i32);\n"
+            "}\n";
+        BcModule *m = compile_text_module(and_src, "unit_sc_refine.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            OptStats stats;
+            memset(&stats, 0, sizeof(stats));
+            CHECK(optimize_module_ex(m, 2, true, false, &stats, &err));
+            CHECK(bc_verify(m, &err));
+            CHECK(stats.bounds_elided >= 3u);
+            CHECK(stats.overflow_elided >= 1u);
+            {
+                VmResult vr = vm_run(m);
+                CHECK(!vr.trapped && vr.exit_value == 31);
+            }
+            destroy_text_module(m);
+        }
+    }
+    {
+        /* Else branch of `&&` MUST NOT assume the second conjunct is false. */
+        const char *else_sound =
+            "i32 f(i64 i) {\n"
+            "    if (i >= 0 && i < 4) {\n"
+            "        return 1;\n"
+            "    } else {\n"
+            "        i64 x = i - 1;\n"
+            "        return x as i32;\n"
+            "    }\n"
+            "}\n"
+            "i32 main() { return f(-1); }\n";
+        BcModule *m = compile_text_module(else_sound, "unit_else_sound.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            OptStats stats;
+            memset(&stats, 0, sizeof(stats));
+            CHECK(optimize_module_ex(m, 2, true, false, &stats, &err));
+            CHECK(bc_verify(m, &err));
+            /* In the else branch, i can be INT64_MIN, so i - 1 must keep overflow check. */
+            CHECK(stats.overflow_elided == 0u);
+            destroy_text_module(m);
+        }
+    }
+
+    /* 5. Optimizer: multi-op dead-store DSE, GVN, LICM, and Escape/SROA. */
+    {
+        const char *opt_src =
+            "struct Pt { i64 x; i64 y; }\n"
+            "i64 sroa_sum(i64 a, i64 b) {\n"
+            "    Pt p = Pt { x: a, y: b };\n"
+            "    p.x = p.x + 1;\n"
+            "    return p.x + p.y;\n"
+            "}\n"
+            "i64 licm_sum(i64 a, i64 b, i64 n) {\n"
+            "    i64 acc = 0;\n"
+            "    i64 i = 0;\n"
+            "    while (i < n) {\n"
+            "        u64 inv = (a as u64) + (b as u64);\n"
+            "        acc = acc + (inv as i64);\n"
+            "        i = i + 1;\n"
+            "    }\n"
+            "    return acc;\n"
+            "}\n"
+            "i64 dead_chain(u64 a, u64 b) {\n"
+            "    u64 unused = (a + b) ^ (a * 3);\n"
+            "    return a as i64;\n"
+            "}\n"
+            "i32 main() {\n"
+            "    return (sroa_sum(10, 20) + licm_sum(2, 3, 4) + dead_chain(7, 9)) as i32;\n"
+            "}\n";
+        BcModule *m = compile_text_module(opt_src, "unit_wave2_opt.agr");
+        CHECK(m != NULL);
+        if (m != NULL) {
+            OptStats stats;
+            memset(&stats, 0, sizeof(stats));
+            CHECK(optimize_module_ex(m, 2, true, false, &stats, &err));
+            CHECK(bc_verify(m, &err));
+            CHECK(stats.scalar_replaced >= 1u);
+            CHECK(stats.dead_stores >= 1u);
+            {
+                VmResult vr = vm_run(m);
+                CHECK(!vr.trapped && vr.exit_value == 58);
+            }
+            destroy_text_module(m);
+        }
+    }
+}
+
+static uint32_t le32_at(const uint8_t *p) {
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 |
+           (uint32_t)p[3] << 24;
+}
+
+/* Both direct-backend targets are emitted in-process on any host. */
+static void test_native_targets(void) {
+    BcModule *m = compile_text_module(
+        "@repr(c) struct V { f64 x; f64 y; f64 z; }\n"
+        "global g: i32 = 7;\n"
+        "V scale(V v, f64 k) { return V { x: v.x * k, y: v.y, z: v.z }; }\n"
+        "i32 main() {\n"
+        "    V v = scale(V { x: 1.5, y: 2.0, z: 3.0 }, 2.0);\n"
+        "    if (v.x > 2.0) { g = g + 1; }\n"
+        "    print_i32(g); print_nl();\n"
+        "    return 0;\n"
+        "}\n",
+        "unit_native_targets.agr");
+    static const struct {
+        NativeTarget target;
+        uint8_t machine;
+        const char *listing;
+    } cases[] = {
+        {NATIVE_TARGET_X86_64_LINUX, 62, "x86-64"},
+        {NATIVE_TARGET_AARCH64_LINUX, 183, "AArch64"},
+    };
+    CHECK(m != NULL);
+    if (m == NULL) {
+        return;
+    }
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        NativeEmitOptions no;
+        const char *err = NULL;
+        uint8_t *o1 = NULL;
+        uint8_t *o2 = NULL;
+        char *text = NULL;
+        size_t n1 = 0, n2 = 0, nt = 0;
+        memset(&no, 0, sizeof(no));
+        no.source_path = "unit_native_targets.agr";
+        no.target = cases[i].target;
+        CHECK(emit_native_object(m, &no, &o1, &n1, &err));
+        CHECK(emit_native_object(m, &no, &o2, &n2, &err));
+        CHECK(n1 > 64 && n1 == n2 && memcmp(o1, o2, n1) == 0);
+        CHECK(n1 > 64 && memcmp(o1, "\177ELF", 4) == 0 &&
+              o1[18] == cases[i].machine && o1[19] == 0);
+        CHECK(emit_native_asm(m, &no, &text, &nt, &err));
+        CHECK(text != NULL && strstr(text, cases[i].listing) != NULL);
+        free(o1);
+        free(o2);
+        free(text);
+    }
+    bc_module_destroy(m);
+    free(m);
+}
+
+/* Encodings below were checked against llvm-mc. */
+static void test_arm64_encoder(void) {
+    X64Asm a;
+    a64_init(&a);
+    a64_mov_rr(&a, true, 0, 19);
+    a64_neg(&a, true, 0);
+    a64_brk(&a);
+    a64_ret(&a);
+    CHECK(a.text_len == 16);
+    if (a.text_len == 16) {
+        CHECK(le32_at(a.text) == 0xaa1303e0u);      /* mov x0, x19 */
+        CHECK(le32_at(a.text + 4) == 0xeb0003e0u);  /* negs x0, x0 */
+        CHECK(le32_at(a.text + 8) == 0xd4200000u);  /* brk #0 */
+        CHECK(le32_at(a.text + 12) == 0xd65f03c0u); /* ret */
+    }
+    x64_free(&a);
+}
+
+static void test_generic_drop_syntax(void) {
+    BcModule *m = compile_text_module(
+        "struct Res { i32 id; }\n"
+        "drop Res { print_i32(self.id); print_nl(); }\n"
+        "struct Box[T] { T v; }\n"
+        "drop[T] Box[T] { print_str(\"box\"); print_nl(); }\n"
+        "struct Pair { Option[Res] a; Res b; }\n"
+        "i32 main() {\n"
+        "    Box[i32] b = Box[i32] { v: 1 };\n"
+        "    Pair p = Pair { a: Option[Res]::None, b: Res { id: 2 } };\n"
+        "    return 0;\n"
+        "}\n",
+        "unit_generic_drop.agr");
+    CHECK(m != NULL);
+    if (m != NULL) {
+        const char *err = NULL;
+        CHECK(bc_verify(m, &err));
+        bc_module_destroy(m);
+        free(m);
+    }
+}
+
 int test_m3_verify_and_spans(void);
 
 int main(void) {
@@ -4015,7 +4647,12 @@ int main(void) {
     test_traits_constraints();
     test_slices_pointers();
     test_llvm_emitter();
+    test_native_targets();
+    test_arm64_encoder();
+    test_generic_drop_syntax();
     test_error_values_completion();
+    test_wave1_memory_optimizer_proofs();
+    test_wave2_all_tracks();
     if (test_m3_verify_and_spans() != 0) {
         failures++;
     }

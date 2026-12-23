@@ -12,7 +12,7 @@
 #   status        "accepted" (normative in M5) or "deferred" (not in M5)
 #   note          optional; required when tests is empty (why no conformance test)
 #
-# M5 status: M4 features plus compatibility/migration (lang fix, deprecation
+# M5 status: M4 features plus compatibility/migration (aegir fix, deprecation
 # W0200, E0347, stability policy/compat corpus), agent ergonomics, community
 # process/onboarding, and the self-hosting subset compiler/fixpoint lane;
 # deferred rows remain not accepted by the M5 compiler.
@@ -1095,7 +1095,7 @@ id = "diag.E0401"
 summary = "Use of moved value / outer value moved inside loop"
 spec = ["09.2", "07.1", "07.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0401_use_after_move.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_loop_form_move.agr", "tests/conformance/diagnostics/e0401_do_cond_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr", "tests/conformance/diagnostics/e0401_field_move_use_after.agr", "tests/conformance/concurrency/e0401_double_join.agr", "tests/conformance/concurrency/e0401_thread_move.agr", "tests/conformance/diagnostics/e0401_global_move.agr", "tests/conformance/diagnostics/reference_storage_use_after_move.agr", "tests/conformance/diagnostics/e0401_combinator_move.agr"]
+tests = ["tests/conformance/diagnostics/e0401_use_after_move.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_loop_form_move.agr", "tests/conformance/diagnostics/e0401_do_cond_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr", "tests/conformance/diagnostics/e0401_field_move_use_after.agr", "tests/conformance/concurrency/e0401_double_join.agr", "tests/conformance/concurrency/e0401_thread_move.agr", "tests/conformance/diagnostics/e0401_global_move.agr", "tests/conformance/diagnostics/reference_storage_use_after_move.agr", "tests/conformance/diagnostics/e0401_combinator_move.agr", "tests/conformance/diagnostics/e0401_match_guard_move.agr", "tests/conformance/diagnostics/e0401_match_takes_drop_payload.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1356,12 +1356,12 @@ note = "Covered by tests/golden/{ir,c} snapshots (including aggregate_array_acce
 
 [[feature]]
 id = "backend.native_machine"
-summary = "Direct verified-bytecode x86-64 Linux machine-code backend (--backend=native): in-process ELF64 object emission, runtime ABI calls, all bytecode ops/traps/contracts/frames/globals/slices/exceptions/concurrency, system ld/crt/libc linking without a C compiler, deterministic objects/binaries, explicit unsupported-host diagnostics"
+summary = "Direct verified-bytecode x86-64 and ARM64 Linux machine-code backend (--backend=native, --target=x86_64-linux|aarch64-linux): in-process ELF64 object emission, runtime ABI calls, all bytecode ops/traps/contracts/frames/globals/slices/exceptions/concurrency, system ld/crt/libc linking without a C compiler, deterministic objects/binaries, explicit unsupported-host diagnostics"
 spec = ["12.1", "12.2", "12.4", "12.5"]
 grammar_rules = []
 tests = ["tests/conformance/runtime/native_backend_features.agr", "tests/conformance/runtime/trap_call_depth.agr", "tests/conformance/concurrency/chan_select.agr", "tests/conformance/errors/throw_try.agr", "tests/conformance/memory/slices_basic.agr", "tests/conformance/m5/globals_ext_types.agr", "tests/conformance/types/structs.agr"]
 status = "accepted"
-note = "Direct backend lowers verified bytecode v9 directly to baseline x86-64 machine code and ELF64 relocatable objects in C (src/codegen/emit_native.c, src/codegen/native_x64.c) and links with system ld plus crt/libc discovery; it never invokes cc/gcc/clang/LLVM. Covers every accepted opcode, runtime ABI calls, trap frames/contracts, globals/drop, slices/pointers, floats, casts, strings/builtins, extern/export symbols, spawn/select/scope/async tasks, and deterministic ELF/asm/exe output. Covered by tests/tools/run_native_backend_tests.sh (full conformance parity via tests/run-tests.sh --backend native, CC=/bin/false and no-compiler PATH, fake cc/gcc/clang invocation log, ELF magic/readelf, fresh/cache-hit determinism, FFI link/export interop, missing linker/librt and conflict diagnostics, package build) and the new conformance smoke test. ARM64 hosts return a clear unsupported-host diagnostic; the default backend remains deterministic C (backend.native_aot)."
+note = "Direct backend lowers verified bytecode v9 directly to baseline x86-64 or ARM64 machine code and ELF64 relocatable objects in C (src/codegen/emit_native.c, compiled once per target; encoders src/codegen/native_x64.c and src/codegen/native_arm64.c) and links with system ld plus crt/libc discovery; it never invokes cc/gcc/clang/LLVM. Covers every accepted opcode, runtime ABI calls, trap frames/contracts, globals/drop, slices/pointers, floats, casts, strings/builtins, extern/export symbols, spawn/select/scope/async tasks, and deterministic ELF/asm/exe output. Covered by tests/tools/run_native_backend_tests.sh (full conformance parity via tests/run-tests.sh --backend native, CC=/bin/false and no-compiler PATH, fake cc/gcc/clang invocation log, ELF magic/readelf, fresh/cache-hit determinism, FFI link/export interop, missing linker/librt and conflict diagnostics, package build) and the new conformance smoke test. ARM64 output runs under QEMU against the x86-64 output in tests/native_arm64/run_native_arm64_tests.sh (all runnable conformance/example/benchmark programs, FFI tours, and generated C signatures); either target can be emitted on any host, and cross-target linking is a clear exit-1 diagnostic. The default backend remains deterministic C (backend.native_aot)."
 
 [[feature]]
 id = "backend.llvm_tier"
@@ -1370,7 +1370,7 @@ spec = ["12.1", "12.6"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by tests/tools/run_tool_tests.sh (backend/emit selection, direct IR shape/determinism, --emit=llvm with CC=/bin/false and missing LLVM_CC, no-tool invocation marker, clang unit .ll compilation/parity/LTO, trap-frame parity), tests/tools/run_native_cache_tests.py (separate deterministic cache entries), and tests/unit/test_core.c. Direct x86-64 machine-code native builds are accepted via backend.native_machine and deterministic --emit=obj|asm previews via tooling.native_emit; ARM64 direct codegen remains deferred (deferred.self_hosting)."
+note = "Covered by tests/tools/run_tool_tests.sh (backend/emit selection, direct IR shape/determinism, --emit=llvm with CC=/bin/false and missing LLVM_CC, no-tool invocation marker, clang unit .ll compilation/parity/LTO, trap-frame parity), tests/tools/run_native_cache_tests.py (separate deterministic cache entries), and tests/unit/test_core.c. Direct x86-64 machine-code native builds are accepted via backend.native_machine and deterministic --emit=obj|asm previews via tooling.native_emit."
 
 [[feature]]
 id = "backend.direct_llvm"
@@ -1379,7 +1379,7 @@ spec = ["12.1", "12.2", "12.4", "12.6", "12.7"]
 grammar_rules = []
 tests = ["tests/conformance/backend/llvm_lowering.agr"]
 status = "accepted"
-note = "Covered by tests/unit/test_core.c (direct LLVM emitter determinism, opcode/helper coverage, trap-frame calls, DWARF metadata, split-unit declarations), tests/golden/llvm/{hello,optimizer_checks}.ll via tests/golden/check-goldens.sh, tests/tools/run_tool_tests.sh (IR shape, opcode coverage, determinism, no-tool invocation, trap-frame parity, clang .ll unit compilation), and the full conformance suite differential-tested against the C backend; the x86-64 direct machine-code backend is accepted via backend.native_machine, while ARM64 direct codegen remains deferred (deferred.self_hosting)."
+note = "Covered by tests/unit/test_core.c (direct LLVM emitter determinism, opcode/helper coverage, trap-frame calls, DWARF metadata, split-unit declarations), tests/golden/llvm/{hello,optimizer_checks}.ll via tests/golden/check-goldens.sh, tests/tools/run_tool_tests.sh (IR shape, opcode coverage, determinism, no-tool invocation, trap-frame parity, clang .ll unit compilation), and the full conformance suite differential-tested against the C backend; the x86-64/ARM64 direct machine-code backend is accepted via backend.native_machine."
 
 [[feature]]
 id = "tooling.native_emit"
@@ -1471,7 +1471,7 @@ status = "accepted"
 
 [[feature]]
 id = "contracts.verify"
-summary = "lang verify obligation extraction, built-in/external solvers, waivers, proof cache, counterexamples, and soundness mutations"
+summary = "aegir verify obligation extraction, built-in/external solvers, waivers, proof cache, counterexamples, and soundness mutations"
 spec = ["13.6", "13.7", "13.8", "13.9"]
 grammar_rules = []
 tests = ["tests/conformance/contracts/verify_unknown.agr"]
@@ -1480,7 +1480,7 @@ note = "Covered further by tests/verify/run-verify-tests.sh (proved/failed/unkno
 
 [[feature]]
 id = "tooling.verify_cli"
-summary = "lang verify CLI flags (--list, --json, --no-cache, --timeout, --solver, --allow-runtime, -v), report files, and exit codes"
+summary = "aegir verify CLI flags (--list, --json, --no-cache, --timeout, --solver, --allow-runtime, -v), report files, and exit codes"
 spec = ["13.9", "08.4", "08.9"]
 grammar_rules = []
 tests = []
@@ -1605,11 +1605,11 @@ spec = ["18.1", "18.3", "18.4"]
 grammar_rules = []
 tests = ["tests/conformance/stdlib/vec.agr", "tests/conformance/stdlib/map_set.agr", "tests/conformance/stdlib/string_math.agr", "tests/conformance/stdlib/io_testing.agr", "tests/conformance/stdlib/os_channels.agr"]
 status = "accepted"
-note = "Also exercised by tests/stdlib/stdlib_test.agr, lang test --docs, and tools/docs/check_stdlib_dag.py."
+note = "Also exercised by tests/stdlib/stdlib_test.agr, aegir test --docs, and tools/docs/check_stdlib_dag.py."
 
 [[feature]]
 id = "tooling.fmt"
-summary = "lang fmt canonical formatter: comment-preserving, idempotent, width-aware, --check/--stdin/--json, shared with LSP"
+summary = "aegir fmt canonical formatter: comment-preserving, idempotent, width-aware, --check/--stdin/--json, shared with LSP"
 spec = ["16.1", "16.2", "17.1"]
 grammar_rules = []
 tests = []
@@ -1627,7 +1627,7 @@ note = "Covered by tests/tools/run_tool_tests.sh fmt-config cases (discovery upw
 
 [[feature]]
 id = "tooling.lint"
-summary = "lang lint typed-AST rules W0101–W0106/W0199 with suppressions, structured fixes, --fix/--allow/--deny/--json"
+summary = "aegir lint typed-AST rules W0101–W0106/W0199 with suppressions, structured fixes, --fix/--allow/--deny/--json"
 spec = ["17.2", "09.6"]
 grammar_rules = []
 tests = ["tests/conformance/lint/w0101_unused.agr", "tests/conformance/lint/w0102_unreachable.agr", "tests/conformance/lint/w0103_ignored_result.agr", "tests/conformance/lint/w0104_redundant_cast.agr", "tests/conformance/lint/w0105_shadow.agr", "tests/conformance/lint/w0106_empty_block.agr", "tests/conformance/lint/w0199_bad_suppression.agr"]
@@ -1635,16 +1635,16 @@ status = "accepted"
 
 [[feature]]
 id = "tooling.doc"
-summary = "lang doc check/build generation of docs/reference/stdlib from doc comments; completeness and drift checks"
+summary = "aegir doc check/build generation of docs/reference/stdlib from doc comments; completeness and drift checks"
 spec = ["17.3", "18.5"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by tests/tools/run-tool-tests.sh (doc check/build drift, missing tags) and lang test --docs / scripts/check-docs.sh."
+note = "Covered by tests/tools/run-tool-tests.sh (doc check/build drift, missing tags) and aegir test --docs / scripts/check-docs.sh."
 
 [[feature]]
 id = "tooling.test_runner"
-summary = "lang test conformance/stdlib/example runner with -run regex, --docs, --native, --json, timeouts and isolation"
+summary = "aegir test conformance/stdlib/example runner with -run regex, --docs, --native, --json, timeouts and isolation"
 spec = ["17.4", "00.8"]
 grammar_rules = []
 tests = []
@@ -1653,7 +1653,7 @@ note = "Covered by tests/tools/run-tool-tests.sh runner fixtures and make test; 
 
 [[feature]]
 id = "tooling.lsp"
-summary = "lang lsp JSON-RPC stdio server: diagnostics, hover, definition/declaration, completion, symbols, formatting, codeAction, UTF-16, unsaved buffers"
+summary = "aegir lsp JSON-RPC stdio server: diagnostics, hover, definition/declaration, completion, symbols, formatting, codeAction, UTF-16, unsaved buffers"
 spec = ["17.5"]
 grammar_rules = []
 tests = []
@@ -1662,12 +1662,12 @@ note = "Covered by tests/lsp/run-lsp-tests.sh JSON-RPC transcripts (UTF-16, malf
 
 [[feature]]
 id = "tooling.bench"
-summary = "lang bench CLI integrating tools/bench/run_bench.py with runtime regression/strict targets and compile-time budgets; Aegir/C/Rust corpus including JSON/drop/map and package DAG -j1/-j4"
+summary = "aegir bench CLI integrating tools/bench/run_bench.py with runtime regression/strict targets and compile-time budgets; Aegir/C/Rust corpus including JSON/drop/map and package DAG -j1/-j4"
 spec = ["17.6"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by make bench / make bench-report / make bench-strict, lang bench CLI tests, tests/tools/check_bench_corpus.py, and benchmarks/results/summary.md; --check checks transitional regression ceilings while --strict enforces 10% C / 15% Rust targets. Local bare-metal runs should use --out to preserve reference results."
+note = "Covered by make bench / make bench-report / make bench-strict, aegir bench CLI tests, tests/tools/check_bench_corpus.py, and benchmarks/results/summary.md; --check checks transitional regression ceilings while --strict enforces 10% C / 15% Rust targets. Local bare-metal runs should use --out to preserve reference results."
 
 [[feature]]
 id = "packages.manifest_lock"
@@ -1703,7 +1703,7 @@ spec = ["17.6"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by tests/examples/run-examples.sh, make bench, and tests/tools/check_bench_corpus.py (including JSON-like parsing, deterministic drop/RAII, and generic Map workloads); examples are also collected by lang test and docs."
+note = "Covered by tests/examples/run-examples.sh, make bench, and tests/tools/check_bench_corpus.py (including JSON-like parsing, deterministic drop/RAII, and generic Map workloads); examples are also collected by aegir test and docs."
 
 [[feature]]
 id = "semantics.module_privacy"
@@ -1874,7 +1874,7 @@ status = "accepted"
 
 [[feature]]
 id = "compat.deprecation_fix"
-summary = "Deprecation marker/@deprecated warning W0200, lang fix codemods, stability policy"
+summary = "Deprecation marker/@deprecated warning W0200, aegir fix codemods, stability policy"
 spec = ["20.1", "20.2", "20.3", "17.7"]
 grammar_rules = []
 tests = []
@@ -1987,7 +1987,7 @@ spec = ["18.2", "03.22", "14.2"]
 grammar_rules = []
 tests = ["tests/conformance/m5/combinators.agr", "tests/conformance/m5/combinators_closures.agr"]
 status = "accepted"
-note = "Semantics/move parity is covered by tests/conformance/m5/combinators.agr across VM/native/reference, generated prelude docs and doc examples by lang doc --check/lang test --docs, and formatter/LSP/corpus checks in tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, and tests/tools/check_corpus.py."
+note = "Semantics/move parity is covered by tests/conformance/m5/combinators.agr across VM/native/reference, generated prelude docs and doc examples by aegir doc --check/aegir test --docs, and formatter/LSP/corpus checks in tests/tools/run_tool_tests.sh, tests/lsp/run_lsp_tests.py, and tests/tools/check_corpus.py."
 
 [[feature]]
 id = "errors.exceptions"
@@ -2000,10 +2000,10 @@ note = "Also covered by diagnostics E0357/E0369 tests, formatter round-trip, LSP
 
 [[feature]]
 id = "memory.drop_raii"
-summary = "Deterministic drop Type destructors: reverse declaration order on scope exit, early return/?, ensures before destructors (traps skip destructors), reassignment drops old value, moves clear drop flags, parameters dropped, temporary expression values dropped; no double drops"
+summary = "Deterministic drop Type and drop[T] Type[T] destructors, composing through struct fields, enum payloads, and generic instances: reverse declaration order on scope exit, early return/?, ensures before destructors (traps skip destructors), reassignment drops old value, moves clear drop flags, parameters dropped, temporary expression values dropped; no double drops"
 spec = ["07.9", "07.1", "07.4", "03.18"]
 grammar_rules = ["drop_decl"]
-tests = ["tests/conformance/memory/drop_raii.agr", "tests/conformance/memory/ensures_before_drop_fallthrough.agr", "tests/conformance/memory/ensures_before_drop_nested_return.agr", "tests/conformance/memory/ensures_pass_fallthrough_drop.agr", "tests/conformance/diagnostics/e0349_drop_non_struct.agr", "tests/conformance/diagnostics/e0349_drop_duplicate.agr", "tests/conformance/diagnostics/e0349_drop_in_aggregate.agr", "tests/conformance/diagnostics/e0349_generic_drop_aggregate.agr", "tests/conformance/diagnostics/e0349_field_move_drop.agr"]
+tests = ["tests/conformance/memory/drop_raii.agr", "tests/conformance/memory/drop_compositional.agr", "tests/conformance/memory/drop_enum_match.agr", "tests/conformance/memory/drop_generic_decl.agr", "tests/conformance/memory/ensures_before_drop_fallthrough.agr", "tests/conformance/memory/ensures_before_drop_nested_return.agr", "tests/conformance/memory/ensures_pass_fallthrough_drop.agr", "tests/conformance/diagnostics/e0349_drop_non_struct.agr", "tests/conformance/diagnostics/e0349_drop_duplicate.agr", "tests/conformance/diagnostics/e0349_drop_in_aggregate.agr", "tests/conformance/diagnostics/e0349_generic_drop_aggregate.agr", "tests/conformance/diagnostics/e0349_field_move_drop.agr", "tests/conformance/diagnostics/e0349_generic_drop_args.agr", "tests/conformance/diagnostics/e0349_drop_replace_self.agr", "tests/conformance/diagnostics/e0401_match_takes_drop_payload.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2016,7 +2016,7 @@ status = "accepted"
 
 [[feature]]
 id = "safety.unchecked_boundary"
-summary = "Explicit unchecked \"annotation\" { ... } blocks: non-empty invariant/proof required, lexically scoped, reportable via lang audit; no implicit access from safe syntax"
+summary = "Explicit unchecked \"annotation\" { ... } blocks: non-empty invariant/proof required, lexically scoped, reportable via aegir audit; no implicit access from safe syntax"
 spec = ["07.11", "05.14", "09.2"]
 grammar_rules = ["unchecked_stmt"]
 tests = ["tests/conformance/safety/unchecked_block.agr", "tests/conformance/diagnostics/e0350_unchecked_empty.agr", "tests/conformance/diagnostics/e0350_unchecked_nul.agr", "tests/conformance/diagnostics/e0350_unchecked_control.agr"]
@@ -2024,12 +2024,12 @@ status = "accepted"
 
 [[feature]]
 id = "safety.unchecked_report"
-summary = "Waiver registry spec/unchecked-waivers.toml (schema 1; unique id, path, reason), lang audit site report (text/JSON, exit status) validating annotations/waiver paths; all stdlib buffer-release boundaries (vec waiver plus map/set inline invariants) covered by tests"
+summary = "Waiver registry spec/unchecked-waivers.toml (schema 1; unique id, path, reason), aegir audit site report (text/JSON, exit status) validating annotations/waiver paths; all stdlib buffer-release boundaries (vec waiver plus map/set inline invariants) covered by tests"
 spec = ["07.11", "17.9", "12.10"]
 grammar_rules = []
 tests = []
 status = "accepted"
-note = "Covered by lang audit tests in tests/tools/run_tool_tests.sh (whole-stdlib JSON/text/determinism, malformed/duplicate/missing-path waiver registry rejection, and a checker enforcing every stdlib buf_free is inside an unchecked boundary) and the checked-in stdlib unchecked sites in vec/map/set."
+note = "Covered by aegir audit tests in tests/tools/run_tool_tests.sh (whole-stdlib JSON/text/determinism, malformed/duplicate/missing-path waiver registry rejection, and a checker enforcing every stdlib buf_free is inside an unchecked boundary) and the checked-in stdlib unchecked sites in vec/map/set."
 
 [[feature]]
 id = "ffi.pointer_slice_ref_abi"
@@ -2077,7 +2077,7 @@ status = "accepted"
 
 [[feature]]
 id = "ffi.export_header"
-summary = "extern \"C\" Aegir function definitions exported to C (callable from Aegir and linked C), generated C headers via lang build --emit=header, and compiled C->Aegir interop tests"
+summary = "extern \"C\" Aegir function definitions exported to C (callable from Aegir and linked C), generated C headers via aegir build --emit=header, and compiled C->Aegir interop tests"
 spec = ["11.4", "06.11", "12.1"]
 grammar_rules = ["extern_decl"]
 tests = ["tests/conformance/ffi/export_define.agr", "tests/conformance/ffi/export_ffi_types.agr", "tests/conformance/diagnostics/e0330_export_handle.agr"]
@@ -2147,7 +2147,7 @@ id = "concurrency.stackful_timers"
 summary = "Stackful work-stealing async task runtime with timer wheel and timer/clock/timeout builtins (clock_now_ms, timer_after, timer_expired, timer_remaining_ms, timer_wait, task_await_timeout), cancellation-aware sleeps/await, deterministic FIFO single-worker behavior"
 spec = ["10.10", "03.2", "07.11"]
 grammar_rules = []
-tests = ["tests/conformance/concurrency/task_timers.agr", "tests/conformance/concurrency/task_work_stealing.agr"]
+tests = ["tests/conformance/concurrency/task_timers.agr", "tests/conformance/concurrency/task_work_stealing.agr", "tests/conformance/concurrency/task_select_migration.agr", "tests/conformance/concurrency/task_exception_migration.agr", "tests/conformance/errors/trap_task_frames_isolated.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2165,7 +2165,7 @@ spec = ["10.11", "07.11", "03.2"]
 grammar_rules = []
 tests = ["tests/conformance/concurrency/unsafe_wait_wake.agr", "tests/conformance/diagnostics/e0350_atomic_wait_outside_unchecked.agr"]
 status = "accepted"
-note = "All wait/wake sites require a non-empty unchecked invariant/proof annotation (E0350 otherwise) and appear in lang audit; thread_yield is safe."
+note = "All wait/wake sites require a non-empty unchecked invariant/proof annotation (E0350 otherwise) and appear in aegir audit; thread_yield is safe."
 
 [[feature]]
 id = "concurrency.raii_guard"
@@ -2174,7 +2174,7 @@ spec = ["10.5", "18.6", "07.9"]
 grammar_rules = []
 tests = ["tests/conformance/concurrency/guard_sync.agr"]
 status = "accepted"
-note = "Payload mutex[T] handles use mutex_get/mutex_swap (concurrency.generic_payloads); a generic RAII guard remains outside stdlib/sync because drop targets must be non-generic."
+note = "Payload mutex[T] handles use mutex_get/mutex_swap (concurrency.generic_payloads); stdlib/sync does not provide a generic RAII guard for them."
 
 [[feature]]
 id = "diag.E0348"
@@ -2186,10 +2186,10 @@ status = "accepted"
 
 [[feature]]
 id = "diag.E0349"
-summary = "Invalid drop declaration/destructor restriction (including nested/generic aggregates)"
+summary = "Invalid drop declaration/destructor restriction (including generic drop headers, recursion, and references)"
 spec = ["09.2", "07.9", "07.10"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0349_drop_non_struct.agr", "tests/conformance/diagnostics/e0349_drop_duplicate.agr", "tests/conformance/diagnostics/e0349_drop_in_aggregate.agr", "tests/conformance/diagnostics/e0349_generic_drop_aggregate.agr", "tests/conformance/diagnostics/e0349_field_move_drop.agr", "tests/conformance/diagnostics/e0349_recursive_drop.agr", "tests/conformance/diagnostics/reference_storage_drop_ref.agr"]
+tests = ["tests/conformance/diagnostics/e0349_drop_non_struct.agr", "tests/conformance/diagnostics/e0349_drop_duplicate.agr", "tests/conformance/diagnostics/e0349_drop_in_aggregate.agr", "tests/conformance/diagnostics/e0349_generic_drop_aggregate.agr", "tests/conformance/diagnostics/e0349_field_move_drop.agr", "tests/conformance/diagnostics/e0349_recursive_drop.agr", "tests/conformance/diagnostics/reference_storage_drop_ref.agr", "tests/conformance/diagnostics/e0349_generic_drop_args.agr", "tests/conformance/diagnostics/e0349_drop_replace_self.agr"]
 status = "accepted"
 
 [[feature]]
@@ -2696,7 +2696,7 @@ id = "errors.cross_thread_exceptions"
 summary = "Spawned-thread and async-task exceptions are stored on the thread handle at throw time and propagate deterministically when the parent joins/awaits or a thread scope exits (first exception in spawn order); detached threads with uncaught exceptions trap R0015 from the child thread; VM/reference/native parity"
 spec = ["05.18", "05.20", "08.2", "03.22"]
 grammar_rules = []
-tests = ["tests/conformance/errors/thread_exception_join.agr", "tests/conformance/errors/thread_exception_scope.agr", "tests/conformance/errors/trap_uncaught_exception_thread.agr", "tests/conformance/errors/trap_uncaught_exception_detached.agr", "tests/conformance/errors/throw_try_thread.agr"]
+tests = ["tests/conformance/errors/trap_detach_after_throw.agr", "tests/conformance/errors/thread_exception_join.agr", "tests/conformance/errors/thread_exception_scope.agr", "tests/conformance/errors/trap_uncaught_exception_thread.agr", "tests/conformance/errors/trap_uncaught_exception_detached.agr", "tests/conformance/errors/throw_try_thread.agr"]
 status = "accepted"
 note = "A child exception preserves its throw-time Error payload and structured frame snapshot across join/await/scope; parent try/catch receives it as an ordinary Error value. Detached uncaught exceptions trap R0015 from the child with its frame lines."
 
@@ -2771,12 +2771,12 @@ note = "Covered by manifest and dependency-manifest rejection tests in tests/sec
 
 [[feature]]
 id = "deferred.self_hosting"
-summary = "Full-language self-hosting, full host C compiler retirement, and ARM64 direct machine-code codegen"
+summary = "Full-language self-hosting and full host C compiler retirement"
 spec = ["00.6"]
 grammar_rules = []
 tests = []
 status = "deferred"
-note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint, contracts/enums/match/extern/spawn/drop/unchecked/compound-assignment/reference-locals-returns/borrow-and-move-check coverage, explicit generics/type parameters with monomorphization, static traits/bounds/supertraits/method dispatch, auto-loaded prelude Option/Result and valid ? propagation, generic core/math/string/collections stdlib subset, and host code/span/base-message diagnostic parity for ast-level checks including E0312/E0316/E0328/E0340/E0342/E0347/E0348/E0349/E0351/E0362-E0367; inhabited recursive aggregates/boxed layout, reference fields/payloads and aggregate reference storage, module/block constants, prototypes/globals, floats, match extensions/non-local scrutinees, string indexing/ordering, interpolation/format specifiers, loop/defer/goto forms, valid @repr(c) acceptance, host-only diagnostic rendering/tooling parity (JSON/fixes/warnings/tools/lsp/verify on stage1/2), and package commands remain deferred (spec 19.5-19.6). The direct x86-64 machine-code backend (--backend=native) and deterministic --emit=obj|asm preview are accepted via backend.native_machine/tooling.native_emit and remove the host C compiler from the explicit direct-backend build/link path (including the stage0->stage1 bootstrap build); full host C compiler retirement remains deferred because the default C backend, the stage0 source build from src/, and the bootstrap compiler's stage2 C-emission compile still require a host C compiler. Host-side direct verified-bytecode→LLVM IR lowering (--emit=llvm/--backend=llvm), opt-in clang/llc/LTO toolchain use, C PGO flags, and cross-package/module package LTO (--lto, --pgo-generate, --pgo-use) are accepted via backend.llvm_tier/backend.direct_llvm/backend.lto_pgo/backend.cross_package_lto. ARM64 direct machine-code codegen remains deferred."
+note = "M5 ships a real self-hosting subset compiler (bootstrap/) with stage0-stage1-stage2 fixpoint, contracts/enums/match/extern/spawn/drop/unchecked/compound-assignment/reference-locals-returns/borrow-and-move-check coverage, explicit generics/type parameters with monomorphization, static traits/bounds/supertraits/method dispatch, auto-loaded prelude Option/Result and valid ? propagation, generic core/math/string/collections stdlib subset, and host code/span/base-message diagnostic parity for ast-level checks including E0312/E0316/E0328/E0340/E0342/E0347/E0348/E0349/E0351/E0362-E0367; inhabited recursive aggregates/boxed layout, reference fields/payloads and aggregate reference storage, module/block constants, prototypes/globals, floats, match extensions/non-local scrutinees, string indexing/ordering, interpolation/format specifiers, loop/defer/goto forms, valid @repr(c) acceptance, host-only diagnostic rendering/tooling parity (JSON/fixes/warnings/tools/lsp/verify on stage1/2), and package commands remain deferred (spec 19.5-19.6). The direct x86-64 machine-code backend (--backend=native) and deterministic --emit=obj|asm preview are accepted via backend.native_machine/tooling.native_emit and remove the host C compiler from the explicit direct-backend build/link path (including the stage0->stage1 bootstrap build); full host C compiler retirement remains deferred because the default C backend, the stage0 source build from src/, and the bootstrap compiler's stage2 C-emission compile still require a host C compiler. Host-side direct verified-bytecode→LLVM IR lowering (--emit=llvm/--backend=llvm), opt-in clang/llc/LTO toolchain use, C PGO flags, and cross-package/module package LTO (--lto, --pgo-generate, --pgo-use) are accepted via backend.llvm_tier/backend.direct_llvm/backend.lto_pgo/backend.cross_package_lto."
 
 [[feature]]
 id = "packages.separate_compilation"

@@ -13,7 +13,7 @@ Prerequisites: a C11 compiler (`cc`/GCC 16 or clang), `make`, `python3` (3.11+
 for `tomllib`), and optionally `gdb` for debug tests. No network is required.
 
 ```sh
-make CONFIG=debug -j"$(nproc)"       # build build/debug/lang + librt
+make CONFIG=debug -j"$(nproc)"       # build build/debug/aegir + librt
 make CONFIG=debug unit               # host unit tests
 make CONFIG=debug test               # spec-check + conformance/ref/native + tools/compat/fix/agent
 make spec-check                      # spec/grammar/features/diagnostics/budget lockstep
@@ -65,7 +65,7 @@ focused conformance mutation harness and its self-tests; nightly CI runs
 | Native codegen/runtime/FFI | `src/codegen/`, `src/runtime/`, `spec/runtime.md`, `spec/ffi.md` | `native-codegen`, `runtime-and-ffi` |
 | Diagnostics/traps/warnings | `src/common/diag.c`, `src/parser|sema`, `spec/diagnostics.md`, `docs/reference/errors.md`, conformance | `diagnostics-and-errors` |
 | CLI/build/cache/packages | `src/driver/`, `src/tools/pkg.c`, `spec/packages.md`, `spec/tooling.md` | `cli-and-build-system`, `package-manager` |
-| Stdlib | `stdlib/`, generated `docs/reference/stdlib/`, `lang doc build`, doc tests | `stdlib-design` |
+| Stdlib | `stdlib/`, generated `docs/reference/stdlib/`, `aegir doc build`, doc tests | `stdlib-design` |
 | Tools (fmt/lint/fix/doc/test/lsp/bench) | `src/tools/`, `spec/tooling.md`, `tests/tools|agent` | `formatter-and-lint`, `lsp-and-editors`, `agent-ergonomics` |
 | Compatibility/migration | `docs/reference/stability.md`, `spec/compatibility.md`, `tests/compat/`, migration guides | `compatibility-and-migration` |
 | Bootstrap/self-hosting | `bootstrap/`, `scripts/bootstrap-build.sh`, `scripts/stage0-hash.sh`, `tests/bootstrap/`, `spec/bootstrap.md` | `bootstrap-and-self-hosting` |
@@ -88,16 +88,16 @@ focused conformance mutation harness and its self-tests; nightly CI runs
 * **Bug:** reproduce with a failing conformance/tool test first, fix the root
   cause, run the affected gate, and record a lesson in
   `.agents/skills/learn-from-mistakes/lessons.md` if the process missed it.
-* **Stdlib API:** doc comment block (`///`, `@param`, `@returns`, `@example`,
+* **Stdlib API:** doc comment block (`//`, `@param`, `@returns`, `@example`,
   `@panics`/`@cost` as needed, `Stability:`), contracts where appropriate,
-  `lang doc build`, doc tests, `tests/stdlib`; deprecated items need
+  `aegir doc build`, doc tests, `tests/stdlib`; deprecated items need
   `@deprecated <since> <replacement>` and `W0200` coverage.
 * **Benchmark/example:** add under `benchmarks/<name>/` or
   `examples/{tour,apps,patterns,solutions}/` with verified expected output,
   run `make bench`/`tests/examples`.
 * **Migration:** follow `spec/compatibility.md` §20 and
   `docs/guide/migration/README.md`: stability note, deprecation or removal
-  diagnostic, `lang fix` rule when mechanical, compat corpus fixture, guide,
+  diagnostic, `aegir fix` rule when mechanical, compat corpus fixture, guide,
   CHANGELOG Breaking link.
 * **Release:** follow `docs/internals/release-process.md`; `scripts/release.sh
   --dry-run` must pass.
@@ -132,7 +132,7 @@ substantial automated generation in the PR description.
 Use labels `bug`, `spec-change`, `needs-rfc`, `stdlib`, `docs`,
 `good first issue`, `question`, `security` (do not file public issues for
 vulnerabilities; use [SECURITY.md](SECURITY.md)). Issues need the version
-(`lang version --json`), OS/arch, minimal repro, expected/actual, and gate
+(`aegir version --json`), OS/arch, minimal repro, expected/actual, and gate
 output. Feature requests should answer the simplicity-guard questions in the
 template. Process is described in
 [`docs/internals/contributing-guide.md`](docs/internals/contributing-guide.md),

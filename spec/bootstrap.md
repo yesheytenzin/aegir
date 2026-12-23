@@ -128,7 +128,7 @@ programs it accepts use only the **bootstrap subset**:
   `R0008` loop invariant, `R0009` decreases) and the normative pure-expression
   restrictions (no calls other than `old(param)`, casts, borrows, indexing,
   field access, struct/enum constructors, or strings; contract variables are
-  bool or integer scalars). Static `lang verify` proof obligations, waivers,
+  bool or integer scalars). Static `aegir verify` proof obligations, waivers,
   and `--solver` remain host-side.
 * Value-only `extern "C"` declarations (`extern "C" <type> name(params);`) for
   C-compatible `bool`/integer scalars and flat structs whose fields are those
@@ -197,7 +197,7 @@ programs it accepts use only the **bootstrap subset**:
   per §10.6–§10.11, bootstrap rejects the new syntax/keywords and unknown
   generic/builtin forms, with `E0372`/`E0373` host-only), `goto` and general
   statement labels (host-only; bootstrap reserves `goto` and rejects
-  `goto`/general labels subset-only), and host-side tooling (`lang verify`,
+  `goto`/general labels subset-only), and host-side tooling (`aegir verify`,
   `fmt`, `lint`, `doc`, `test`, `lsp`, package commands). Module privacy
   (`pub`) is lexed/parsed and skipped by the bootstrap subset without host
   `E0371` enforcement. Package diagnostics
@@ -214,9 +214,9 @@ src/                         host C compiler source (stage0)
 bootstrap/                   self-hosting subset compiler source
 bootstrap/stage0/VERSION     pinned host compiler version
 bootstrap/stage0/SOURCES.sha256  deterministic hash of src/ and VERSION
-build/<config>/stage0/lang   host compiler copied after pin verification
+build/<config>/stage0/aegir   host compiler copied after pin verification
 build/<config>/stage1/langc  built by stage0 from bootstrap/main.agr via --backend=native
-                             (direct x86-64 ELF emission + ld; no C compiler)
+                             (direct ELF emission + ld; no C compiler)
 build/<config>/stage2/       stage1 emits bootstrap.c; host cc builds langc
 build/<config>/fixpoint/     stage2 emits bootstrap.c; cmp with stage2;
                              host cc builds langc_stage3; cmp with stage2 binary
@@ -230,7 +230,7 @@ is not invoked for the stage0→stage1 direct build/link path; `CC=/bin/false`
 and a C-compiler-free `PATH` work for that step. Stage2/fixpoint still compile
 the bootstrap compiler's emitted C (`bootstrap.c`) with the host C compiler
 (`scripts/bootstrap-build.sh` `compile_c`), and the C emitter remains the
-default `lang build` backend; those are the remaining host-C-compiler
+default `aegir build` backend; those are the remaining host-C-compiler
 requirements documented in §19.5–§19.6.
 A deliberate stage0 change updates the pin (`make stage0-update-pin`), rebuilds
 stage1/stage2, and is recorded in `docs/internals/bootstrap.md`. `make stage1`,
@@ -266,8 +266,8 @@ The supported stdlib subset (`stdlib/prelude`, `stdlib/io`, `stdlib/testing`,
 `stdlib/os`, `stdlib/core`, `stdlib/math`, `stdlib/text/string`, and
 `stdlib/collections/{vec,map,set}`) is compiled by both the host toolchain and
 stage1/stage2 through `tests/bootstrap/cases/stdlib_subset.agr` and
-`tests/bootstrap/cases/stdlib_generics.agr`; the host also checks `lang fmt
---check`, `lang lint`, and `lang doc --check` on those modules. Parity tests
+`tests/bootstrap/cases/stdlib_generics.agr`; the host also checks `aegir fmt
+--check`, `aegir lint`, and `aegir doc --check` on those modules. Parity tests
 compile/run the same subset cases under stage1 and stage2 and compare emitted C
 and program output against the host compiler, including runtime trap-code
 parity for `requires`/`ensures`/`invariant`/`decreases`, scalar literal range
@@ -372,7 +372,7 @@ Phase 4 status against these criteria (2026-12-21 production track):
 | Criterion | Status | Evidence |
 |---|---|---|
 | 1. All accepted spec features | Not met | Explicit generics/type parameters (structs, enums, functions, impls/methods) with cached monomorphization, trait bounds/supertraits, static trait method dispatch/coherence, prelude `Option[T]`/`Result[T,E]` and helpers, valid `?` propagation, and the generic `core`/`math`/`text::string`/`collections` stdlib subset are implemented with host code/span/base-message parity and positive/negative tests. Still absent in `bootstrap/`: inhabited recursive aggregates/boxed layout (rejected `E0328`), reference fields/payloads or aggregate reference storage (`E0327`), module/block constants, non-extern prototypes and explicit `global` declarations/runtime-initialized mutable globals, floats (`E0353`), match extensions/non-local scrutinees, string indexing/ordering and interpolation/format specifiers, `loop`/`do`, labeled jumps, `defer`, `for` loop contracts, error values (`fn` static parameters and first-class function values/closures/lambdas, typed `throw`/`try`/`catch`/`Error`, prelude `From`/combinators, Option/custom `?`, cross-thread propagation/backtraces, `E0369`/`E0370`/`E0409`–`E0411`/`R0015`), the concurrency extension (generic handle payloads, orderings/fences, `select`, scoped threads, `async`/`await`, `E0372`/`E0373`), valid `@repr(c)` acceptance, bitwise/shift operators, closures, module privacy/`E0371` enforcement (`pub` parsed/skipped), and `goto`/general labels. Host-only diagnostic features (JSON/colors/fixes/warnings, exact detail wording) remain absent. Reference locals, non-escaping reference returns, borrow/lifetime and move-state checks (`E0401`–`E0408`), missing-return/function-name/cycle/generic-syntax/error-propagation/attribute diagnostics (`E0312`, `E0316`, `E0340`, `E0342`, `E0347`, `E0348`, `E0351`, `E0362`–`E0367`), and host-accepts subset rejections for new features are implemented with host code/span/base-message parity; diagnostic parity for the implemented subset is enforced by 109 negative cases. Contracts, enums/`match`, `extern "C"`, `spawn`/`Thread`, compound assignment, drop/unchecked, reference locals/returns/borrows, and scalar literal range parity are implemented and parity-tested. |
-| 2. Full conformance/tooling parity | Not met | `make selfhost-test` covers subset parity incl. generics/traits/prelude/collections, contracts, enums/match, spawn, extern interop, drop/unchecked, compound assignment, reference locals/returns, borrow and move conflicts, literal ranges, trap codes, Result propagation, negative rejection with host diagnostic code/span/base-message parity (109 negative cases), determinism, and dual stdlib (`prelude`/`io`/`testing`/`os`/`core`/`math`/`text::string`/`collections`); full conformance corpus, `lang verify`, `fmt`/`lint`/`doc`/`test`/`lsp`, package commands, and full stdlib modules beyond the subset remain host-only. |
+| 2. Full conformance/tooling parity | Not met | `make selfhost-test` covers subset parity incl. generics/traits/prelude/collections, contracts, enums/match, spawn, extern interop, drop/unchecked, compound assignment, reference locals/returns, borrow and move conflicts, literal ranges, trap codes, Result propagation, negative rejection with host diagnostic code/span/base-message parity (109 negative cases), determinism, and dual stdlib (`prelude`/`io`/`testing`/`os`/`core`/`math`/`text::string`/`collections`); full conformance corpus, `aegir verify`, `fmt`/`lint`/`doc`/`test`/`lsp`, package commands, and full stdlib modules beyond the subset remain host-only. |
 | 3. Reproducible bootstrap from pinned stage0 | Partial | Source pin verification, stage1/stage2/stage3 byte-identical C and binaries, and offline bootstrap from a release tarball are enforced; stage1 uses the direct `--backend=native` path (no C compiler for that build/link), but the build still compiles `src/` with a host C compiler to produce the pinned stage0 host compiler and compiles stage2/fixpoint emitted C with a host C compiler. |
 | 4. Two releases built only by self-hosted compiler | Not met | Releases are still built by the host compiler; no self-built release has shipped. |
 | 5. Rollback plan | Met | Documented in `docs/internals/bootstrap.md`: retain previous pinned stage0 source/tag and last host-built release; rebuild stage1/2 or publish a fixed version; tags are never moved. |
@@ -401,9 +401,9 @@ fmt/lint/doc/package commands on stage1/stage2), full host C compiler
 retirement (the default C backend, the stage0 source build from `src/`, and
 stage2/fixpoint compilation of bootstrap-emitted C still require a host C
 compiler; the direct `--backend=native` build/link path and stage0→stage1 lane
-no longer do), ARM64 direct machine-code codegen, and compiling the full
-stdlib/toolchain with the self-hosted compiler remain deferred. Direct x86-64
-Linux machine-code emission (`--backend=native`, including the deterministic
+no longer do) and compiling the full
+stdlib/toolchain with the self-hosted compiler remain deferred. Direct x86-64/
+ARM64 Linux machine-code emission (`--backend=native`, including the deterministic
 `--emit=obj`/`--emit=asm` preview and stage0→stage1 native bootstrap build) and
 host-side direct verified-bytecode→LLVM IR lowering (`--backend=llvm`/
 `--emit=llvm`, with opt-in clang/llc/LTO toolchain use), cross-package/module

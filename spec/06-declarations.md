@@ -309,7 +309,7 @@ Syntax: `struct Name { Type field; ... }` (§02.2).
   pointer-sized layout per §03.1/§07.8); unknown names `E0303`; `void`
   `E0319`; `Thread` `E0343`; uninhabited recursive aggregate cycles `E0328`;
   generic instantiation depth > 32 `E0343` (at the type token). A drop-managed
-  struct cannot contain references or drop-managed fields (`E0349`);
+  struct (§07.9) cannot contain references or be recursive (`E0349`);
   reference fields follow §07.2.
 * A struct value is move-only (non-Copy). It is constructed with a struct
   literal (§03.9), fields are read/updated with `.` (`p.x`), and fields are

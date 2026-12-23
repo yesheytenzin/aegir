@@ -17,7 +17,7 @@ What problem does this change solve, and why this approach?
       failing-before test; goldens updated via script.
 - [ ] Determinism/JSON schemas, check-mode non-mutation, cache/`--no-cache`
       equivalence, and bounded failure behavior preserved.
-- [ ] Docs (`docs/reference`, guide, stdlib docs via `lang doc build`,
+- [ ] Docs (`docs/reference`, guide, stdlib docs via `aegir doc build`,
       migration/stability notes, CHANGELOG) updated; no TODO/TBD.
 - [ ] `make gate` (or documented equivalent) run on the final tree and output
       read; CI green.

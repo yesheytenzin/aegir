@@ -45,11 +45,11 @@ generated wrappers/trampolines).
 
 Declare a C function and call it like an ordinary Aegir function. In the VM or
 Python reference interpreter a call to an external declaration traps `R0005`
-(`external call unavailable in VM`); `lang build`/`lang run --release` link
+(`external call unavailable in VM`); `aegir build`/`aegir run --release` link
 the host symbol:
 
 ```agr
-// no_run: requires native `lang build --release` linking of the C library symbol
+// no_run: requires native `aegir build --release` linking of the C library symbol
 extern "C" i32 abs(i32 x);
 
 i32 main() {
@@ -129,7 +129,7 @@ i32 main() {
 Emit the matching header (no C compiler invoked) for a C caller:
 
 ```sh
-lang build export_tour.agr --emit=header > export_tour.h
+aegir build export_tour.agr --emit=header > export_tour.h
 ```
 
 The header is include-guarded, C/C++ compatible, includes `stdbool.h`,
@@ -219,15 +219,15 @@ Normative rules: [`spec/ffi.md`](../../spec/ffi.md) §11.1–§11.4,
    size/alignment/every-field-offset checks; the compiler layout implementation
    is the source of truth and assertions must hold for every `@repr(c)`/FFI
    struct passed by value.
-4. **Execution and linking.** `lang check` accepts valid `extern`
+4. **Execution and linking.** `aegir check` accepts valid `extern`
    declarations. The dev VM and reference interpreter cannot link host C
    symbols: reaching an external declaration call traps `R0005`; exported
    definitions execute identically in VM/reference/native (internal Aegir
-   function semantics). `lang build` and `lang run --release` compile and link
-   native C; `lang build --link <obj-or-lib>` (repeatable up to 16) adds
+   function semantics). `aegir build` and `aegir run --release` compile and link
+   native C; `aegir build --link <obj-or-lib>` (repeatable up to 16) adds
    objects/static libraries beyond `librt`; generated programs link only
    `librt`, libc, and pthreads plus explicit `--link` inputs. Host C
-   compile/link failure reports compiler diagnostics and `lang: error: C
+   compile/link failure reports compiler diagnostics and `aegir: error: C
    compiler failed`, exit 1; no shell is invoked (explicit argv `fork`/`execvp`).
    `--link` builds bypass the executable cache because link inputs are not in
    the cache key.
@@ -243,7 +243,7 @@ Normative rules: [`spec/ffi.md`](../../spec/ffi.md) §11.1–§11.4,
    an Aegir exception is pending. Callbacks run synchronously on the invoking
    thread (including C-created threads; runtime TLS initializes lazily) with
    no implicit user-data or Send conversion.
-6. **Generated headers.** `lang build <file.agr> --emit=header` prints a
+6. **Generated headers.** `aegir build <file.agr> --emit=header` prints a
    deterministic, include-guarded C/C++-compatible header to stdout containing
    `stdbool.h`/`stdint.h`/`stddef.h`, `ag_str`/`ag_slice` and layout asserts,
    runtime/allocator/C-string helper declarations, forward struct typedefs,
@@ -258,7 +258,7 @@ Normative rules: [`spec/ffi.md`](../../spec/ffi.md) §11.1–§11.4,
    `unchecked` block (`E0368`), as do callback invocation and function-pointer
    references. Raw pointer operations keep their `E0368` rules. Linked C
    libraries are trusted once linked
-   ([`trusted-core.md`](../internals/trusted-core.md)); `lang verify` records
+   ([`trusted-core.md`](../internals/trusted-core.md)); `aegir verify` records
    every valid `extern` declaration as a waiver with its signature and rejects
    unjustified waivers
    ([`spec/contracts.md`](../../spec/contracts.md) §13.8).

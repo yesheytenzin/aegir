@@ -2,7 +2,7 @@
 
 ;; Minimal source-only Emacs package for Aegir: syntax highlighting and
 ;; indentation for .agr files. Wire the language server from README.md with
-;; Eglot (`lang lsp --stdio`); formatting via LSP uses lang.fmt.toml.
+;; Eglot (`aegir lsp --stdio`); formatting via LSP uses lang.fmt.toml.
 
 (defconst aegir-keywords
   '("import" "const" "struct" "enum" "extern" "if" "else" "while" "for"

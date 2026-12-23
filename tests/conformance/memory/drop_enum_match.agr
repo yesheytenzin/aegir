@@ -1,0 +1,193 @@
+// test: enum payload destruction, owned matches, guards, wildcard arms, and `?`
+// expect: built
+// expect: ~2
+// expect: ~1
+// expect: 3
+// expect: ~3
+// expect: after owned match
+// expect: borrowed match
+// expect: ~4
+// expect: reassigned
+// expect: ~10
+// expect: ~11
+// expect: 16
+// expect: ~13
+// expect: ~12
+// expect: 14
+// expect: ~14
+// expect: 14
+// expect: 0
+// expect: wildcard temp
+// expect: ~20
+// expect: unwrapped
+// expect: 21
+// expect: body
+// expect: ~30
+// expect: ~31
+// expect: body
+// expect: ~32
+// expect: chained
+// expect: ~72
+// expect: ~70
+// expect: 70
+// expect: ~72
+// expect: 71
+// expect: ~71
+// expect: ~80
+// expect: end
+// expect: ~21
+struct Res {
+    i32 id;
+}
+
+drop Res {
+    print_str("~");
+    print_i32(self.id);
+    print_nl();
+}
+
+enum Shape {
+    Empty,
+    One(Res),
+    Two(Res, i32, Res)
+}
+
+Res res(i32 id) {
+    return Res {
+        id: id
+    };
+}
+
+i32 take(Res r) {
+    return r.id;
+}
+
+void say(str s) {
+    print_str(s);
+    print_nl();
+}
+
+Shape discarded() {
+    return Shape::One(res(80));
+}
+
+Option[Res] maybe(i32 id) {
+    if (id < 0) {
+        return Option[Res]::None;
+    }
+    return Option[Res]::Some(res(id));
+}
+
+Result[Res, Res] attempt(bool ok) {
+    if (ok) {
+        return Result[Res, Res]::Ok(res(70));
+    }
+    return Result[Res, Res]::Err(res(71));
+}
+
+Result[Res, Res] chain(bool ok) {
+    Res _local = res(72);
+    Res r = attempt(ok)?;
+    say("chained");
+    return Result[Res, Res]::Ok(r);
+}
+
+i32 pick(Shape s) {
+    return match (s) {
+        Shape::Two(a, n, _b) if n > 5 => take(a) + n,
+        Shape::Two(_a, n, b) => b.id + n,
+        Shape::One(r) => r.id,
+        _ => 0
+    };
+}
+
+Res unwrap(Option[Res] o) {
+    return match (o) {
+        Option::Some(r) => r,
+        Option::None => res(99)
+    };
+}
+
+i32 main() {
+    {
+        Shape _s = Shape::Two(res(1), 0, res(2));
+        Shape _e = Shape::Empty;
+        say("built");
+    }
+    Option[Res] o = maybe(3);
+    match (o) {
+        Option::Some(r) => {
+            print_i32(r.id);
+            print_nl();
+        }
+        Option::None => {
+            say("none");
+        }
+    }
+    say("after owned match");
+    Shape kept = Shape::One(res(4));
+    match (kept) {
+        Shape::Empty => {
+            say("empty");
+        }
+        _ => {
+            say("borrowed match");
+        }
+    }
+    kept = Shape::Empty;
+    say("reassigned");
+    print_i32(pick(Shape::Two(res(10), 6, res(11))));
+    print_nl();
+    print_i32(pick(Shape::Two(res(12), 1, res(13))));
+    print_nl();
+    print_i32(pick(Shape::One(res(14))));
+    print_nl();
+    print_i32(pick(Shape::Empty));
+    print_nl();
+    match (maybe(20)) {
+        Option::None => {
+            say("none");
+        }
+        _ => {
+            say("wildcard temp");
+        }
+    }
+    Res u = unwrap(maybe(21));
+    say("unwrapped");
+    print_i32(u.id);
+    print_nl();
+    for (i32 i = 30; i < 33; i = i + 1) {
+        match (maybe(i)) {
+            Option::Some(r) => {
+                if (r.id == 31) {
+                    continue;
+                }
+                say("body");
+            }
+            Option::None => {
+                say("none");
+            }
+        }
+    }
+    match (chain(true)) {
+        Result::Ok(r) => {
+            print_i32(take(r));
+            print_nl();
+        }
+        Result::Err(_e) => {
+            say("err");
+        }
+    }
+    match (chain(false)) {
+        Result::Ok(_r) => {
+            say("ok");
+        }
+        Result::Err(e) => {
+            print_i32(e.id);
+            print_nl();
+        }
+    }
+    discarded();
+    say("end");
+    return 0;
+}

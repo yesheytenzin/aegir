@@ -282,7 +282,7 @@ The extension extends [`spec/concurrency.md`](../../spec/concurrency.md)
   Michael-Scott queue). Nodes are immutable while linked and never freed/reused
   until quiescent destroy (ABA-free); `LfStack`/`LfQueue` explicitly implement
   `Send`/`Share` for scoped borrows; all stdlib raw sites carry annotated
-  `unchecked` blocks reported by `lang audit`.
+  `unchecked` blocks reported by `aegir audit`.
 
 ### Advanced concurrency policy decisions
 
@@ -357,7 +357,7 @@ traps in threads preserve process-wide exit/output behavior.
   `tests/conformance/diagnostics/`, plus `e0332_send_opt_out.agr` and
   `e0332_scoped_share_opt_out.agr` under `tests/conformance/concurrency/`.
 * TSan and sanitizers: `make tsan-test` runs `tests/run-tests.sh --native
-  -run 'concurrency/' build/tsan/lang` under `-fsanitize=thread`;
+  -run 'concurrency/' build/tsan/aegir` under `-fsanitize=thread`;
   `make CONFIG=asan test` runs the full conformance/FFI/security suites under
   ASan/UBSan; `make property`/`make mutation`/`make fuzz` cover parity,
   diagnostics, traps, and bytecode/verifier paths. The coverage record is in
@@ -408,7 +408,7 @@ contextual/builtin identifiers. `spawn`/`join`/`detach` and existing
 remain `i64`; bare `mutex` stays payload-less). `stdlib/sync` (`MutexGuard`,
 `mutex_guard`) is an additive stable module for plain `mutex`; generic
 `mutex[T]` uses `mutex_get`/`mutex_swap`. `os_channel_*` remains deprecated
-in favor of `chan_*` (`W0200`, `lang fix --rule deprecated-item`).
+in favor of `chan_*` (`W0200`, `aegir fix --rule deprecated-item`).
 `E0331`/`E0332`/`E0401` retain their codes; `E0372` (invalid select) and
 `E0373` (invalid atomic ordering) append, and `E0350` also covers wait/wake
 outside `unchecked`. Bytecode bumps to version 9 and runtime ABI to 6

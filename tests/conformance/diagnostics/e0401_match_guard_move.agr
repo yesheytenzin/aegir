@@ -1,0 +1,20 @@
+// test: a guard cannot consume the payload it inspects
+// expect-error: E0401
+struct Res {
+    i32 id;
+}
+drop Res {
+    print_i32(self.id);
+}
+i32 take(Res r) {
+    return r.id;
+}
+i32 main() {
+    match (Option[Res]::Some(Res {
+        id: 1
+    })) {
+        Option::Some(r) if take(r) > 3 => {}
+        _ => {}
+    }
+    return 0;
+}

@@ -5189,7 +5189,7 @@ int verify_run(const Program *prog, const SourceFile *src, const char *path,
     build_dir = vstrdup(opts->build_dir != NULL ? opts->build_dir
                                                 : "build/verify");
     if (!ensure_dir(build_dir)) {
-        fprintf(stderr, "lang: error: cannot create verify output directory '%s'\n",
+        fprintf(stderr, "aegir: error: cannot create verify output directory '%s'\n",
                 build_dir);
         free(build_dir);
         verify_report_free(rep);
@@ -5198,7 +5198,7 @@ int verify_run(const Program *prog, const SourceFile *src, const char *path,
     if (!opts->no_cache) {
         char *cache_dir = path_join2(build_dir, "cache");
         if (!ensure_dir(cache_dir)) {
-            fprintf(stderr, "lang: error: cannot create verify cache directory\n");
+            fprintf(stderr, "aegir: error: cannot create verify cache directory\n");
             free(cache_dir);
             free(build_dir);
             verify_report_free(rep);
@@ -5384,7 +5384,7 @@ int verify_run(const Program *prog, const SourceFile *src, const char *path,
     free(wa_path);
     free(build_dir);
     if (!write_ok) {
-        fprintf(stderr, "lang: error: cannot write verify report files\n");
+        fprintf(stderr, "aegir: error: cannot write verify report files\n");
         verify_report_free(rep);
         return 2;
     }
@@ -5549,4 +5549,160 @@ void verify_print_json(const VerifyReport *rep, const VerifyOptions *opts) {
         (void)io_write_all(1, b.data, b.len);
     }
     sb_free(&b);
+}
+
+static void sb_lean_str(StrBuf *b, const char *s) {
+    size_t i;
+    sb_str(b, "\"");
+    if (s != NULL) {
+        for (i = 0; s[i] != '\0'; i++) {
+            unsigned char c = (unsigned char)s[i];
+            if (c == '"' || c == '\\') {
+                char esc[2];
+                esc[0] = '\\';
+                esc[1] = (char)c;
+                sb_bytes(b, esc, 2);
+            } else if (c == '\n') {
+                sb_str(b, "\\n");
+            } else if (c == '\r') {
+                sb_str(b, "\\r");
+            } else if (c == '\t') {
+                sb_str(b, "\\t");
+            } else if (c < 0x20u || c == 0x7Fu) {
+                char hex[8];
+                snprintf(hex, sizeof(hex), "\\x%02x", (unsigned)c);
+                sb_str(b, hex);
+            } else {
+                sb_bytes(b, (const char *)&c, 1);
+            }
+        }
+    }
+    sb_str(b, "\"");
+}
+
+bool verify_format_lean(const VerifyReport *rep, char **out_data,
+                        size_t *out_len, const char **err) {
+    StrBuf b;
+    char num[64];
+    size_t i;
+    const char *dummy = NULL;
+    if (err == NULL) {
+        err = &dummy;
+    }
+    *out_data = NULL;
+    *out_len = 0;
+    *err = NULL;
+    if (rep == NULL) {
+        *err = "null verify report";
+        return false;
+    }
+    sb_init(&b);
+    sb_str(&b, "/-\n"
+               "Generated Aegir verification obligation summary for Lean 4.\n"
+               "-/\n"
+               "namespace Aegir.Generated.VerifyObligations\n\n");
+    sb_str(&b, "def sourcePath : String := ");
+    sb_lean_str(&b, rep->source);
+    snprintf(num, sizeof(num), "%zu", rep->nobligations);
+    sb_str(&b, "\ndef obligationCount : Nat := ");
+    sb_str(&b, num);
+    snprintf(num, sizeof(num), "%zu", rep->proved);
+    sb_str(&b, "\ndef provedCount : Nat := ");
+    sb_str(&b, num);
+    snprintf(num, sizeof(num), "%zu", rep->failed);
+    sb_str(&b, "\ndef failedCount : Nat := ");
+    sb_str(&b, num);
+    snprintf(num, sizeof(num), "%zu", rep->unknown);
+    sb_str(&b, "\ndef unknownCount : Nat := ");
+    sb_str(&b, num);
+    snprintf(num, sizeof(num), "%zu", rep->runtime);
+    sb_str(&b, "\ndef runtimeCount : Nat := ");
+    sb_str(&b, num);
+    sb_str(&b, "\ndef waiversOk : Bool := ");
+    sb_str(&b, rep->waivers_ok ? "true" : "false");
+    sb_str(&b, "\ndef allOk : Bool := ");
+    sb_str(&b, rep->ok ? "true" : "false");
+    sb_str(&b, "\n\nstructure Obligation where\n"
+               "  id : String\n"
+               "  kind : String\n"
+               "  func : String\n"
+               "  status : String\n"
+               "  line : Nat\n"
+               "  col : Nat\n"
+               "  hash : String\n"
+               "  deriving DecidableEq, Repr\n\n"
+               "structure Waiver where\n"
+               "  kind : String\n"
+               "  name : String\n"
+               "  justified : Bool\n"
+               "  line : Nat\n"
+               "  col : Nat\n"
+               "  deriving DecidableEq, Repr\n\n"
+               "def obligations : List Obligation := [\n");
+    for (i = 0; i < rep->nobligations; i++) {
+        const VerifyObligation *ob = &rep->obligations[i];
+        if (i > 0) {
+            sb_str(&b, ",\n");
+        }
+        sb_str(&b, "  { id := ");
+        sb_lean_str(&b, ob->id);
+        sb_str(&b, ", kind := ");
+        sb_lean_str(&b, ob->kind);
+        sb_str(&b, ", func := ");
+        sb_lean_str(&b, ob->func);
+        sb_str(&b, ", status := ");
+        sb_lean_str(&b, status_name(ob->status));
+        snprintf(num, sizeof(num), ", line := %zu, col := %zu, hash := ",
+                 ob->line, ob->col);
+        sb_str(&b, num);
+        sb_lean_str(&b, ob->hash);
+        sb_str(&b, " }");
+    }
+    if (rep->nobligations > 0) {
+        sb_str(&b, "\n");
+    }
+    sb_str(&b, "]\n\ndef waivers : List Waiver := [\n");
+    for (i = 0; i < rep->nwaivers; i++) {
+        const VerifyWaiver *w = &rep->waivers[i];
+        if (i > 0) {
+            sb_str(&b, ",\n");
+        }
+        sb_str(&b, "  { kind := ");
+        sb_lean_str(&b, w->kind);
+        sb_str(&b, ", name := ");
+        sb_lean_str(&b, w->name);
+        sb_str(&b, ", justified := ");
+        sb_str(&b, w->justified ? "true" : "false");
+        snprintf(num, sizeof(num), ", line := %zu, col := %zu }",
+                 w->line, w->col);
+        sb_str(&b, num);
+    }
+    if (rep->nwaivers > 0) {
+        sb_str(&b, "\n");
+    }
+    sb_str(&b, "]\n\n");
+    snprintf(num, sizeof(num), "%zu", rep->nobligations);
+    sb_str(&b, "theorem obligations_length_ok : obligations.length = ");
+    sb_str(&b, num);
+    sb_str(&b, " := rfl\n");
+    snprintf(num, sizeof(num), "%zu", rep->proved);
+    sb_str(&b, "theorem proved_count_ok : (obligations.filter (fun o => o.status == \"proved\")).length = ");
+    sb_str(&b, num);
+    sb_str(&b, " := rfl\n");
+    snprintf(num, sizeof(num), "%zu", rep->failed);
+    sb_str(&b, "theorem failed_count_ok : (obligations.filter (fun o => o.status == \"failed\")).length = ");
+    sb_str(&b, num);
+    sb_str(&b, " := rfl\n");
+    snprintf(num, sizeof(num), "%zu", rep->nwaivers);
+    sb_str(&b, "theorem waivers_length_ok : waivers.length = ");
+    sb_str(&b, num);
+    sb_str(&b, " := rfl\n\nend Aegir.Generated.VerifyObligations\n");
+    if (b.failed) {
+        sb_free(&b);
+        *err = "out of memory formatting Lean verification summary";
+        return false;
+    }
+    *out_data = b.data;
+    *out_len = b.len;
+    return true;
 }

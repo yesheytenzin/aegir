@@ -13,7 +13,7 @@ language-servers = ["aegir-lsp"]
 auto-format = true
 
 [language-server.aegir-lsp]
-command = "lang"
+command = "aegir"
 args = ["lsp", "--stdio"]
 
 [[grammar]]

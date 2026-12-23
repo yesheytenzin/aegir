@@ -54,42 +54,43 @@
 #endif
 static const char *const VERSION_LINE = "aegir " AEGIR_VERSION "\n";
 static const char *const USAGE_LINE =
-    "usage: lang <command> [options] [args] (see 'lang --help')\n"
+    "usage: aegir <command> [options] [args] (see 'aegir --help')\n"
     "commands: run build check verify fmt lint fix doc test lsp bench version "
     "add remove update tree fetch vendor audit\n";
 static const char *const HELP_TEXT =
-    "lang - Aegir compiler, VM, native C/LLVM/machine-code backends, and toolchain (M5)\n"
+    "aegir - Aegir compiler, VM, native C/LLVM/machine-code backends, and toolchain (M5)\n"
     "\n"
     "usage:\n"
-    "  lang run <file.agr> [--release] [--backend=c|llvm|native] [--json] [-v]\n"
-    "           [--locked] [--offline] [--no-cache] [--features a,b] [-- args...]\n"
-    "  lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg|llvm|asm|obj]\n"
-    "             [-O0..-O3] [--release] [--trap-frames] [--no-check-elision]\n"
-    "             [--backend=c|llvm|native] [--lto] [--pgo-generate <dir>]\n"
-    "             [--pgo-use <dir>] [--link <obj-or-lib>] [--json] [-v] [--locked]\n"
-    "             [--offline] [--no-cache] [--features a,b] [-j N]\n"
-    "  lang check [<file.agr>] [--json] [-v] [--locked] [--offline]\n"
-    "             [--features a,b]\n"
-    "  lang verify <file.agr> [--list] [--json] [--no-cache]\n"
-    "              [--timeout <ms>] [--solver <path>] [--allow-runtime] [-v]\n"
-    "  lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]\n"
-    "           [--config=PATH] [--no-config]\n"
-    "  lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]\n"
-    "  lang fix [files...] [--rule <name>] [--check] [--json] [--write]\n"
-    "  lang audit [paths...] [--json] [--waivers <path>]\n"
-    "  lang doc [check|build] [--check] [--build] [--json]\n"
-    "  lang test [paths...] [-run <regex>] [--docs] [--native] [--json]\n"
-    "  lang lsp [--stdio]\n"
-    "  lang bench [--check] [--strict] [--compile] [--json] [--iterations N] [--out P]\n"
-    "  lang add <name> --path <dir> | --git <url> [--rev r] | --registry <url> [--version v] [--features a,b] [--json]\n"
-    "  lang remove <name> [--json]\n"
-    "  lang update [--json] [--offline] [--locked]\n"
-    "  lang fetch [--json] [--offline] [--locked]\n"
-    "  lang vendor [--json] [--check] [--offline]\n"
-    "  lang audit [--json] [--offline]\n"
-    "  lang tree [--json] [--offline]\n"
-    "  lang version\n"
-    "  lang --help\n"
+    "  aegir run <file.agr> [--release] [--backend=c|llvm|native] [--json] [-v]\n"
+    "            [--locked] [--offline] [--no-cache] [--features a,b] [-- args...]\n"
+    "  aegir build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|proof-lean|cfg|llvm|asm|obj]\n"
+    "              [-O0..-O3] [--release] [--trap-frames] [--no-check-elision]\n"
+    "              [--check-proof <path>] [--backend=c|llvm|native] [--lto]\n"
+    "              [--target=x86_64-linux|aarch64-linux]\n"
+    "              [--pgo-generate <dir>] [--pgo-use <dir>] [--link <obj-or-lib>]\n"
+    "              [--json] [-v] [--locked] [--offline] [--no-cache] [--features a,b] [-j N]\n"
+    "  aegir check [<file.agr>] [--json] [-v] [--locked] [--offline]\n"
+    "              [--features a,b]\n"
+    "  aegir verify <file.agr> [--list] [--json] [--emit-lean] [--no-cache]\n"
+    "               [--timeout <ms>] [--solver <path>] [--allow-runtime] [-v]\n"
+    "  aegir fmt [files...] [--check] [--stdin] [--json] [--line-width=N]\n"
+    "            [--config=PATH] [--no-config]\n"
+    "  aegir lint <files...> [--json] [--fix] [--allow W####] [--deny W####]\n"
+    "  aegir fix [files...] [--rule <name>] [--check] [--json] [--write]\n"
+    "  aegir audit [paths...] [--json] [--waivers <path>]\n"
+    "  aegir doc [check|build] [--check] [--build] [--json]\n"
+    "  aegir test [paths...] [-run <regex>] [--docs] [--native] [--json]\n"
+    "  aegir lsp [--stdio]\n"
+    "  aegir bench [--check] [--strict] [--compile] [--json] [--iterations N] [--out P]\n"
+    "  aegir add <name> --path <dir> | --git <url> [--rev r] | --registry <url> [--version v] [--features a,b] [--json]\n"
+    "  aegir remove <name> [--json]\n"
+    "  aegir update [--json] [--offline] [--locked]\n"
+    "  aegir fetch [--json] [--offline] [--locked]\n"
+    "  aegir vendor [--json] [--check] [--offline]\n"
+    "  aegir audit [--json] [--offline]\n"
+    "  aegir tree [--json] [--offline]\n"
+    "  aegir version\n"
+    "  aegir --help\n"
     "\n"
     "commands:\n"
     "  run      compile and execute an .agr file or package (VM by default;\n"
@@ -402,7 +403,7 @@ static bool parse_positive_int(const char *s, int *out) {
 }
 
 static int usage_error(const char *message) {
-    err_str("lang: error: ");
+    err_str("aegir: error: ");
     err_str(message);
     err_str("\n");
     err_str(USAGE_LINE);
@@ -459,10 +460,12 @@ static int usage_error_quoted(const char *prefix, const char *tok,
     static const char *const flags[] = {
         "--release", "--json", "-v", "--locked", "--offline", "--no-cache",
         "--features", "--emit", "--emit=c", "--emit=ir", "--emit=header",
-        "--emit=proof", "--emit=cfg", "--emit=llvm", "--emit=obj", "--emit=asm",
+        "--emit=proof", "--emit=proof-lean", "--emit=cfg", "--emit=llvm",
+        "--emit=obj", "--emit=asm", "--check-proof", "--emit-lean",
         "-o", "--link", "--lto",
         "--pgo-generate", "--pgo-use",
-        "--backend=c", "--backend=llvm", "--backend=native", "--trap-frames",
+        "--backend=c", "--backend=llvm", "--backend=native", "--target",
+        "--target=x86_64-linux", "--target=aarch64-linux", "--trap-frames",
         "--no-check-elision", "--check", "--stdin",
         "--line-width", "--config", "--no-config", "--fix", "--allow",
         "--deny", "--rule", "--write",
@@ -471,7 +474,7 @@ static int usage_error_quoted(const char *prefix, const char *tok,
         "--stdio", "--compile", "--strict", "--color", "--no-color", "--max-errors",
         "-O0", "-O1", "-O2", "-O3", "-h", "--help"
     };
-    err_str("lang: error: ");
+    err_str("aegir: error: ");
     err_str(prefix);
     err_str(tok);
     err_str(suffix);
@@ -492,7 +495,7 @@ static int usage_error_quoted(const char *prefix, const char *tok,
 
 static int usage_error_read(const char *path, int err_no) {
     const char *reason = strerror(err_no);
-    err_str("lang: error: cannot read '");
+    err_str("aegir: error: cannot read '");
     err_str(path);
     err_str("': ");
     err_str(reason != NULL ? reason : "unknown error");
@@ -643,8 +646,10 @@ static int run_vm_file(const char *path, StageTimes *st) {
 typedef struct BuildOptions {
     const char *input;
     const char *output;
-    const char *emit; /* "c", "ir", "header", "proof", "cfg", "llvm", or NULL */
+    const char *emit; /* "c", "ir", "header", "proof", "proof-lean", "cfg", "llvm", or NULL */
+    const char *check_proof; /* path to proof certificate JSON to verify */
     const char *backend; /* "c" (default) or "llvm" */
+    NativeTarget target; /* machine for --emit=obj|asm */
     int opt_level;
     bool check_elision;
     bool trap_frames;
@@ -657,6 +662,7 @@ typedef struct BuildOptions {
     const char *links[16];
     size_t nlinks;
     bool no_cache;
+    int jobs;
     const char *config; /* release/debug cache namespace */
     PkgContext *pkg;
     bool pkg_active;
@@ -1289,12 +1295,35 @@ typedef struct LinkPaths {
     bool pie;
 } LinkPaths;
 
+/* Host toolchain layout for direct native linking. */
+#if defined(__aarch64__)
+#define HOST_LD_EMULATION "aarch64linux"
+#define HOST_LIB_DIRS \
+    "/usr/lib/aarch64-linux-gnu", "/usr/lib/aarch64-unknown-linux-gnu", \
+    "/usr/lib64", "/usr/lib", "/lib/aarch64-linux-gnu", "/lib64", \
+    "/lib", "/usr/local/lib"
+#define HOST_INTERPS \
+    "/lib/ld-linux-aarch64.so.1", "/lib64/ld-linux-aarch64.so.1", \
+    "/usr/lib/ld-linux-aarch64.so.1", \
+    "/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1", \
+    "/usr/lib64/ld-linux-aarch64.so.1", \
+    "/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"
+#else
+#define HOST_LD_EMULATION "elf_x86_64"
+#define HOST_LIB_DIRS \
+    "/usr/lib/x86_64-linux-gnu", "/usr/lib/x86_64-pc-linux-gnu", \
+    "/usr/lib64", "/usr/lib", "/lib/x86_64-linux-gnu", "/lib64", \
+    "/lib", "/usr/local/lib"
+#define HOST_INTERPS \
+    "/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-x86-64.so.2", \
+    "/usr/lib/ld-linux-x86-64.so.2", \
+    "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2", \
+    "/usr/lib64/ld-linux-x86-64.so.2", \
+    "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
+#endif
+
 static bool probe_in_std_dirs(const char *name, char out[PATH_MAX]) {
-    static const char *const dirs[] = {
-        "/usr/lib/x86_64-linux-gnu", "/usr/lib/x86_64-pc-linux-gnu",
-        "/usr/lib64", "/usr/lib", "/lib/x86_64-linux-gnu", "/lib64",
-        "/lib", "/usr/local/lib"
-    };
+    static const char *const dirs[] = { HOST_LIB_DIRS };
     size_t k;
     for (k = 0; k < sizeof(dirs) / sizeof(dirs[0]); k++) {
         char path[PATH_MAX];
@@ -1309,18 +1338,8 @@ static bool probe_in_std_dirs(const char *name, char out[PATH_MAX]) {
 }
 
 static bool collect_link_paths(LinkPaths *lp) {
-    static const char *const dirs[] = {
-        "/usr/lib/x86_64-linux-gnu", "/usr/lib/x86_64-pc-linux-gnu",
-        "/usr/lib64", "/usr/lib", "/lib/x86_64-linux-gnu", "/lib64",
-        "/lib", "/usr/local/lib"
-    };
-    static const char *const interps[] = {
-        "/lib64/ld-linux-x86-64.so.2", "/lib/ld-linux-x86-64.so.2",
-        "/usr/lib/ld-linux-x86-64.so.2",
-        "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2",
-        "/usr/lib64/ld-linux-x86-64.so.2",
-        "/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
-    };
+    static const char *const dirs[] = { HOST_LIB_DIRS };
+    static const char *const interps[] = { HOST_INTERPS };
     size_t k;
     memset(lp, 0, sizeof(*lp));
     if (probe_in_std_dirs("crt1.o", lp->crt1)) {
@@ -1403,7 +1422,7 @@ static int invoke_ld_link(const char *obj_path, const char *out_path,
     ld = find_ld_program();
     argv[n++] = ld;
     argv[n++] = xstrdup("-m");
-    argv[n++] = xstrdup("elf_x86_64");
+    argv[n++] = xstrdup(HOST_LD_EMULATION);
     argv[n++] = xstrdup("--build-id=none");
     argv[n++] = xstrdup("-z");
     argv[n++] = xstrdup("noexecstack");
@@ -2220,6 +2239,151 @@ static bool self_build_id(uint8_t id_out[64], size_t *id_len) {
     return found;
 }
 
+typedef struct CcVersionCacheEntry {
+    bool valid;
+    char *cc_path;
+    dev_t dev;
+    ino_t ino;
+    off_t size;
+    time_t mtime_sec;
+    int rc;
+    char *out;
+    size_t out_len;
+    char *err;
+    size_t err_len;
+} CcVersionCacheEntry;
+
+enum { CC_VER_CACHE_SLOTS = 8 };
+static CcVersionCacheEntry g_cc_ver_cache[CC_VER_CACHE_SLOTS];
+static size_t g_cc_ver_cache_next = 0u;
+
+static bool cc_resolve_path(const char *cc_path, char out[PATH_MAX]) {
+    const char *path_env;
+    const char *p;
+    if (cc_path == NULL || cc_path[0] == '\0') {
+        return false;
+    }
+    if (strchr(cc_path, '/') != NULL) {
+        size_t n = strlen(cc_path);
+        if (n >= PATH_MAX) {
+            return false;
+        }
+        memcpy(out, cc_path, n + 1u);
+        return true;
+    }
+    path_env = getenv("PATH");
+    if (path_env == NULL || path_env[0] == '\0') {
+        return false;
+    }
+    p = path_env;
+    for (;;) {
+        const char *colon = strchr(p, ':');
+        size_t dlen = colon != NULL ? (size_t)(colon - p) : strlen(p);
+        size_t flen = strlen(cc_path);
+        size_t need = (dlen == 0u ? 1u : dlen) + 1u + flen + 1u;
+        if (need <= PATH_MAX) {
+            size_t pos = 0u;
+            if (dlen == 0u) {
+                out[pos++] = '.';
+            } else {
+                memcpy(out, p, dlen);
+                pos = dlen;
+            }
+            if (pos > 0u && out[pos - 1u] != '/') {
+                out[pos++] = '/';
+            }
+            memcpy(out + pos, cc_path, flen);
+            out[pos + flen] = '\0';
+            if (access(out, X_OK) == 0) {
+                return true;
+            }
+        }
+        if (colon == NULL) {
+            break;
+        }
+        p = colon + 1;
+    }
+    return false;
+}
+
+static char *dup_bytes_opt(const char *src, size_t len) {
+    char *copy;
+    if (src == NULL && len == 0u) {
+        return NULL;
+    }
+    copy = (char *)xmalloc_or_fatal(len + 1u);
+    if (len > 0u && src != NULL) {
+        memcpy(copy, src, len);
+    }
+    copy[len] = '\0';
+    return copy;
+}
+
+static int cc_version_cached(char *cc_path, char **out, size_t *out_len,
+                             char **err, size_t *err_len) {
+    char resolved[PATH_MAX];
+    struct stat st;
+    bool have_stat = false;
+    char ver_flag[] = "--version";
+    char *cc_argv[3];
+    size_t i;
+    int rc;
+
+    *out = NULL;
+    *err = NULL;
+    *out_len = 0u;
+    *err_len = 0u;
+    if (cc_resolve_path(cc_path, resolved) && stat(resolved, &st) == 0) {
+        have_stat = true;
+        for (i = 0u; i < (size_t)CC_VER_CACHE_SLOTS; i++) {
+            CcVersionCacheEntry *e = &g_cc_ver_cache[i];
+            if (e->valid && strcmp(e->cc_path, cc_path) == 0 &&
+                e->dev == st.st_dev && e->ino == st.st_ino &&
+                e->size == st.st_size && e->mtime_sec == st.st_mtime) {
+                *out = dup_bytes_opt(e->out, e->out_len);
+                *out_len = e->out_len;
+                *err = dup_bytes_opt(e->err, e->err_len);
+                *err_len = e->err_len;
+                return e->rc;
+            }
+        }
+    }
+    cc_argv[0] = cc_path;
+    cc_argv[1] = ver_flag;
+    cc_argv[2] = NULL;
+    rc = run_process_capture(cc_argv, out, out_len, err, err_len);
+    if (have_stat && rc >= 0) {
+        size_t slot = g_cc_ver_cache_next % (size_t)CC_VER_CACHE_SLOTS;
+        CcVersionCacheEntry *e;
+        for (i = 0u; i < (size_t)CC_VER_CACHE_SLOTS; i++) {
+            if (g_cc_ver_cache[i].valid &&
+                strcmp(g_cc_ver_cache[i].cc_path, cc_path) == 0) {
+                slot = i;
+                break;
+            }
+        }
+        e = &g_cc_ver_cache[slot];
+        free(e->cc_path);
+        free(e->out);
+        free(e->err);
+        e->valid = true;
+        e->cc_path = xstrdup(cc_path);
+        e->dev = st.st_dev;
+        e->ino = st.st_ino;
+        e->size = st.st_size;
+        e->mtime_sec = st.st_mtime;
+        e->rc = rc;
+        e->out = dup_bytes_opt(*out, *out_len);
+        e->out_len = *out_len;
+        e->err = dup_bytes_opt(*err, *err_len);
+        e->err_len = *err_len;
+        if (slot == g_cc_ver_cache_next % (size_t)CC_VER_CACHE_SLOTS) {
+            g_cc_ver_cache_next++;
+        }
+    }
+    return rc;
+}
+
 static void pkg_fill_cache_identity(PkgOptions *po) {
     uint8_t digest[32];
     uint8_t build_id[64];
@@ -2236,7 +2400,6 @@ static void pkg_fill_cache_identity(PkgOptions *po) {
     char *cc_err = NULL;
     size_t cc_out_len = 0;
     size_t cc_err_len = 0;
-    char *cc_argv[3];
     Sha256 sh;
     if (po == NULL) {
         return;
@@ -2267,11 +2430,8 @@ static void pkg_fill_cache_identity(PkgOptions *po) {
     } else {
         cc_arg = cc_program_for_backend(po->backend);
         cc_env = cc_arg;
-        cc_argv[0] = cc_arg;
-        cc_argv[1] = (char *)"--version";
-        cc_argv[2] = NULL;
-        (void)run_process_capture(cc_argv, &cc_out, &cc_out_len,
-                                  &cc_err, &cc_err_len);
+        (void)cc_version_cached(cc_arg, &cc_out, &cc_out_len,
+                                &cc_err, &cc_err_len);
         sha256_init(&sh);
         hash_field_str(&sh, cc_env);
         hash_field_bytes(&sh, cc_out != NULL ? cc_out : "", cc_out_len);
@@ -2322,7 +2482,6 @@ static bool native_cache_key_build(const BcModule *mod, const BuildOptions *bo,
     char *cc_inc = NULL;
     char *rt_h = NULL;
     const char *cc_env;
-    char *cc_argv[3];
     char *cc_arg = NULL;
     char *cc_out = NULL;
     char *cc_err = NULL;
@@ -2358,11 +2517,8 @@ static bool native_cache_key_build(const BcModule *mod, const BuildOptions *bo,
     } else {
         cc_arg = cc_program_for_backend(backend_name_of(bo));
         cc_env = cc_arg;
-        cc_argv[0] = cc_arg;
-        cc_argv[1] = (char *)"--version";
-        cc_argv[2] = NULL;
-        cc_rc = run_process_capture(cc_argv, &cc_out, &cc_out_len, &cc_err,
-                                    &cc_err_len);
+        cc_rc = cc_version_cached(cc_arg, &cc_out, &cc_out_len, &cc_err,
+                                  &cc_err_len);
     }
     if (bo->pgo_use != NULL && bo->pgo_use[0] != '\0') {
         pgo_prof = path_join(bo->pgo_use, "gen.gcda");
@@ -2785,14 +2941,14 @@ static int build_native(BuildOptions *bo, bool run_after,
                 if (!ensure_parent_dirs(dest)) {
                     free(dest);
                     free(cached);
-                    err_str("lang: error: cannot create output directory\n");
+                    err_str("aegir: error: cannot create output directory\n");
                     return 1;
                 }
                 ok = copy_binary_atomic(cached, dest);
                 free(dest);
                 free(cached);
                 if (!ok) {
-                    err_str("lang: error: cannot install cached binary\n");
+                    err_str("aegir: error: cannot install cached binary\n");
                     return 1;
                 }
                 return 0;
@@ -2836,7 +2992,7 @@ static int build_native(BuildOptions *bo, bool run_after,
     if (bo->pkg != NULL && bo->pkg->active && bo->emit == NULL &&
         bo->pkg->artifact_key != NULL) {
         if (!pkg_record_root_artifact(bo->pkg, &c, mod) && bo->verbose) {
-            err_str("lang: warning: failed to record package IR artifact\n");
+            err_str("aegir: warning: failed to record package IR artifact\n");
         }
     }
     t0 = timing_now_ms();
@@ -2888,6 +3044,102 @@ static int build_native(BuildOptions *bo, bool run_after,
         result = 0;
         goto done;
     }
+    if (bo->emit != NULL && strcmp(bo->emit, "proof-lean") == 0) {
+        ProofCertificateOptions pco;
+        memset(&pco, 0, sizeof(pco));
+        pco.compiler_version = AEGIR_VERSION;
+        pco.opt_level = bo->opt_level;
+        pco.check_elision = bo->check_elision;
+        if (!bc_format_proof_lean(mod, &pco, &c_text, &c_len, &err)) {
+            timing_add(st, STAGE_EMIT, t0);
+            internal_error_report(err != NULL ? err
+                                              : "Lean proof export failed");
+            goto done;
+        }
+        timing_add(st, STAGE_EMIT, t0);
+        if (!io_write_all(1, c_text, c_len)) {
+            result = 1;
+            goto done;
+        }
+        result = 0;
+        goto done;
+    }
+    if (bo->check_proof != NULL) {
+        ProofCertificateOptions pco;
+        char *cert_data = NULL;
+        size_t cert_len = 0;
+        memset(&pco, 0, sizeof(pco));
+        pco.compiler_version = AEGIR_VERSION;
+        pco.opt_level = bo->opt_level;
+        pco.check_elision = bo->check_elision;
+        if (!read_file_bounded(bo->check_proof, false,
+                               (size_t)64u * 1024u * 1024u,
+                               &cert_data, &cert_len)) {
+            timing_add(st, STAGE_EMIT, t0);
+            if (bo->json) {
+                const char *msg = "{\"schema_version\":1,\"ok\":false,"
+                                  "\"proof_verified\":false,"
+                                  "\"error\":\"cannot read proof certificate file\"}\n";
+                (void)io_write_all(1, msg, strlen(msg));
+            } else {
+                err_str("aegir: error: cannot read proof certificate '");
+                err_str(bo->check_proof);
+                err_str("'\n");
+            }
+            result = 1;
+            goto done;
+        }
+        if (!bc_verify_proof_certificate(mod, &pco, cert_data, cert_len,
+                                         &err)) {
+            free(cert_data);
+            timing_add(st, STAGE_EMIT, t0);
+            if (bo->json) {
+                const char *emsg = err != NULL ? err
+                                               : "proof certificate verification failed";
+                char jbuf[512];
+                int jn;
+                (void)io_write_all(1, "{\"schema_version\":1,\"ok\":false,\"proof_verified\":false,\"error\":",
+                                   strlen("{\"schema_version\":1,\"ok\":false,\"proof_verified\":false,\"error\":"));
+                jn = snprintf(jbuf, sizeof(jbuf), "%s", emsg);
+                if (jn > 0) {
+                    char qbuf[1024];
+                    size_t qn = optimizer_json_name(qbuf, sizeof(qbuf),
+                                                    (const uint8_t *)jbuf,
+                                                    (uint32_t)strlen(jbuf));
+                    (void)io_write_all(1, qbuf, qn);
+                } else {
+                    (void)io_write_all(1, "\"proof certificate verification failed\"",
+                                       strlen("\"proof certificate verification failed\""));
+                }
+                (void)io_write_all(1, "}\n", 2u);
+            } else {
+                err_str("aegir: error: proof-certificate: ");
+                err_str(err != NULL ? err
+                                    : "proof certificate verification failed");
+                err_str("\n");
+            }
+            result = 1;
+            goto done;
+        }
+        free(cert_data);
+        timing_add(st, STAGE_EMIT, t0);
+        if (bo->json) {
+            const char *ok_json = "{\"schema_version\":1,\"ok\":true,"
+                                  "\"proof_verified\":true}\n";
+            if (!io_write_all(1, ok_json, strlen(ok_json))) {
+                result = 1;
+                goto done;
+            }
+        } else {
+            const char *ok_msg = "proof-certificate: OK\n";
+            if (!io_write_all(1, ok_msg, strlen(ok_msg))) {
+                result = 1;
+                goto done;
+            }
+        }
+        result = 0;
+        goto done;
+    }
     if (bo->emit != NULL && strcmp(bo->emit, "cfg") == 0) {
         if (!ir_cfg_format_module(mod, &c_text, &c_len, &err)) {
             timing_add(st, STAGE_EMIT, t0);
@@ -2925,6 +3177,7 @@ static int build_native(BuildOptions *bo, bool run_after,
         (strcmp(bo->emit, "obj") == 0 || strcmp(bo->emit, "asm") == 0)) {
         NativeEmitOptions no;
         memset(&no, 0, sizeof(no));
+        no.target = bo->target;
         no.trap_frames = bo->trap_frames;
         no.source_path = bo->input;
         t0 = timing_now_ms();
@@ -2932,7 +3185,7 @@ static int build_native(BuildOptions *bo, bool run_after,
             if (!emit_native_object(mod, &no, &native_obj, &native_obj_len,
                                     &err)) {
                 timing_add(st, STAGE_EMIT, t0);
-                err_str("lang: error: native backend: ");
+                err_str("aegir: error: native backend: ");
                 err_str(err != NULL ? err : "object emission failed");
                 err_str("\n");
                 goto done;
@@ -2947,7 +3200,7 @@ static int build_native(BuildOptions *bo, bool run_after,
             size_t asm_len = 0;
             if (!emit_native_asm(mod, &no, &asm_text, &asm_len, &err)) {
                 timing_add(st, STAGE_EMIT, t0);
-                err_str("lang: error: native backend: ");
+                err_str("aegir: error: native backend: ");
                 err_str(err != NULL ? err : "assembly emission failed");
                 err_str("\n");
                 goto done;
@@ -2980,11 +3233,11 @@ static int build_native(BuildOptions *bo, bool run_after,
     if (bo->emit == NULL) {
         selfd = self_dir();
         if (!locate_runtime(selfd, &inc_dir, &rt_lib, &rt_src)) {
-            err_str("lang: error: cannot locate Aegir runtime (librt.a/rt.h)\n");
+            err_str("aegir: error: cannot locate Aegir runtime (librt.a/rt.h)\n");
             goto done;
         }
         if (is_native && rt_lib == NULL) {
-            err_str("lang: error: native backend requires prebuilt librt.a (run make)\n");
+            err_str("aegir: error: native backend requires prebuilt librt.a (run make)\n");
             goto done;
         }
         if (bo->pkg == NULL && !bo->no_cache) {
@@ -3000,11 +3253,12 @@ static int build_native(BuildOptions *bo, bool run_after,
     if (!cache_hit && is_native) {
         NativeEmitOptions no;
         memset(&no, 0, sizeof(no));
+        no.target = bo->target;
         no.trap_frames = bo->trap_frames;
         no.source_path = bo->input;
         tmpdir = make_temp_dir();
         if (tmpdir == NULL) {
-            err_str("lang: error: cannot create temporary directory\n");
+            err_str("aegir: error: cannot create temporary directory\n");
             goto done;
         }
         gen_obj = path_join(tmpdir, "gen.o");
@@ -3012,14 +3266,14 @@ static int build_native(BuildOptions *bo, bool run_after,
         if (!emit_native_object(mod, &no, &native_obj, &native_obj_len,
                                 &err)) {
             timing_add(st, STAGE_EMIT, t0);
-            err_str("lang: error: native backend: ");
+            err_str("aegir: error: native backend: ");
             err_str(err != NULL ? err : "native code emission failed");
             err_str("\n");
             goto done;
         }
         timing_add(st, STAGE_EMIT, t0);
         if (!write_file(gen_obj, (const char *)native_obj, native_obj_len)) {
-            err_str("lang: error: cannot write native object\n");
+            err_str("aegir: error: cannot write native object\n");
             goto done;
         }
     }
@@ -3029,12 +3283,12 @@ static int build_native(BuildOptions *bo, bool run_after,
             unit_src = (char **)calloc(split_nunits, sizeof(char *));
             unit_obj = (char **)calloc(split_nunits, sizeof(char *));
             if (unit_src == NULL || unit_obj == NULL) {
-                err_str("lang: error: out of memory emitting LTO units\n");
+                err_str("aegir: error: out of memory emitting LTO units\n");
                 goto done;
             }
             tmpdir = make_temp_dir();
             if (tmpdir == NULL) {
-                err_str("lang: error: cannot create temporary directory\n");
+                err_str("aegir: error: cannot create temporary directory\n");
                 goto done;
             }
             t0 = timing_now_ms();
@@ -3059,7 +3313,7 @@ static int build_native(BuildOptions *bo, bool run_after,
                     unit_src[ui] = path_join(tmpdir, name);
                     if (!write_file(unit_src[ui], c_text, c_len)) {
                         timing_add(st, STAGE_EMIT, t0);
-                        err_str("lang: error: cannot write generated LLVM IR\n");
+                        err_str("aegir: error: cannot write generated LLVM IR\n");
                         goto done;
                     }
                 } else {
@@ -3080,7 +3334,7 @@ static int build_native(BuildOptions *bo, bool run_after,
                     unit_src[ui] = path_join(tmpdir, name);
                     if (!write_generated_c_file(unit_src[ui], c_text, c_len)) {
                         timing_add(st, STAGE_EMIT, t0);
-                        err_str("lang: error: cannot write generated C\n");
+                        err_str("aegir: error: cannot write generated C\n");
                         goto done;
                     }
                 }
@@ -3090,28 +3344,129 @@ static int build_native(BuildOptions *bo, bool run_after,
             }
             timing_add(st, STAGE_EMIT, t0);
             t0 = timing_now_ms();
-            for (ui = 0; ui < split_nunits; ui++) {
-                char name[32];
+            {
                 bool llvm_backend = strcmp(backend_name_of(bo), "llvm") == 0;
-                (void)snprintf(name, sizeof(name), "unit_%zu.o", ui);
-                unit_obj[ui] = path_join(tmpdir, name);
-                if (llvm_backend) {
-                    rc = invoke_llvm_compile_ir(unit_src[ui], unit_obj[ui],
-                                                bo, tmpdir);
-                } else {
-                    rc = invoke_cc_compile(unit_src[ui], unit_obj[ui], bo,
-                                           inc_dir, tmpdir);
+                int max_jobs = bo->jobs > 1 ? bo->jobs : 1;
+                for (ui = 0; ui < split_nunits; ui++) {
+                    char name[32];
+                    (void)snprintf(name, sizeof(name), "unit_%zu.o", ui);
+                    unit_obj[ui] = path_join(tmpdir, name);
                 }
-                if (rc != 0) {
-                    timing_add(st, STAGE_CC, t0);
-                    if (rc == 127) {
-                        err_str("lang: error: cannot execute native compiler\n");
-                    } else if (llvm_backend) {
-                        err_str("lang: error: LLVM IR compilation failed\n");
-                    } else {
-                        err_str("lang: error: C compiler failed\n");
+                if (max_jobs <= 1 || split_nunits <= 1u) {
+                    for (ui = 0; ui < split_nunits; ui++) {
+                        if (llvm_backend) {
+                            rc = invoke_llvm_compile_ir(unit_src[ui],
+                                                        unit_obj[ui], bo,
+                                                        tmpdir);
+                        } else {
+                            rc = invoke_cc_compile(unit_src[ui], unit_obj[ui],
+                                                   bo, inc_dir, tmpdir);
+                        }
+                        if (rc != 0) {
+                            timing_add(st, STAGE_CC, t0);
+                            if (rc == 127) {
+                                err_str("aegir: error: cannot execute native compiler\n");
+                            } else if (llvm_backend) {
+                                err_str("aegir: error: LLVM IR compilation failed\n");
+                            } else {
+                                err_str("aegir: error: C compiler failed\n");
+                            }
+                            goto done;
+                        }
                     }
-                    goto done;
+                } else {
+                    pid_t *pids = (pid_t *)calloc(split_nunits, sizeof(pid_t));
+                    int *rcs = (int *)calloc(split_nunits, sizeof(int));
+                    size_t next = 0u;
+                    size_t active = 0u;
+                    int first_fail_rc = 0;
+                    if (pids == NULL || rcs == NULL) {
+                        free(pids);
+                        free(rcs);
+                        timing_add(st, STAGE_CC, t0);
+                        err_str("aegir: error: out of memory compiling units\n");
+                        goto done;
+                    }
+                    (void)fflush(NULL);
+                    while ((next < split_nunits && first_fail_rc == 0) ||
+                           active > 0u) {
+                        while (active < (size_t)max_jobs &&
+                               next < split_nunits && first_fail_rc == 0) {
+                            pid_t pid = fork();
+                            if (pid < 0) {
+                                first_fail_rc = -1;
+                                break;
+                            }
+                            if (pid == 0) {
+                                int urc;
+                                if (llvm_backend) {
+                                    urc = invoke_llvm_compile_ir(
+                                        unit_src[next], unit_obj[next], bo,
+                                        tmpdir);
+                                } else {
+                                    urc = invoke_cc_compile(
+                                        unit_src[next], unit_obj[next], bo,
+                                        inc_dir, tmpdir);
+                                }
+                                if (urc < 0 || urc > 255) {
+                                    urc = 1;
+                                }
+                                _exit(urc);
+                            }
+                            pids[next] = pid;
+                            active++;
+                            next++;
+                        }
+                        if (active > 0u) {
+                            int status = 0;
+                            pid_t done_pid = waitpid(-1, &status, 0);
+                            size_t k;
+                            if (done_pid < 0) {
+                                if (errno == EINTR) {
+                                    continue;
+                                }
+                                first_fail_rc = -1;
+                                break;
+                            }
+                            for (k = 0u; k < next; k++) {
+                                if (pids[k] == done_pid) {
+                                    int urc = WIFEXITED(status)
+                                                  ? WEXITSTATUS(status)
+                                                  : 1;
+                                    pids[k] = 0;
+                                    active--;
+                                    rcs[k] = urc;
+                                    if (urc != 0 && first_fail_rc == 0) {
+                                        first_fail_rc = urc;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if (first_fail_rc != 0) {
+                        int report_rc = first_fail_rc;
+                        size_t k;
+                        for (k = 0u; k < next; k++) {
+                            if (rcs[k] != 0) {
+                                report_rc = rcs[k];
+                                break;
+                            }
+                        }
+                        free(pids);
+                        free(rcs);
+                        timing_add(st, STAGE_CC, t0);
+                        if (report_rc == 127) {
+                            err_str("aegir: error: cannot execute native compiler\n");
+                        } else if (llvm_backend) {
+                            err_str("aegir: error: LLVM IR compilation failed\n");
+                        } else {
+                            err_str("aegir: error: C compiler failed\n");
+                        }
+                        goto done;
+                    }
+                    free(pids);
+                    free(rcs);
                 }
             }
             timing_add(st, STAGE_CC, t0);
@@ -3151,14 +3506,14 @@ static int build_native(BuildOptions *bo, bool run_after,
     if (!cache_hit && !have_split && !is_native) {
         tmpdir = make_temp_dir();
         if (tmpdir == NULL) {
-            err_str("lang: error: cannot create temporary directory\n");
+            err_str("aegir: error: cannot create temporary directory\n");
             goto done;
         }
         gen_obj = path_join(tmpdir, "gen.o");
         if (strcmp(backend_name_of(bo), "llvm") == 0) {
             gen_ll = path_join(tmpdir, "gen.ll");
             if (!write_file(gen_ll, c_text, c_len)) {
-                err_str("lang: error: cannot write generated LLVM IR\n");
+                err_str("aegir: error: cannot write generated LLVM IR\n");
                 goto done;
             }
             t0 = timing_now_ms();
@@ -3166,7 +3521,7 @@ static int build_native(BuildOptions *bo, bool run_after,
         } else {
             gen_c = path_join(tmpdir, "gen.c");
             if (!write_generated_c_file(gen_c, c_text, c_len)) {
-                err_str("lang: error: cannot write generated C\n");
+                err_str("aegir: error: cannot write generated C\n");
                 goto done;
             }
             t0 = timing_now_ms();
@@ -3175,11 +3530,11 @@ static int build_native(BuildOptions *bo, bool run_after,
         timing_add(st, STAGE_CC, t0);
         if (rc != 0) {
             if (rc == 127) {
-                err_str("lang: error: cannot execute native compiler\n");
+                err_str("aegir: error: cannot execute native compiler\n");
             } else if (strcmp(backend_name_of(bo), "llvm") == 0) {
-                err_str("lang: error: LLVM IR compilation failed\n");
+                err_str("aegir: error: LLVM IR compilation failed\n");
             } else {
-                err_str("lang: error: C compiler failed\n");
+                err_str("aegir: error: C compiler failed\n");
             }
             goto done;
         }
@@ -3188,7 +3543,7 @@ static int build_native(BuildOptions *bo, bool run_after,
         if (tmpdir == NULL) {
             tmpdir = make_temp_dir();
             if (tmpdir == NULL) {
-                err_str("lang: error: cannot create temporary directory\n");
+                err_str("aegir: error: cannot create temporary directory\n");
                 goto done;
             }
         }
@@ -3198,14 +3553,14 @@ static int build_native(BuildOptions *bo, bool run_after,
                                       : default_output_path(bo->input,
                                                             bo->opt_level);
         if (!ensure_parent_dirs(out_path)) {
-            err_str("lang: error: cannot create output directory\n");
+            err_str("aegir: error: cannot create output directory\n");
             goto done;
         }
     }
     if (tmpdir == NULL) {
         tmpdir = make_temp_dir();
         if (tmpdir == NULL) {
-            err_str("lang: error: cannot create temporary directory\n");
+            err_str("aegir: error: cannot create temporary directory\n");
             goto done;
         }
     }
@@ -3214,7 +3569,7 @@ static int build_native(BuildOptions *bo, bool run_after,
         char *cached_obj_copy = path_join(tmpdir, "gen.o");
         if (!copy_binary_atomic(cache_obj, cached_obj_copy)) {
             free(cached_obj_copy);
-            err_str("lang: error: cannot stage cached native object\n");
+            err_str("aegir: error: cannot stage cached native object\n");
             goto done;
         }
         free(gen_obj);
@@ -3238,26 +3593,26 @@ static int build_native(BuildOptions *bo, bool run_after,
     if (rc != 0) {
         if (is_native) {
             if (rc == 126) {
-                err_str("lang: error: cannot locate native linker toolchain (ld, crt objects, libc)\n");
+                err_str("aegir: error: cannot locate native linker toolchain (ld, crt objects, libc)\n");
             } else if (rc == 127) {
-                err_str("lang: error: cannot execute native linker (ld)\n");
+                err_str("aegir: error: cannot execute native linker (ld)\n");
             } else {
-                err_str("lang: error: native linker failed\n");
+                err_str("aegir: error: native linker failed\n");
             }
         } else if (rc == 127) {
-            err_str("lang: error: cannot execute native compiler\n");
+            err_str("aegir: error: cannot execute native compiler\n");
         } else {
-            err_str("lang: error: C compiler failed\n");
+            err_str("aegir: error: C compiler failed\n");
         }
         goto done;
     }
     if (run_after) {
         if (rename(out_tmp, out_path) != 0) {
-            err_str("lang: error: cannot write output executable\n");
+            err_str("aegir: error: cannot write output executable\n");
             goto done;
         }
     } else if (!copy_binary_atomic(out_tmp, out_path)) {
-        err_str("lang: error: cannot write output executable\n");
+        err_str("aegir: error: cannot write output executable\n");
         goto done;
     }
     if (!cache_hit && cache_dir != NULL && cache_key[0] != '\0') {
@@ -3369,6 +3724,18 @@ static int resolve_pgo_dir(const char *path, char out[PATH_MAX],
     return 1;
 }
 
+static bool parse_native_target(const char *name, NativeTarget *out) {
+    if (strcmp(name, "x86_64-linux") == 0) {
+        *out = NATIVE_TARGET_X86_64_LINUX;
+        return true;
+    }
+    if (strcmp(name, "aarch64-linux") == 0) {
+        *out = NATIVE_TARGET_AARCH64_LINUX;
+        return true;
+    }
+    return false;
+}
+
 static int cmd_build(int argc, char **argv) {
     BuildOptions bo;
     StageTimes st;
@@ -3441,6 +3808,20 @@ static int cmd_build(int argc, char **argv) {
             i += 2;
         } else if (strncmp(tok, "--backend=", 10) == 0) {
             return usage_error_quoted("unknown backend '", tok + 10, "'");
+        } else if (strcmp(tok, "--target") == 0) {
+            if (i + 1 >= argc) {
+                return usage_error("missing argument for '--target'");
+            }
+            if (!parse_native_target(argv[i + 1], &bo.target)) {
+                return usage_error_quoted("unknown target '", argv[i + 1],
+                                          "'");
+            }
+            i += 2;
+        } else if (strncmp(tok, "--target=", 9) == 0) {
+            if (!parse_native_target(tok + 9, &bo.target)) {
+                return usage_error_quoted("unknown target '", tok + 9, "'");
+            }
+            i++;
         } else if (strcmp(tok, "--pgo-generate") == 0) {
             if (i + 1 >= argc) {
                 return usage_error("missing argument for '--pgo-generate'");
@@ -3471,6 +3852,21 @@ static int cmd_build(int argc, char **argv) {
         } else if (strcmp(tok, "--emit=proof") == 0) {
             bo.emit = "proof";
             i++;
+        } else if (strcmp(tok, "--emit=proof-lean") == 0) {
+            bo.emit = "proof-lean";
+            i++;
+        } else if (strcmp(tok, "--check-proof") == 0) {
+            if (i + 1 >= argc) {
+                return usage_error("missing argument for '--check-proof'");
+            }
+            bo.check_proof = argv[i + 1];
+            i += 2;
+        } else if (strncmp(tok, "--check-proof=", 14) == 0) {
+            if (tok[14] == '\0') {
+                return usage_error("missing argument for '--check-proof'");
+            }
+            bo.check_proof = tok + 14;
+            i++;
         } else if (strcmp(tok, "--emit=cfg") == 0) {
             bo.emit = "cfg";
             i++;
@@ -3495,6 +3891,8 @@ static int cmd_build(int argc, char **argv) {
                 bo.emit = "header";
             } else if (strcmp(argv[i + 1], "proof") == 0) {
                 bo.emit = "proof";
+            } else if (strcmp(argv[i + 1], "proof-lean") == 0) {
+                bo.emit = "proof-lean";
             } else if (strcmp(argv[i + 1], "cfg") == 0) {
                 bo.emit = "cfg";
             } else if (strcmp(argv[i + 1], "llvm") == 0) {
@@ -3565,6 +3963,17 @@ static int cmd_build(int argc, char **argv) {
                             raw_pgo_use != NULL)) {
         return usage_error("--lto and --pgo-* cannot be combined with --emit");
     }
+    if (bo.check_proof != NULL) {
+        if (bo.emit != NULL) {
+            return usage_error("--check-proof cannot be combined with --emit");
+        }
+        if (bo.output != NULL) {
+            return usage_error("--check-proof cannot be combined with -o");
+        }
+        if (bo.lto || raw_pgo_gen != NULL || raw_pgo_use != NULL) {
+            return usage_error("--check-proof cannot be combined with --lto or --pgo-*");
+        }
+    }
     if (raw_pgo_gen != NULL && raw_pgo_use != NULL) {
         return usage_error("--pgo-generate and --pgo-use cannot be combined");
     }
@@ -3579,10 +3988,17 @@ static int cmd_build(int argc, char **argv) {
     if (strcmp(bo.backend, "native") == 0 && bo.lto) {
         return usage_error("--lto requires --backend=c or --backend=llvm");
     }
+    if (bo.target != NATIVE_TARGET_HOST &&
+        bo.target != native_host_target() && bo.emit == NULL &&
+        bo.check_proof == NULL) {
+        err_str("aegir: error: cross-target native linking is not supported; "
+                "use --emit=obj or --emit=asm\n");
+        return 1;
+    }
     if (raw_pgo_gen != NULL) {
         int pr = resolve_pgo_dir(raw_pgo_gen, pgo_gen_resolved, false);
         if (pr == 0) {
-            err_str("lang: error: invalid PGO directory '");
+            err_str("aegir: error: invalid PGO directory '");
             err_str(raw_pgo_gen);
             err_str("' (directory must exist)\n");
             err_str(USAGE_LINE);
@@ -3594,7 +4010,7 @@ static int cmd_build(int argc, char **argv) {
     if (raw_pgo_use != NULL) {
         int pr = resolve_pgo_dir(raw_pgo_use, pgo_use_resolved, true);
         if (pr == 0) {
-            err_str("lang: error: invalid PGO directory '");
+            err_str("aegir: error: invalid PGO directory '");
             err_str(raw_pgo_use);
             err_str("'\n");
             err_str(USAGE_LINE);
@@ -3602,7 +4018,7 @@ static int cmd_build(int argc, char **argv) {
             return 2;
         }
         if (pr == 2) {
-            err_str("lang: error: PGO profile not found in '");
+            err_str("aegir: error: PGO profile not found in '");
             err_str(raw_pgo_use);
             err_str("' (expected gen.gcda from --pgo-generate)\n");
             err_str(USAGE_LINE);
@@ -3624,8 +4040,9 @@ static int cmd_build(int argc, char **argv) {
     po.pgo_generate = bo.pgo_generate;
     po.pgo_use = bo.pgo_use;
     po.jobs = jobs;
-    po.artifacts = bo.emit == NULL;
-    po.no_cache = po.no_cache || (bo.emit != NULL);
+    bo.jobs = jobs;
+    po.artifacts = bo.emit == NULL && bo.check_proof == NULL;
+    po.no_cache = po.no_cache || (bo.emit != NULL) || (bo.check_proof != NULL);
     po.config = (bo.release || bo.opt_level >= 2) ? "release"
                  : (bo.opt_level == 0 ? "debug" : "release");
     bo.config = po.config;
@@ -3638,7 +4055,7 @@ static int cmd_build(int argc, char **argv) {
     if (pkg.entry != NULL) {
         bo.input = pkg.entry;
     }
-    if (bo.emit == NULL && !po.no_cache) {
+    if (bo.emit == NULL && bo.check_proof == NULL && !po.no_cache) {
         if (pkg.active) {
             pkg_fill_cache_identity(&po);
             pkg_compute_cache_key(&pkg, &po, AEGIR_VERSION);
@@ -3651,7 +4068,7 @@ static int cmd_build(int argc, char **argv) {
     g_json_diags = bo.json;
     rc = build_native(&bo, false, &st);
     g_json_diags = false;
-    if (rc == 0 && bo.json) {
+    if (rc == 0 && bo.json && bo.check_proof == NULL) {
         diag_render_json(bo.input, NULL, NULL);
     }
     timing_output(&st, bo.verbose, bo.json);
@@ -3750,7 +4167,7 @@ static int cmd_run(int argc, char **argv) {
         return usage_error("missing input file");
     }
     if (run_backend != NULL && !release) {
-        return usage_error("--backend requires --release for 'lang run'");
+        return usage_error("--backend requires --release for 'aegir run'");
     }
     po.json = json;
     po.opt_level = release ? 2 : 0;
@@ -3902,7 +4319,7 @@ static int cmd_check(int argc, char **argv) {
 
 
 /* ------------------------------------------------------------------ */
-/* lang audit: unchecked boundary site report and waiver registry      */
+/* aegir audit: unchecked boundary site report and waiver registry      */
 /* ------------------------------------------------------------------ */
 
 #define AUDIT_MAX_FILE (16u * 1024u * 1024u)
@@ -4360,7 +4777,7 @@ static void audit_json_string(const uint8_t *data, size_t len) {
 static int cmd_audit(int argc, char **argv) {
     AuditStrVec paths = {NULL, 0, 0};
     size_t scan_i;
-    /* `lang audit --offline` is the package/vendor/lock integrity audit;
+    /* `aegir audit --offline` is the package/vendor/lock integrity audit;
      * other invocations are the unchecked-boundary site/waiver report. */
     for (scan_i = 1; scan_i < (size_t)argc; scan_i++) {
         if (strcmp(argv[scan_i], "--offline") == 0) {
@@ -4383,7 +4800,7 @@ static int cmd_audit(int argc, char **argv) {
     for (i = 0; i < (size_t)argc && i < 2u; i++) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             static const char help[] =
-                "usage: lang audit [paths...] [--json] [--waivers <path>]\n"
+                "usage: aegir audit [paths...] [--json] [--waivers <path>]\n"
                 "Report every unchecked boundary site and validate waiver\n"
                 "references against the waiver registry (default\n"
                 "spec/unchecked-waivers.toml when present).\n";
@@ -4399,7 +4816,7 @@ static int cmd_audit(int argc, char **argv) {
         const char *tok = argv[argi];
         if (strcmp(tok, "--help") == 0 || strcmp(tok, "-h") == 0) {
             static const char help[] =
-                "usage: lang audit [paths...] [--json] [--waivers <path>]\n"
+                "usage: aegir audit [paths...] [--json] [--waivers <path>]\n"
                 "Report every unchecked boundary site and validate waiver\n"
                 "references against the waiver registry (default\n"
                 "spec/unchecked-waivers.toml when present).\n";
@@ -4439,7 +4856,7 @@ static int cmd_audit(int argc, char **argv) {
         if (!audit_load_waivers(waiver_path, &waivers)) {
             audit_strvec_free(&paths);
             audit_waivers_free(&waivers);
-            err_str("lang: error: cannot load waiver registry '");
+            err_str("aegir: error: cannot load waiver registry '");
             err_str(waiver_path);
             err_str("'\n");
             return 2;
@@ -4448,14 +4865,14 @@ static int cmd_audit(int argc, char **argv) {
         if (!audit_load_waivers("spec/unchecked-waivers.toml", &waivers)) {
             audit_strvec_free(&paths);
             audit_waivers_free(&waivers);
-            err_str("lang: error: cannot load waiver registry "
+            err_str("aegir: error: cannot load waiver registry "
                     "'spec/unchecked-waivers.toml'\n");
             return 2;
         }
     }
     for (i = 0; i < paths.len; i++) {
         if (!audit_collect(paths.items[i], &files)) {
-            err_str("lang: error: cannot scan '");
+            err_str("aegir: error: cannot scan '");
             err_str(paths.items[i]);
             err_str("'\n");
             audit_strvec_free(&paths);
@@ -4482,7 +4899,7 @@ static int cmd_audit(int argc, char **argv) {
         size_t ti;
         if (!audit_read_file(files.items[i], AUDIT_MAX_FILE, &data, &len,
                              &err_no)) {
-            err_str("lang: error: cannot read '");
+            err_str("aegir: error: cannot read '");
             err_str(files.items[i]);
             err_str("'\n");
             ok = false;
@@ -4691,6 +5108,9 @@ static int cmd_verify(int argc, char **argv) {
         } else if (strcmp(tok, "--json") == 0) {
             opts.json = true;
             i++;
+        } else if (strcmp(tok, "--emit-lean") == 0) {
+            opts.emit_lean = true;
+            i++;
         } else if (strcmp(tok, "--no-cache") == 0) {
             opts.no_cache = true;
             i++;
@@ -4743,6 +5163,9 @@ static int cmd_verify(int argc, char **argv) {
     if (path == NULL) {
         return usage_error("missing input file");
     }
+    if (opts.emit_lean && opts.json) {
+        return usage_error("--emit-lean cannot be combined with --json");
+    }
     g_json_diags = opts.json;
     rc = compile_source_path(path, &c, &st);
     if (rc != 0) {
@@ -4755,7 +5178,19 @@ static int cmd_verify(int argc, char **argv) {
     rc = verify_run(c.prog, c.vsrc != NULL ? c.vsrc : &c.src, path, &opts, &report);
     timing_add(&st, STAGE_VERIFY, t0);
     if (report != NULL) {
-        if (opts.json) {
+        if (opts.emit_lean) {
+            char *lean_text = NULL;
+            size_t lean_len = 0;
+            const char *lerr = NULL;
+            if (!verify_format_lean(report, &lean_text, &lean_len, &lerr)) {
+                internal_error_report(lerr != NULL ? lerr
+                                                   : "Lean verification export failed");
+                rc = 1;
+            } else if (!io_write_all(1, lean_text, lean_len)) {
+                rc = 1;
+            }
+            free(lean_text);
+        } else if (opts.json) {
             verify_print_json(report, &opts);
         } else {
             verify_print_human(report, &opts);
@@ -4768,7 +5203,7 @@ static int cmd_verify(int argc, char **argv) {
 }
 
 static const char *C_BENCH_USAGE =
-    "usage: lang bench [--check] [--strict] [--compile] [--json] [--iterations N] "
+    "usage: aegir bench [--check] [--strict] [--compile] [--json] [--iterations N] "
     "[--out <path>]\n";
 
 static bool bench_script_path(char **out) {
@@ -4850,7 +5285,7 @@ static int cmd_bench(int argc, char **argv) {
         }
         if (strcmp(a, "--iterations") == 0 || strcmp(a, "--out") == 0) {
             if (i + 1 >= argc) {
-                err_str("lang: error: missing argument for '");
+                err_str("aegir: error: missing argument for '");
                 err_str(a);
                 err_str("'\n");
                 err_str(C_BENCH_USAGE);
@@ -4865,14 +5300,14 @@ static int cmd_bench(int argc, char **argv) {
             continue;
         }
         if (a[0] == '-') {
-            err_str("lang: error: unknown bench option '");
+            err_str("aegir: error: unknown bench option '");
             err_str(a);
             err_str("'\n");
             err_str(C_BENCH_USAGE);
             free(python);
             return 2;
         }
-        err_str("lang: error: unexpected argument '");
+        err_str("aegir: error: unexpected argument '");
         err_str(a);
         err_str("'\n");
         err_str(C_BENCH_USAGE);
@@ -4880,7 +5315,7 @@ static int cmd_bench(int argc, char **argv) {
         return 2;
     }
     if (!bench_script_path(&script) || script == NULL) {
-        err_str("lang: error: cannot locate tools/bench/run_bench.py "
+        err_str("aegir: error: cannot locate tools/bench/run_bench.py "
                 "(set AEGIR_BENCH_SCRIPT)\n");
         free(python);
         return 2;
@@ -4910,7 +5345,7 @@ static int cmd_bench(int argc, char **argv) {
         free(self_buf);
         free(python);
         if (rc < 0) {
-            err_str("lang: error: failed to run benchmark runner\n");
+            err_str("aegir: error: failed to run benchmark runner\n");
             return 2;
         }
         return rc;
@@ -5091,7 +5526,7 @@ static int driver_dispatch(int argc, char **argv) {
             return usage_error("unknown command (did you mean '--help'?)");
         }
         if (sug != NULL) {
-            err_str("lang: error: unknown command '");
+            err_str("aegir: error: unknown command '");
             err_str(cmd);
             err_str("' (did you mean '");
             err_str(sug);

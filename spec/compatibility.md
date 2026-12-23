@@ -1,6 +1,6 @@
 # Aegir M5 — Compatibility, Deprecation, and Migration
 
-This section defines the M5 stability policy, deprecation mechanism, `lang
+This section defines the M5 stability policy, deprecation mechanism, `aegir
 fix`, compatibility corpus, and removed-syntax diagnostics. Section number
 `§20`; the user-facing policy is documented in `docs/reference/stability.md`.
 
@@ -8,7 +8,7 @@ fix`, compatibility corpus, and removed-syntax diagnostics. Section number
 
 | Tier | Covered | Policy |
 |---|---|---|
-| Stable syntax/semantics | `spec/` accepted features, `spec/features.toml` status `accepted` | Breaking changes require a major (1.0+) or minor (pre-1.0) release, migration guide, and `lang fix` where mechanical |
+| Stable syntax/semantics | `spec/` accepted features, `spec/features.toml` status `accepted` | Breaking changes require a major (1.0+) or minor (pre-1.0) release, migration guide, and `aegir fix` where mechanical |
 | Stable diagnostics | `E####`/`R####`/`W####` codes and meanings; diagnostic wording may improve | Codes are never reused for a different condition; required base messages and spans remain stable |
 | Stable stdlib | `stdlib/` public items documented with `Stability: stable` | Follows language major/minor; deprecation cycle required before removal |
 | Stable CLI/JSON | subcommands, flags, `--json` schemas versioned `schema_version: 1`, exit codes 0/1/2/101 | Additive fields allowed in minor; removing/renaming fields needs major + migration |
@@ -17,29 +17,29 @@ fix`, compatibility corpus, and removed-syntax diagnostics. Section number
 | Not stable | compiler internals, generated C/IR text beyond golden tests, diagnostic wording, benchmark numbers/performance, `unchecked`/internal names, deferred features | May change any release |
 
 Pre-1.0 (`0.y.z-mN`): minor/milestone releases may break with migration notes
-and `lang fix`; patch releases never break. 1.0+: semver (breaking = major,
+and `aegir fix`; patch releases never break. 1.0+: semver (breaking = major,
 additive = minor, fix = patch); stdlib aligns with language major/minor. Spec
 version and language version move together (`spec/version.md`).
 
 ## §20.2 Deprecation cycle
 
-An item is deprecated by (1) a doc marker `/// @deprecated <since>
+An item is deprecated by (1) a doc marker `// @deprecated <since>
 <replacement> <reason>` on the declaration, (2) the feature matrix/spec/doc
 notes, and (3) a registered warning `W0200` ("use of deprecated item") emitted
-by `lang lint` at each use, with message naming the replacement and a
+by `aegir lint` at each use, with message naming the replacement and a
 structured fix replacing the callee when the replacement has an identical
 signature. Deprecated items remain compiled and tested for at least one minor
 milestone (documented window) before removal; removal requires a breaking
-release, migration guide, and `lang fix` rule or manual steps. Removed names
+release, migration guide, and `aegir fix` rule or manual steps. Removed names
 are not reused for a different meaning without an RFC. M5 marks the
 `os_channel_create`/`os_channel_send`/`os_channel_recv`/`os_channel_close`
 wrappers deprecated in favor of the `chan_*` builtins; they remain accepted
 in M5.
 
-## §20.3 `lang fix`
+## §20.3 `aegir fix`
 
-`lang fix [files...] [--rule <name>] [--check] [--json] [--write]` applies
-deterministic structured-fix rules shared with `lang lint` (`W0102`, `W0104`,
+`aegir fix [files...] [--rule <name>] [--check] [--json] [--write]` applies
+deterministic structured-fix rules shared with `aegir lint` (`W0102`, `W0104`,
 `W0200`). Rules: `unreachable-statement`, `redundant-cast`,
 `deprecated-item`; unknown rules are usage errors (exit 2). Behavior:
 
@@ -67,7 +67,7 @@ changed syntax") is emitted when an M0–M3 identifier position contains the
 M4-reserved keywords `for` or `import` (e.g., `i32 for = 1;`); the detail
 names the version (`0.5.0-m4`), tells the user to rename the identifier, and
 links `docs/guide/migration/0.5.0-m4.md`. Other changed behavior is documented
-in migration notes; if no safe mechanical rewrite exists, `lang fix` does not
+in migration notes; if no safe mechanical rewrite exists, `aegir fix` does not
 guess (manual steps in the guide). Manifest `compiler` constraints are
 enforced at package preparation with `E0346` (satisfied constraints proceed)
 and are covered by compatibility tests.
@@ -78,7 +78,7 @@ and are covered by compatibility tests.
 milestone `0.1.0-m0`..`0.5.0-m4`. `tests/compat/run_compat_tests.sh` (gate:
 `make compat-test`, CI mirror/local gate) requires each program to compile and
 run with expected stdout, or fail with its documented migration diagnostic and
-hint; deprecation fixtures must also apply `lang fix` in a temporary copy,
+hint; deprecation fixtures must also apply `aegir fix` in a temporary copy,
 run with identical output, and lint clean afterwards. The script also checks
 manifest compiler-constraint acceptance and rejection. Tests are offline and
 deterministic.
@@ -95,8 +95,8 @@ newly reserved keyword); floats add `f32`/`f64`/`E0353`; loop forms add
 `loop`/`do`/labels/`E0354`–`E0355`; match extensions add `E0356`; and
 `defer`/`for` loop contracts add the reserved keyword `defer`, `defer_stmt`,
 and `E0357`; declarations add `global`, `global_decl`, non-extern prototypes (including generic/contract-bearing matching), runtime-initialized/non-scalar/reference globals, borrows/aliases, and `E0358`/`E0359`; reference storage accepts references in struct fields/enum payloads/reference arrays/generic arguments under the conservative lexical-origin rules of §07.2 (no new syntax/keyword; `E0327` is narrowed to remaining cast/constant/global/slot-type positions); interpolation format specifiers add `format_spec` and `E0360`; `goto`/general statement labels add the reserved keyword `goto`, `goto_stmt`, `labeled_stmt`, and `E0361`; static-dispatch traits/implementations/bounds/method calls add `trait`/`impl`, `trait_decl`, `impl_decl`, `bound_list`, `method_call`, and `E0362`–`E0367`; slices/raw pointers add slice/pointer type forms, range slicing, dynamic-array literals, unchecked-gated pointer operations, `..`, `slice_len`, and `E0368` (43 keywords, 89 grammar productions, 44 builtins, 83 compile diagnostics, 15 traps). `E0330`,
-`E0401`, `E0347` keep their codes; new CLI surfaces are `lang audit` and
-`lang build --emit=header`. Existing identifiers named `drop` or `unchecked`
+`E0401`, `E0347` keep their codes; new CLI surfaces are `aegir audit` and
+`aegir build --emit=header`. Existing identifiers named `drop` or `unchecked`
 must be renamed when migrating (no automatic rename). The M5 compatibility
 corpus remains valid; `spec/version.md` records the lane.
 

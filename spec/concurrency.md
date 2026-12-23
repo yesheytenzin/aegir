@@ -123,7 +123,7 @@ unwound across C frames; `join` has no error/panic result in M2. Printing
 builtins are serialized per call so concurrent prints do not interleave inside
 a single write.
 
-`lang build`/`lang run --release` generate native calls to the runtime
+`aegir build`/`aegir run --release` generate native calls to the runtime
 (`rt_thread_*`, `rt_chan_*`, `rt_mutex_*`, `rt_atomic_*`); the dev VM and the
 Python reference interpreter implement the same primitives with the same
 observable behavior (including blocking, close/drain, and trap exit code).
@@ -436,11 +436,11 @@ scheduling hint.
   cannot occur; popped nodes remain in a retirement list until destroy.
   `LfStack`/`LfQueue` explicitly `impl Send`/`impl Share` so scoped borrows
   can share a handle with workers. All stdlib sites carry inline `unchecked`
-  invariant annotations and are reported by `lang audit`.
+  invariant annotations and are reported by `aegir audit`.
 * **Safety boundary.** Lock-free algorithms using these primitives require a
   manual progress/ordering proof (ABA avoidance, no lost wakeup, no data-race
   on non-atomic state); the `unchecked` annotation records that obligation and
-  `lang audit` reports each site. Safe atomic/CAS/fence operations remain
+  `aegir audit` reports each site. Safe atomic/CAS/fence operations remain
   checked/typed as §10.6–§10.7.
 
 ## §10.12 Thread-local state and per-thread allocators

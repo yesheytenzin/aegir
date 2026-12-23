@@ -1,44 +1,44 @@
-/// @module collections::vec
-/// Growable contiguous vector `Vec<T>` backed by an explicit runtime slot
-/// buffer. Element type `T` must be a Copy scalar or `str`.
-///
-/// Allocation: `vec_new` allocates no slots; `vec_push` grows geometrically
-/// (4, 8, 16, ... slots) via `buf_reserve`. Call `vec_free` to release the
-/// buffer. No global state; not thread-safe (mutating functions require
-/// exclusive access).
-///
-/// Stability: stable.
+// @module collections::vec
+// Growable contiguous vector `Vec<T>` backed by an explicit runtime slot
+// buffer. Element type `T` must be a Copy scalar or `str`.
+//
+// Allocation: `vec_new` allocates no slots; `vec_push` grows geometrically
+// (4, 8, 16, ... slots) via `buf_reserve`. Call `vec_free` to release the
+// buffer. No global state; not thread-safe (mutating functions require
+// exclusive access).
+//
+// Stability: stable.
 
-/// Growable vector of `T`. Fields are public; prefer the functions below.
-///
-/// Stability: stable.
-/// @example
-/// ```agr
-/// i32 main() {
-///     Vec[i32] v = vec_new[i32]();
-///     print_i64(vec_len[i32](&v)); print_nl(); // expect: 0
-///     return 0;
-/// }
-/// ```
+// Growable vector of `T`. Fields are public; prefer the functions below.
+//
+// Stability: stable.
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     print_i64(vec_len[i32](&v)); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
 pub struct Vec[T] {
     buf data;
     i64 len;
     i64 cap;
 }
 
-/// Create an empty vector with no allocated slots.
-///
-/// Stability: stable.
-/// @returns a new empty Vec<T>
-/// @cost no allocation
-/// @example
-/// ```agr
-/// i32 main() {
-///     Vec[i32] v = vec_new[i32]();
-///     print_bool(vec_is_empty[i32](&v)); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// Create an empty vector with no allocated slots.
+//
+// Stability: stable.
+// @returns a new empty Vec<T>
+// @cost no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     print_bool(vec_is_empty[i32](&v)); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub Vec[T] vec_new[T]() {
     return Vec[T] {
         data: buf_new(),
@@ -47,20 +47,20 @@ pub Vec[T] vec_new[T]() {
     };
 }
 
-/// Create an empty vector with capacity for at least `capacity` elements.
-///
-/// Stability: stable.
-/// @param capacity initial slot capacity (negative is treated as 0)
-/// @returns a new Vec<T>
-/// @cost allocates `max(capacity, 0) * 16` bytes
-/// @example
-/// ```agr
-/// i32 main() {
-///     Vec[i32] v = vec_with_capacity[i32](8);
-///     print_i64(v.cap); print_nl(); // expect: 8
-///     return 0;
-/// }
-/// ```
+// Create an empty vector with capacity for at least `capacity` elements.
+//
+// Stability: stable.
+// @param capacity initial slot capacity (negative is treated as 0)
+// @returns a new Vec<T>
+// @cost allocates `max(capacity, 0) * 16` bytes
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_with_capacity[i32](8);
+//     print_i64(v.cap); print_nl(); // expect: 8
+//     return 0;
+// }
+// ```
 pub Vec[T] vec_with_capacity[T](i64 capacity) {
     if (capacity < 0) {
         capacity = 0;
@@ -77,23 +77,23 @@ pub Vec[T] vec_with_capacity[T](i64 capacity) {
     return out;
 }
 
-/// Append a value to the end of the vector, growing if needed.
-///
-/// Stability: stable.
-/// @param self vector to mutate
-/// @param value value to append
-/// @panics traps R0012 if capacity growth would exceed 2^30 slots;
-///         traps R0013 if allocation fails
-/// @cost amortized O(1); may allocate and copy on growth
-/// @example
-/// ```agr
-/// i32 main() {
-///     Vec[i32] v = vec_new[i32]();
-///     vec_push[i32](&mut v, 4);
-///     print_i64(vec_len[i32](&v)); print_nl(); // expect: 1
-///     return 0;
-/// }
-/// ```
+// Append a value to the end of the vector, growing if needed.
+//
+// Stability: stable.
+// @param self vector to mutate
+// @param value value to append
+// @panics traps R0012 if capacity growth would exceed 2^30 slots;
+//         traps R0013 if allocation fails
+// @cost amortized O(1); may allocate and copy on growth
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     vec_push[i32](&mut v, 4);
+//     print_i64(vec_len[i32](&v)); print_nl(); // expect: 1
+//     return 0;
+// }
+// ```
 pub void vec_push[T](&mut Vec[T] self, T value) {
     i64 len = self.len;
     i64 cap = self.cap;
@@ -120,44 +120,44 @@ pub void vec_push[T](&mut Vec[T] self, T value) {
     self.len = len + 1;
 }
 
-/// Return a copy of the element at `index`, or None when out of range.
-///
-/// Stability: stable.
-/// @param self vector to read
-/// @param index zero-based index
-/// @returns Some(element) or None
-/// @cost O(1), no allocation
-/// @example
-/// ```agr
-/// i32 main() {
-///     Vec[i32] v = vec_new[i32]();
-///     vec_push[i32](&mut v, 8);
-///     Option[i32] got = vec_get[i32](&v, 0);
-///     print_i32(option_unwrap_or[i32](got, 0)); print_nl(); // expect: 8
-///     return 0;
-/// }
-/// ```
+// Return a copy of the element at `index`, or None when out of range.
+//
+// Stability: stable.
+// @param self vector to read
+// @param index zero-based index
+// @returns Some(element) or None
+// @cost O(1), no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     vec_push[i32](&mut v, 8);
+//     Option[i32] got = vec_get[i32](&v, 0);
+//     print_i32(option_unwrap_or[i32](got, 0)); print_nl(); // expect: 8
+//     return 0;
+// }
+// ```
 pub Option[T] vec_get[T](&Vec[T] self, i64 index) {
     return slot_get_opt[T](self.data, index, self.len);
 }
 
-/// Replace the element at `index`. Returns false when out of range.
-///
-/// Stability: stable.
-/// @param self vector to mutate
-/// @param index zero-based index
-/// @param value replacement value
-/// @returns true when replaced, false when index is out of range
-/// @cost O(1)
-/// @example
-/// ```agr
-/// i32 main() {
-///     Vec[i32] v = vec_new[i32]();
-///     vec_push[i32](&mut v, 1);
-///     print_bool(vec_set[i32](&mut v, 0, 5)); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// Replace the element at `index`. Returns false when out of range.
+//
+// Stability: stable.
+// @param self vector to mutate
+// @param index zero-based index
+// @param value replacement value
+// @returns true when replaced, false when index is out of range
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     vec_push[i32](&mut v, 1);
+//     print_bool(vec_set[i32](&mut v, 0, 5)); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub bool vec_set[T](&mut Vec[T] self, i64 index, T value) {
     if (index < 0 || index >= self.len) {
         return false;
@@ -166,22 +166,22 @@ pub bool vec_set[T](&mut Vec[T] self, i64 index, T value) {
     return true;
 }
 
-/// Remove and return the last element, or None when empty.
-///
-/// Stability: stable.
-/// @param self vector to mutate
-/// @returns Some(last element) or None
-/// @cost O(1)
-/// @example
-/// ```agr
-/// i32 main() {
-///     Vec[i32] v = vec_new[i32]();
-///     vec_push[i32](&mut v, 6);
-///     Option[i32] got = vec_pop[i32](&mut v);
-///     print_i32(option_unwrap_or[i32](got, 0)); print_nl(); // expect: 6
-///     return 0;
-/// }
-/// ```
+// Remove and return the last element, or None when empty.
+//
+// Stability: stable.
+// @param self vector to mutate
+// @returns Some(last element) or None
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     vec_push[i32](&mut v, 6);
+//     Option[i32] got = vec_pop[i32](&mut v);
+//     print_i32(option_unwrap_or[i32](got, 0)); print_nl(); // expect: 6
+//     return 0;
+// }
+// ```
 pub Option[T] vec_pop[T](&mut Vec[T] self) {
     if (self.len == 0) {
         return Option[T]::None;
@@ -190,77 +190,77 @@ pub Option[T] vec_pop[T](&mut Vec[T] self) {
     return Option[T]::Some(slot_load[T](self.data, self.len));
 }
 
-/// Set the length to zero without freeing the buffer.
-///
-/// Stability: stable.
-/// @param self vector to clear
-/// @cost O(1), no allocation
-/// @example
-/// ```agr
-/// i32 main() {
-///     Vec[i32] v = vec_new[i32]();
-///     vec_push[i32](&mut v, 1);
-///     vec_clear[i32](&mut v);
-///     print_i64(vec_len[i32](&v)); print_nl(); // expect: 0
-///     return 0;
-/// }
-/// ```
+// Set the length to zero without freeing the buffer.
+//
+// Stability: stable.
+// @param self vector to clear
+// @cost O(1), no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     vec_push[i32](&mut v, 1);
+//     vec_clear[i32](&mut v);
+//     print_i64(vec_len[i32](&v)); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
 pub void vec_clear[T](&mut Vec[T] self) {
     self.len = 0;
 }
 
-/// Number of elements in the vector.
-///
-/// Stability: stable.
-/// @param self vector to inspect
-/// @returns element count
-/// @cost O(1)
-/// @example
-/// ```agr
-/// i32 main() {
-///     Vec[i32] v = vec_new[i32]();
-///     print_i64(vec_len[i32](&v)); print_nl(); // expect: 0
-///     return 0;
-/// }
-/// ```
+// Number of elements in the vector.
+//
+// Stability: stable.
+// @param self vector to inspect
+// @returns element count
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     print_i64(vec_len[i32](&v)); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
 pub i64 vec_len[T](&Vec[T] self) {
     return self.len;
 }
 
-/// True when the vector has zero elements.
-///
-/// Stability: stable.
-/// @param self vector to inspect
-/// @returns true when len == 0
-/// @cost O(1)
-/// @example
-/// ```agr
-/// i32 main() {
-///     Vec[i32] v = vec_new[i32]();
-///     print_bool(vec_is_empty[i32](&v)); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// True when the vector has zero elements.
+//
+// Stability: stable.
+// @param self vector to inspect
+// @returns true when len == 0
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     print_bool(vec_is_empty[i32](&v)); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub bool vec_is_empty[T](&Vec[T] self) {
     return self.len == 0;
 }
 
-/// Release the backing slot buffer and reset length/capacity to zero.
-/// The vector must not be used until reinitialized with vec_new.
-///
-/// Stability: stable.
-/// @param self vector to free
-/// @cost frees the backing buffer
-/// @example
-/// ```agr
-/// i32 main() {
-///     Vec[i32] v = vec_new[i32]();
-///     vec_push[i32](&mut v, 1);
-///     vec_free[i32](&mut v);
-///     print_i64(v.len); print_nl(); // expect: 0
-///     return 0;
-/// }
-/// ```
+// Release the backing slot buffer and reset length/capacity to zero.
+// The vector must not be used until reinitialized with vec_new.
+//
+// Stability: stable.
+// @param self vector to free
+// @cost frees the backing buffer
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     vec_push[i32](&mut v, 1);
+//     vec_free[i32](&mut v);
+//     print_i64(v.len); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
 pub void vec_free[T](&mut Vec[T] self) {
     unchecked "waiver: stdlib-vec-free-001" {
         buf_free(self.data);

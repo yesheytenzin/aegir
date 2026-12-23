@@ -1,0 +1,12 @@
+// test: generic drop must pass its own type parameters through in order
+// expect-error: E0349
+struct Pair[A, B] {
+    A left;
+    B right;
+}
+drop[A, B] Pair[B, A] {
+    print_str("no");
+}
+i32 main() {
+    return 0;
+}

@@ -83,8 +83,9 @@ compiler special cases are needed beyond monomorphization. Rules to remember:
   layout, while uninhabited by-value cycles are rejected (`E0328`); `Thread`
   and `buf` take no type arguments (`E0342`).
 * Generic `extern` declarations are rejected at parse time (`E0202`);
-  generic `drop` declarations and drop-managed types in generic aggregates are
-  `E0349`.
+  `drop[T] Name[T]` declares a destructor for a generic struct, and generic
+  aggregates may store drop-managed values unless that makes them recursive or
+  they hold references (`E0349`, §07.9).
 * `slot_load[T]`/`slot_store[T]`/`slot_get_opt[T]`/`slot_try_push[T]` require
   exactly one explicit type argument `T` that is a Copy scalar or `str`;
   collection elements/keys use the same restriction today.

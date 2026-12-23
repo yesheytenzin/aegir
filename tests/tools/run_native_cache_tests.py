@@ -14,7 +14,7 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-LANG = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "build/release/lang").resolve())
+LANG = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "build/release/aegir").resolve())
 
 PASS = 0
 FAIL = 0

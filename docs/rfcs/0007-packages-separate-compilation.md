@@ -9,7 +9,7 @@
 ## Summary
 
 The package layer is optional and deterministic. Single-file programs need no
-manifest (`lang run foo.agr` is unchanged). Projects with `lang.toml` get a
+manifest (`aegir run foo.agr` is unchanged). Projects with `lang.toml` get a
 bounded strict manifest, path/git/static-registry dependencies with
 deterministic semver resolution, checksums and optional Ed25519 signatures,
 a byte-stable `lang.lock` (version 1), vendor/offline/audit/fetch commands, no
@@ -60,14 +60,14 @@ Dependencies support exactly one source each: local `path`, `git = "https://..."
 constraint. `build` keys/tables are rejected; manifests never execute code.
 
 ```sh
-lang build                       # resolve, lock, build with content-addressed cache
-lang build --locked --offline    # require matching lock, use cache/vendor only
-lang update                      # regenerate lang.lock after dependency changes
-lang vendor && lang vendor --check
-lang audit --json                # verify lock, tree/interface hashes, vendor, symlinks
-lang fetch --locked
-lang tree --json
-lang build -j4                   # compile independent dependency packages in parallel
+aegir build                       # resolve, lock, build with content-addressed cache
+aegir build --locked --offline    # require matching lock, use cache/vendor only
+aegir update                      # regenerate lang.lock after dependency changes
+aegir vendor && aegir vendor --check
+aegir audit --json                # verify lock, tree/interface hashes, vendor, symlinks
+aegir fetch --locked
+aegir tree --json
+aegir build -j4                   # compile independent dependency packages in parallel
 ```
 
 What users should expect:
@@ -75,7 +75,7 @@ What users should expect:
 * `lang.lock` (`version = 1`) records resolved name/version/source/source
   locator (`path`, pinned git `rev`, or registry checksum/optional signature),
   tree `hash`, `interface` hash, and features; any drift is `E0346` until
-  `lang update`/`add`/`remove`/`fetch`/`vendor` regenerates it (`--locked`
+  `aegir update`/`add`/`remove`/`fetch`/`vendor` regenerates it (`--locked`
   additionally requires the file to exist).
 * `vendor/<name>` copies are tree-hash verified; symlinks are refused;
   `--offline` prefers `vendor/` or the local cache and requires a matching lock
@@ -85,7 +85,7 @@ What users should expect:
   required and verified with the host `openssl` binary via explicit argv.
 * Archives are extracted by a bounded reader that rejects traversal,
   absolute paths, symlinks/hardlinks/devices, and oversized/unbounded entries.
-* `lang build`/`lang run --release` reuse the content-addressed executable
+* `aegir build`/`aegir run --release` reuse the content-addressed executable
   cache; single-file builds use an object cache; `--no-cache` bypasses both;
   `--emit=*` never caches; `--link` bypasses the executable cache. Artifacts
   and caches are deterministic and independent of `-j`.
@@ -141,18 +141,18 @@ feature/compiler-constraint/artifact/cache) are registered in
    tree `hash` (SHA-256 of sorted relative files excluding `build`, `vendor`,
    `.git`, `lang.lock`, symlinks), `interface` hash, and features. `lang.lock`
    is written deterministically (`version = 1`, sorted `[[package]]` entries);
-   byte-for-byte drift or missing `--locked` lock is `E0346`. `lang vendor`
+   byte-for-byte drift or missing `--locked` lock is `E0346`. `aegir vendor`
    copies resolved trees into `vendor/<name>` (excluding `build`/`vendor`/
    `.git`), refuses symlinks, and writes `vendor/checksums.txt`;
-   `lang vendor --check` and any build with vendored deps verify tree hashes
+   `aegir vendor --check` and any build with vendored deps verify tree hashes
    (`E0346` on mismatch). `--offline` resolves remote dependencies from
-   `vendor/<name>` or local source cache with a matching lock entry. `lang
+   `vendor/<name>` or local source cache with a matching lock entry. `aegir
    fetch` resolves and validates lock/fetches; registry archives verify
    `sha256` and, when a key is configured, Ed25519 signatures via
-   `openssl pkeyutl -verify -pubin -rawin` (`E0346` on failure). `lang audit`
+   `openssl pkeyutl -verify -pubin -rawin` (`E0346` on failure). `aegir audit`
    verifies lock consistency, locked interface/source hashes, vendor checksums
    and every vendored tree hash, and rejects symlinks anywhere in the vendor
-   tree. `lang tree` prints the deterministic dependency tree. Package
+   tree. `aegir tree` prints the deterministic dependency tree. Package
    commands `add`, `remove`, `update`, `fetch`, `vendor`, `audit`, `tree`
    emit deterministic human output or `schema_version: 1` JSON
    (`{"ok":false,"errors":[{"code","message"}]}` on `E0345`/`E0346`).
@@ -200,7 +200,7 @@ feature/compiler-constraint/artifact/cache) are registered in
    emission/linking remains whole-program deterministic C `-O2`; opt-in
    `--lto` package builds partition dependency/root modules into deterministic
    compilation units (C or direct LLVM IR) linked with full LTO bitcode/objects
-   (see RFC [0008](0008-backend-strategy.md)). Package `lang build`/`lang run
+   (see RFC [0008](0008-backend-strategy.md)). Package `aegir build`/`aegir run
    --release` use `<root>/build/<config>/cache/<key>.{bin,meta}` (override
    `$LANG_CACHE`), keyed by compiler version/identity, host `$CC`
    identity/version, `rt.h` hash, IR version, runtime ABI, target, backend,
@@ -288,7 +288,7 @@ changes do not invalidate dependents while interface changes do.
   helpers.
 * Compatibility/tooling: `tests/compat/run_compat_tests.sh` checks `compiler`
   constraint acceptance/rejection; `tests/tools/run_tool_tests.sh` covers
-  package commands/JSON and `lang audit`; `tests/run-tests.sh` covers module
+  package commands/JSON and `aegir audit`; `tests/run-tests.sh` covers module
   resolution/prelude/parity; `make property`/`make mutation` cover corpus
   parity and mutation detection.
 * Compile budgets: `make bench-strict` enforces stdlib/medium/incremental/

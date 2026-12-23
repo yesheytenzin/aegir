@@ -17,7 +17,7 @@ under the existing design-review process.
 Aegir M5 plus the production-track additions has a working lexer/parser/sema
 pipeline, typed IR and verifier, bytecode v9 VM, native C backend (`cc -O2`),
 runtime ABI 7, contracts and
-`lang verify`, deterministic formatting/linting/fix/LSP/tooling, source
+`aegir verify`, deterministic formatting/linting/fix/LSP/tooling, source
 packages with lock/vendor/offline/cache plus per-package interfaces/artifacts,
 a self-hosting subset compiler with a stage0→stage1→stage2/3 fixpoint, and a
 full local gate (`make gate` / `scripts/ci-local.sh`).
@@ -188,8 +188,8 @@ optimizing the emitter or adding the large safety surface.
    `spec/concurrency.md` §10);
    publisher/advisory registry APIs beyond protocol v1, semver `||` unions,
    distributed caches, and build hooks (explicitly rejected);
-   direct ARM64 machine-code lowering, full host C compiler retirement, and
-   IR/SSA migration triggers (direct x86-64 machine-code backend
+   full host C compiler retirement and
+   IR/SSA migration triggers (direct x86-64/ARM64 machine-code backend
    `--backend=native`, direct verified-bytecode→LLVM IR lowering for
    `--emit=llvm`/`--backend=llvm`, cross-package/module package LTO,
    opt-in clang/llc/LTO toolchain use, and C PGO flags are implemented).
@@ -316,7 +316,7 @@ optimizer pass is verified before and after execution with fail-closed
 pass/function diagnostics; the `tests/optimizer/run-optimizer-tests.sh` gate
 compares optimized vs unoptimized behavior and trap parity across VM,
 reference interpreter, and native builds; per-function elided/retained
-overflow/division/bounds check statistics are exposed via `lang build -v` and
+overflow/division/bounds check statistics are exposed via `aegir build -v` and
 deterministic `-v --json` output. A verifier-checked deterministic CFG/SSA IR
 layer (`src/ir/cfg.h`/`src/ir/cfg.c`) is derived from verified bytecode: basic
 blocks with successor/predecessor edges, reverse postorder, immediate
@@ -325,7 +325,7 @@ store versions with use counts and constant/copy metadata for non-escaped
 scalar Copy locals (bounded at 128 locals/512 blocks/65,536 cells/65,536
 instructions with conservative `ssa.available=false` fallback). `ir_cfg_build`
 validates invariants and `ir_cfg_verify` rebuilds/compares against bytecode;
-`lang build --emit=cfg` exposes the deterministic CFG/SSA dump with goldens.
+`aegir build --emit=cfg` exposes the deterministic CFG/SSA dump with goldens.
 The optimizer added an SSA/CFG pass enabling dominance-based constant
 propagation (direct and copy chains, phi versions conservatively unknown) and
 dead scalar-store elimination with jump remapping, rebuilding/re-verifying the
@@ -346,10 +346,8 @@ drop/RAII, generic Map lookup/checksum, and a 10-dependency package DAG
 `-j1`/`-j4` compile workload). Remaining item 1–2 gaps: escape/alias analysis,
 SSA/global range and check-elision improvements, SSA scalar replacement of
 aggregates, loop optimizations/GVN, explicit copy/ownership lowering, and
-inlining heuristics beyond the current small-function threshold; direct
-ARM64 machine-code generation remains deferred for Phase 2/4
-follow-up (x86-64 direct machine code and direct LLVM IR lowering are
-accepted).
+inlining heuristics beyond the current small-function threshold
+(x86-64/ARM64 direct machine code and direct LLVM IR lowering are accepted).
 
 Start IR/codegen work once Phase 1's type/memory RFCs fix the IR shape; do not
 optimize the old emitter against a semantics that will change.
@@ -381,8 +379,8 @@ optimize the old emitter against a semantics that will change.
    slices/pointers/concurrency/builtins/extern-export, DWARF line metadata,
    `--trap-frames` locations), cross-package/module package LTO units, and
    opt-in `--lto`/`--pgo-generate`/`--pgo-use` flags with isolated,
-   reproducible cache behavior; direct ARM64 machine-code generation remains
-   deferred.
+   reproducible cache behavior; the direct backend also emits ARM64
+   (`--target=aarch64-linux`).
 6. **Benchmark corpus.** Expanded with JSON-like parsing (`json`),
    deterministic drop/RAII (`drop`), generic Map lookup/checksum (`map`), and
    a 10-dependency package DAG compile workload (`-j1`/`-j4`), alongside the
@@ -416,7 +414,7 @@ instead of linear scans; first-match order, shadowing, and instantiation
 reuse are preserved and covered by unit tests. Source line tables use
 `memchr` with exact-size allocation (BOM/CRLF/empty semantics unchanged).
 Local measurement (`tools/bench/run_bench.py --compile`, generic-heavy check)
-improved generic-heavy `lang check` from ~1.59 ms to ~1.50 ms and reduced
+improved generic-heavy `aegir check` from ~1.59 ms to ~1.50 ms and reduced
 in-process sema time for that probe from ~0.30 ms to ~0.21 ms. Remaining
 Phase 3 item 3 work: parser/lexer throughput, arena/interning churn, generic
 body clone/typecheck caching, and per-LOC/scaling reporting.
@@ -440,7 +438,7 @@ body clone/typecheck caching, and per-LOC/scaling reporting.
    audit, archive path-escape hardening, registry protocol v1 auth/TLS/cache
    integrity, explicit `pub` module privacy, and no arbitrary build scripts or
    hooks (all rejected `E0345`; no declarative hook in manifest v1).
-   Single-file `lang run` remains manifest-free.
+   Single-file `aegir run` remains manifest-free.
 5. **Compile budgets in CI.** Encode the production compile budgets in the
    benchmark gate and fail on regressions; test determinism/reproducibility
    across clean caches and parallel jobs.

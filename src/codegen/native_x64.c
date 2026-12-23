@@ -3,9 +3,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define X64_R_X86_64_64 1u
 #define X64_R_X86_64_PC32 2u
 #define X64_R_X86_64_PLT32 4u
 #define X64_R_X86_64_TPOFF32 23u
+#define X64_R_AARCH64_ABS64 257u
 
 static void x_fail(X64Asm *a) {
     a->failed = true;
@@ -61,7 +63,99 @@ void x64_free(X64Asm *a) {
     free(a->labels);
     free(a->fixups);
     free(a->relocs);
+    free(a->lines);
+    free(a->debug_file);
     memset(a, 0, sizeof(*a));
+}
+
+void x64_set_debug_file(X64Asm *a, const char *path) {
+    size_t len;
+    size_t i;
+    size_t out_len = 0;
+    char *copy;
+    if (a == NULL || a->failed) {
+        return;
+    }
+    free(a->debug_file);
+    a->debug_file = NULL;
+    if (path == NULL || path[0] == '\0') {
+        return;
+    }
+    len = strlen(path);
+    copy = (char *)malloc(len + 1u);
+    if (copy == NULL) {
+        x_fail(a);
+        return;
+    }
+    i = 0;
+    while (i + 1u < len && path[i] == '.' && path[i + 1u] == '/') {
+        i += 2u;
+        while (i < len && path[i] == '/') {
+            i++;
+        }
+    }
+    for (; i < len; i++) {
+        char ch = path[i] == '\\' ? '/' : path[i];
+        if (ch == '/' && out_len > 0 && copy[out_len - 1u] == '/') {
+            continue;
+        }
+        copy[out_len++] = ch;
+    }
+    if (out_len == 0) {
+        free(copy);
+        copy = (char *)malloc(len + 1u);
+        if (copy == NULL) {
+            x_fail(a);
+            return;
+        }
+        memcpy(copy, path, len + 1u);
+    } else {
+        copy[out_len] = '\0';
+    }
+    a->debug_file = copy;
+}
+
+void x64_debug_line(X64Asm *a, uint32_t line, uint32_t col) {
+    size_t off;
+    if (a == NULL || a->failed || line == 0u) {
+        return;
+    }
+    off = a->text_len;
+    if (a->nlines > 0u) {
+        X64LineRow *prev = &a->lines[a->nlines - 1u];
+        if (prev->text_offset == off) {
+            prev->line = line;
+            prev->col = col;
+            if (a->nlines >= 2u &&
+                a->lines[a->nlines - 2u].line == line &&
+                a->lines[a->nlines - 2u].col == col) {
+                a->nlines--;
+            }
+            return;
+        }
+        if (prev->line == line && prev->col == col) {
+            return;
+        }
+    }
+    if (a->nlines == a->lines_cap) {
+        size_t nc = a->lines_cap == 0u ? 64u : a->lines_cap * 2u;
+        X64LineRow *nl;
+        if (nc < a->lines_cap || nc > SIZE_MAX / sizeof(X64LineRow)) {
+            x_fail(a);
+            return;
+        }
+        nl = (X64LineRow *)realloc(a->lines, nc * sizeof(X64LineRow));
+        if (nl == NULL) {
+            x_fail(a);
+            return;
+        }
+        a->lines = nl;
+        a->lines_cap = nc;
+    }
+    a->lines[a->nlines].text_offset = off;
+    a->lines[a->nlines].line = line;
+    a->lines[a->nlines].col = col;
+    a->nlines++;
 }
 
 void x64_emit_u8(X64Asm *a, uint8_t v) { x_text_u8(a, v); }
@@ -119,7 +213,7 @@ void x64_bind_label(X64Asm *a, uint32_t label) {
     a->labels[label].bound = true;
 }
 
-static void x_add_fixup(X64Asm *a, size_t off, uint32_t label) {
+void x64_add_fixup(X64Asm *a, size_t off, uint32_t label, X64FixupKind kind) {
     X64Fixup *nf;
     size_t nc;
     if (a->nfixups == a->fixups_cap) {
@@ -134,11 +228,12 @@ static void x_add_fixup(X64Asm *a, size_t off, uint32_t label) {
     }
     a->fixups[a->nfixups].offset = off;
     a->fixups[a->nfixups].label = label;
+    a->fixups[a->nfixups].kind = kind;
     a->nfixups++;
 }
 
-static void x_add_reloc(X64Asm *a, size_t off, uint32_t sym, uint32_t type,
-                        int64_t addend) {
+void x64_add_reloc(X64Asm *a, size_t off, uint32_t sym, uint32_t type,
+                   int64_t addend) {
     X64Reloc *nr;
     size_t nc;
     if (a->nrelocs == a->relocs_cap) {
@@ -380,13 +475,13 @@ static void x_modrm_mem(X64Asm *a, uint32_t reg, uint32_t base, int32_t disp) {
 static void x_emit_disp_fixup(X64Asm *a, uint32_t label) {
     size_t off = a->text_len;
     x64_emit_u32(a, 0u);
-    x_add_fixup(a, off, label);
+    x64_add_fixup(a, off, label, X64_FIXUP_REL32);
 }
 
 static void x_emit_disp_reloc(X64Asm *a, uint32_t sym, uint32_t type) {
     size_t off = a->text_len;
     x64_emit_u32(a, 0u);
-    x_add_reloc(a, off, sym, type, -4);
+    x64_add_reloc(a, off, sym, type, -4);
 }
 
 void x64_jmp_label(X64Asm *a, uint32_t label) {
@@ -450,7 +545,7 @@ void x64_tls_addr(X64Asm *a, XReg dst, uint32_t sym) {
     x_modrm_rr(a, 0, dst);
     off = a->text_len;
     x64_emit_u32(a, 0u);
-    x_add_reloc(a, off, sym, X64_R_X86_64_TPOFF32, 0);
+    x64_add_reloc(a, off, sym, X64_R_X86_64_TPOFF32, 0);
 }
 
 void x64_push(X64Asm *a, XReg reg) {
@@ -465,6 +560,12 @@ void x64_pop(X64Asm *a, XReg reg) {
         x_text_u8(a, 0x41u);
     }
     x_text_u8(a, (uint8_t)(0x58u + ((unsigned)reg & 7u)));
+}
+
+void x64_enter_frame(X64Asm *a, uint32_t frame_size) {
+    x64_push(a, XRBP);
+    x64_mov_rr(a, true, XRBP, XRSP);
+    x64_alu_ri32(a, 5u, true, XRSP, (int32_t)frame_size);
 }
 
 void x64_leave(X64Asm *a) { x_text_u8(a, 0xC9u); }
@@ -926,6 +1027,47 @@ static size_t eb_align(EBuf *b, size_t align) {
     return b->len;
 }
 
+static void eb_uleb128(EBuf *b, uint64_t v) {
+    do {
+        uint8_t byte = (uint8_t)(v & 0x7Fu);
+        v >>= 7u;
+        if (v != 0u) {
+            byte |= 0x80u;
+        }
+        eb_u8(b, byte);
+    } while (v != 0u);
+}
+
+static void eb_sleb128(EBuf *b, int64_t v) {
+    uint64_t uv = (uint64_t)v;
+    uint64_t sign_fill = (uv >> 63u) ? ~UINT64_C(0) : UINT64_C(0);
+    for (;;) {
+        uint8_t byte = (uint8_t)(uv & 0x7Fu);
+        uint64_t next = (uv >> 7u) | (sign_fill << 57u);
+        bool done = (next == UINT64_C(0) && (byte & 0x40u) == 0u) ||
+                    (next == ~UINT64_C(0) && (byte & 0x40u) != 0u);
+        if (!done) {
+            byte |= 0x80u;
+        }
+        eb_u8(b, byte);
+        if (done) {
+            break;
+        }
+        uv = next;
+    }
+}
+
+static void eb_patch_u32(EBuf *b, size_t off, uint32_t v) {
+    if (b->failed || off + 4u > b->len) {
+        b->failed = true;
+        return;
+    }
+    b->data[off] = (uint8_t)(v & 0xFFu);
+    b->data[off + 1u] = (uint8_t)((v >> 8) & 0xFFu);
+    b->data[off + 2u] = (uint8_t)((v >> 16) & 0xFFu);
+    b->data[off + 3u] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
 typedef struct SymFinal {
     X64Sym *sym;
     uint32_t new_index;
@@ -975,6 +1117,64 @@ static bool strtab_add(uint8_t **buf, size_t *len, size_t *cap,
     return blob_append(buf, len, cap, s, n, failed);
 }
 
+static uint32_t text_get_u32(const X64Asm *a, size_t off) {
+    return (uint32_t)a->text[off] | ((uint32_t)a->text[off + 1u] << 8) |
+           ((uint32_t)a->text[off + 2u] << 16) |
+           ((uint32_t)a->text[off + 3u] << 24);
+}
+
+static void text_put_u32(X64Asm *a, size_t off, uint32_t u) {
+    a->text[off] = (uint8_t)(u & 0xFFu);
+    a->text[off + 1u] = (uint8_t)((u >> 8) & 0xFFu);
+    a->text[off + 2u] = (uint8_t)((u >> 16) & 0xFFu);
+    a->text[off + 3u] = (uint8_t)((u >> 24) & 0xFFu);
+}
+
+/* Resolve one internal label reference. The caller has checked that the four
+ * bytes at f->offset exist. Returns false when the target is out of range. */
+static bool patch_fixup(X64Asm *a, const X64Fixup *f, size_t target) {
+    size_t off = f->offset;
+    int64_t delta = (int64_t)target - (int64_t)off;
+    switch (f->kind) {
+    case X64_FIXUP_REL32:
+        delta -= 4;
+        if (delta < INT32_MIN || delta > INT32_MAX) {
+            return false;
+        }
+        text_put_u32(a, off, (uint32_t)(int32_t)delta);
+        return true;
+    case X64_FIXUP_A64_B26:
+        if ((delta & 3) != 0 || delta < -(INT64_C(1) << 27) ||
+            delta >= (INT64_C(1) << 27)) {
+            return false;
+        }
+        text_put_u32(a, off, text_get_u32(a, off) |
+                                 ((uint32_t)(delta / 4) & 0x03FFFFFFu));
+        return true;
+    case X64_FIXUP_A64_B19:
+        if ((delta & 3) != 0 || delta < -(INT64_C(1) << 20) ||
+            delta >= (INT64_C(1) << 20)) {
+            return false;
+        }
+        text_put_u32(a, off, text_get_u32(a, off) |
+                                 (((uint32_t)(delta / 4) & 0x7FFFFu) << 5));
+        return true;
+    case X64_FIXUP_A64_LEA32: {
+        uint32_t u;
+        delta += 4;
+        if (delta < INT32_MIN || delta > INT32_MAX || off + 8u > a->text_len) {
+            return false;
+        }
+        u = (uint32_t)(int32_t)delta;
+        text_put_u32(a, off, text_get_u32(a, off) | ((u & 0xFFFFu) << 5));
+        text_put_u32(a, off + 4u,
+                     text_get_u32(a, off + 4u) | ((u >> 16) << 5));
+        return true;
+    }
+    }
+    return false;
+}
+
 bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
                        const char **err) {
     size_t i;
@@ -990,23 +1190,30 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
     bool s_failed = false;
     EBuf symtab;
     EBuf rela;
+    EBuf dbg_line;
+    EBuf rela_dbg;
     EBuf file;
-    uint32_t sh_name[11];
-    uint64_t sh_offset[11];
-    uint64_t sh_size[11];
+    uint32_t sh_name[13];
+    uint64_t sh_offset[13];
+    uint64_t sh_size[13];
     uint32_t sec_strtab_idx;
     uint32_t nlocals_total;
     uint64_t shoff;
     size_t p;
+    bool has_debug = (a->debug_file != NULL && a->nlines > 0u);
+    uint32_t text_sec_sym = UINT32_MAX;
     memset(sh_offset, 0, sizeof(sh_offset));
     memset(sh_size, 0, sizeof(sh_size));
     memset(sh_name, 0, sizeof(sh_name));
-    const char *sec_names[11] = {
+    const char *sec_names[13] = {
         "", ".text", ".rodata", ".data", ".bss", ".symtab", ".strtab",
-        ".shstrtab", ".rela.text", ".note.GNU-stack", ".tdata"
+        ".shstrtab", ".rela.text", ".note.GNU-stack", ".tdata",
+        ".debug_line", ".rela.debug_line"
     };
     memset(&symtab, 0, sizeof(symtab));
     memset(&rela, 0, sizeof(rela));
+    memset(&dbg_line, 0, sizeof(dbg_line));
+    memset(&rela_dbg, 0, sizeof(rela_dbg));
     memset(&file, 0, sizeof(file));
     *out = NULL;
     *out_len = 0;
@@ -1023,7 +1230,6 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
     for (i = 0; i < a->nfixups; i++) {
         uint32_t label = a->fixups[i].label;
         size_t off = a->fixups[i].offset;
-        int64_t delta;
         if ((size_t)label >= a->nlabels || !a->labels[label].bound ||
             off + 4u > a->text_len) {
             if (err != NULL) {
@@ -1031,19 +1237,35 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
             }
             return false;
         }
-        delta = (int64_t)a->labels[label].offset - (int64_t)(off + 4u);
-        if (delta < INT32_MIN || delta > INT32_MAX) {
+        if (!patch_fixup(a, &a->fixups[i], a->labels[label].offset)) {
             if (err != NULL) {
                 *err = "native branch target out of range";
             }
             return false;
         }
-        {
-            uint32_t u = (uint32_t)(int32_t)delta;
-            a->text[off] = (uint8_t)(u & 0xFFu);
-            a->text[off + 1u] = (uint8_t)((u >> 8) & 0xFFu);
-            a->text[off + 2u] = (uint8_t)((u >> 16) & 0xFFu);
-            a->text[off + 3u] = (uint8_t)((u >> 24) & 0xFFu);
+    }
+    /* Ensure a local .text section symbol exists for .rela.debug_line. */
+    if (has_debug) {
+        for (i = 0; i < a->nsyms; i++) {
+            if (a->syms[i].bind == XSYM_LOCAL &&
+                a->syms[i].type == XSYM_TYPE_SECTION &&
+                a->syms[i].section == 1u) {
+                text_sec_sym = (uint32_t)i;
+                break;
+            }
+        }
+        if (text_sec_sym == UINT32_MAX) {
+            text_sec_sym = x_add_sym_raw(a, "", XSYM_LOCAL,
+                                         XSYM_TYPE_SECTION, XSYM_VIS_DEFAULT);
+            if (a->failed) {
+                if (err != NULL) {
+                    *err = "native object out of memory";
+                }
+                return false;
+            }
+            a->syms[text_sec_sym].section = 1u;
+            a->syms[text_sec_sym].offset = 0u;
+            a->syms[text_sec_sym].size = 0u;
         }
     }
     /* Order symbols: locals first, then globals/weak. */
@@ -1077,12 +1299,15 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
     /* Build string tables. */
     blob_append(&strtab, &strtab_len, &strtab_cap, "", 1u, &s_failed);
     for (i = 1u; i < nfinals; i++) {
-        if (!strtab_add(&strtab, &strtab_len, &strtab_cap,
-                        finals[i].sym->name, &finals[i].name_off, &s_failed)) {
+        if (finals[i].sym->name[0] == '\0') {
+            finals[i].name_off = 0u;
+        } else if (!strtab_add(&strtab, &strtab_len, &strtab_cap,
+                               finals[i].sym->name, &finals[i].name_off,
+                               &s_failed)) {
             break;
         }
     }
-    for (i = 0; i < 11u; i++) {
+    for (i = 0; i < 13u; i++) {
         sh_name[i] = (uint32_t)shstr_len;
         if (!blob_append(&shstrtab, &shstr_len, &shstr_cap, sec_names[i],
                          strlen(sec_names[i]) + 1u, &s_failed)) {
@@ -1140,13 +1365,100 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
         eb_u64(&rela, ((uint64_t)symidx << 32) | (uint64_t)r->type);
         eb_u64(&rela, (uint64_t)r->addend);
     }
-    if (symtab.failed || rela.failed) {
+    /* Deterministic DWARF v4 .debug_line + .rela.debug_line. */
+    if (has_debug) {
+        static const uint8_t std_op_lens[12] = {
+            0u, 1u, 1u, 1u, 1u, 0u, 0u, 0u, 1u, 0u, 0u, 1u
+        };
+        size_t header_len_off;
+        size_t set_addr_off;
+        size_t last_pc = 0u;
+        uint32_t last_line = 1u;
+        uint32_t last_col = 0u;
+        uint32_t text_sym_idx = sym_map[text_sec_sym];
+
+        eb_u32(&dbg_line, 0u);          /* unit_length placeholder */
+        eb_u16(&dbg_line, 4u);          /* version = 4 */
+        header_len_off = dbg_line.len;
+        eb_u32(&dbg_line, 0u);          /* header_length placeholder */
+        eb_u8(&dbg_line, 1u);           /* min_inst_len = 1 */
+        eb_u8(&dbg_line, 1u);           /* max_ops_per_insn = 1 */
+        eb_u8(&dbg_line, 1u);           /* default_is_stmt = 1 */
+        eb_u8(&dbg_line, 0xFBu);        /* line_base = -5 */
+        eb_u8(&dbg_line, 14u);          /* line_range = 14 */
+        eb_u8(&dbg_line, 13u);          /* opcode_base = 13 */
+        eb_bytes(&dbg_line, std_op_lens, sizeof(std_op_lens));
+        eb_u8(&dbg_line, 0u);           /* include_directories (empty) */
+        eb_bytes(&dbg_line, a->debug_file, strlen(a->debug_file) + 1u);
+        eb_uleb128(&dbg_line, 0u);      /* dir_index = 0 */
+        eb_uleb128(&dbg_line, 0u);      /* mtime = 0 (deterministic) */
+        eb_uleb128(&dbg_line, 0u);      /* file_size = 0 (deterministic) */
+        eb_u8(&dbg_line, 0u);           /* end of file_names */
+        if (dbg_line.len - (header_len_off + 4u) <= UINT32_MAX) {
+            eb_patch_u32(&dbg_line, header_len_off,
+                         (uint32_t)(dbg_line.len - (header_len_off + 4u)));
+        } else {
+            dbg_line.failed = true;
+        }
+
+        /* DW_LNE_set_address (extended op 2, 8-byte address via reloc). */
+        eb_u8(&dbg_line, 0u);
+        eb_uleb128(&dbg_line, 9u);
+        eb_u8(&dbg_line, 2u);
+        set_addr_off = dbg_line.len;
+        eb_u64(&dbg_line, 0u);
+        eb_u64(&rela_dbg, (uint64_t)set_addr_off);
+        eb_u64(&rela_dbg,
+               ((uint64_t)text_sym_idx << 32) |
+                   (uint64_t)(a->machine == X64_MACHINE_AARCH64
+                                  ? X64_R_AARCH64_ABS64
+                                  : X64_R_X86_64_64));
+        eb_u64(&rela_dbg, 0u);
+
+        for (i = 0; i < a->nlines; i++) {
+            const X64LineRow *row = &a->lines[i];
+            if (row->text_offset > last_pc) {
+                eb_u8(&dbg_line, 2u); /* DW_LNS_advance_pc */
+                eb_uleb128(&dbg_line, (uint64_t)(row->text_offset - last_pc));
+                last_pc = row->text_offset;
+            }
+            if (row->line != last_line) {
+                eb_u8(&dbg_line, 3u); /* DW_LNS_advance_line */
+                eb_sleb128(&dbg_line,
+                           (int64_t)row->line - (int64_t)last_line);
+                last_line = row->line;
+            }
+            if (row->col != last_col) {
+                eb_u8(&dbg_line, 5u); /* DW_LNS_set_column */
+                eb_uleb128(&dbg_line, (uint64_t)row->col);
+                last_col = row->col;
+            }
+            eb_u8(&dbg_line, 1u); /* DW_LNS_copy */
+        }
+        if (a->text_len > last_pc) {
+            eb_u8(&dbg_line, 2u); /* DW_LNS_advance_pc */
+            eb_uleb128(&dbg_line, (uint64_t)(a->text_len - last_pc));
+        }
+        /* DW_LNE_end_sequence */
+        eb_u8(&dbg_line, 0u);
+        eb_uleb128(&dbg_line, 1u);
+        eb_u8(&dbg_line, 1u);
+
+        if (dbg_line.len >= 4u && dbg_line.len - 4u <= UINT32_MAX) {
+            eb_patch_u32(&dbg_line, 0u, (uint32_t)(dbg_line.len - 4u));
+        } else {
+            dbg_line.failed = true;
+        }
+    }
+    if (symtab.failed || rela.failed || dbg_line.failed || rela_dbg.failed) {
         free(sym_map);
         free(finals);
         free(strtab);
         free(shstrtab);
         free(symtab.data);
         free(rela.data);
+        free(dbg_line.data);
+        free(rela_dbg.data);
         if (err != NULL) {
             *err = "native object serialization failed";
         }
@@ -1214,6 +1526,18 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
         off = (uint64_t)file.len;
         sh_offset[9] = off;
         sh_size[9] = 0;
+        /* .debug_line */
+        (void)eb_align(&file, 1u);
+        off = (uint64_t)file.len;
+        sh_offset[11] = off;
+        sh_size[11] = (uint64_t)dbg_line.len;
+        eb_bytes(&file, dbg_line.data, dbg_line.len);
+        /* .rela.debug_line */
+        (void)eb_align(&file, 8u);
+        off = (uint64_t)file.len;
+        sh_offset[12] = off;
+        sh_size[12] = (uint64_t)rela_dbg.len;
+        eb_bytes(&file, rela_dbg.data, rela_dbg.len);
     }
     (void)eb_align(&file, 8u);
     shoff = (uint64_t)file.len;
@@ -1222,7 +1546,7 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
         uint64_t type, flags, addr, offset, size, link, info, addralign,
             entsize;
         uint32_t j;
-        for (j = 0; j < 11u; j++) {
+        for (j = 0; j < 13u; j++) {
             type = 0;
             flags = 0;
             addr = 0;
@@ -1281,6 +1605,16 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
                 flags = 0x403;
                 addralign = 16;
                 break;
+            case 11:
+                type = 1;
+                break;
+            case 12:
+                type = 4;
+                addralign = 8;
+                link = 5;
+                info = 11;
+                entsize = 24;
+                break;
             default:
                 break;
             }
@@ -1305,6 +1639,8 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
         free(shstrtab);
         free(symtab.data);
         free(rela.data);
+        free(dbg_line.data);
+        free(rela_dbg.data);
         free(file.data);
         if (err != NULL) {
             *err = "native object file allocation failed";
@@ -1322,10 +1658,11 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
     file.data[p + 5u] = 1u; /* ELFDATA2LSB */
     file.data[p + 6u] = 1u; /* EV_CURRENT */
     file.data[p + 7u] = 0u; /* ELFOSABI_NONE */
-    /* e_type = ET_REL (1), e_machine = EM_X86_64 (62), e_version = 1 */
+    /* e_type = ET_REL (1), e_machine = EM_X86_64 (62) or EM_AARCH64 (183),
+     * e_version = 1 */
     file.data[p + 16u] = 1u;
     file.data[p + 17u] = 0u;
-    file.data[p + 18u] = 62u;
+    file.data[p + 18u] = a->machine == X64_MACHINE_AARCH64 ? 183u : 62u;
     file.data[p + 19u] = 0u;
     file.data[p + 20u] = 1u;
     file.data[p + 21u] = 0u;
@@ -1337,12 +1674,12 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
             file.data[p + 40u + k] = (uint8_t)((v >> (8u * k)) & 0xFFu);
         }
     }
-    /* e_ehsize=64, e_shentsize=64, e_shnum=11, e_shstrndx=7 */
+    /* e_ehsize=64, e_shentsize=64, e_shnum=13, e_shstrndx=7 */
     file.data[p + 52u] = 64u;
     file.data[p + 53u] = 0u;
     file.data[p + 58u] = 64u;
     file.data[p + 59u] = 0u;
-    file.data[p + 60u] = 11u;
+    file.data[p + 60u] = 13u;
     file.data[p + 61u] = 0u;
     file.data[p + 62u] = 7u;
     file.data[p + 63u] = 0u;
@@ -1353,6 +1690,8 @@ bool x64_finish_object(X64Asm *a, uint8_t **out, size_t *out_len,
     free(shstrtab);
     free(symtab.data);
     free(rela.data);
+    free(dbg_line.data);
+    free(rela_dbg.data);
     *out = file.data;
     *out_len = file.len;
     return true;

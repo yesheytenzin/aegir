@@ -46,6 +46,7 @@ typedef struct DropEntry {
     Stmt *defer_body;
     bool is_defer;
     bool is_scope_exit;
+    bool is_field_drop; /* destroy the fields of the destructor's own self */
 } DropEntry;
 
 typedef struct LabelMark {
@@ -503,11 +504,68 @@ static uint32_t lower_drop_fn_index(const Lower *l, TypeId t) {
         return UINT32_MAX;
     }
     td = &l->prog->types[t];
-    if (td->kind != TY_STRUCT || td->st == NULL ||
-        td->st->drop_fn == NULL) {
-        return UINT32_MAX;
+    if (td->kind == TY_STRUCT && td->st != NULL && td->st->drop_fn != NULL) {
+        return td->st->drop_fn->index;
     }
-    return td->st->drop_fn->index;
+    return td->drop_glue != NULL ? td->drop_glue->index : UINT32_MAX;
+}
+
+/* Destroy every drop-managed field of the struct in `slot`, last field first. */
+static void emit_field_drops(Lower *l, uint32_t slot, TypeId t) {
+    const StructDecl *sd = l->prog->types[t].st;
+    size_t i = sd->nfields;
+    while (i > 0) {
+        uint32_t dfn;
+        i--;
+        dfn = lower_drop_fn_index(l, sd->fields[i].type.resolved);
+        if (dfn == UINT32_MAX) {
+            continue;
+        }
+        (void)emit(l, BC_LOAD, slot, 0);
+        (void)emit(l, BC_FIELD_GET, (uint32_t)t, (uint64_t)i);
+        (void)emit(l, BC_CALL, dfn, 0);
+    }
+}
+
+/* Body of a hidden destructor: fields in reverse for structs, the active
+ * variant's payloads in reverse for enums. */
+static void lower_drop_glue(Lower *l, TypeId t) {
+    const TypeDef *td = &l->prog->types[t];
+    size_t vi;
+    if (td->kind == TY_STRUCT) {
+        emit_field_drops(l, 0, t);
+        (void)emit(l, BC_RETURN_VOID, 0, 0);
+        return;
+    }
+    for (vi = 0; vi < td->en->nvariants; vi++) {
+        const VariantDecl *vd = &td->en->variants[vi];
+        uint32_t jnext = UINT32_MAX;
+        size_t pi = vd->npayload;
+        while (pi > 0) {
+            uint32_t dfn;
+            pi--;
+            dfn = lower_drop_fn_index(l, vd->payload[pi].resolved);
+            if (dfn == UINT32_MAX) {
+                continue;
+            }
+            if (jnext == UINT32_MAX) {
+                (void)emit(l, BC_LOAD, 0, 0);
+                (void)emit(l, BC_ENUM_TAG, (uint32_t)t, 0);
+                (void)emit(l, BC_PUSH_U32, 0, (uint64_t)vi);
+                (void)emit(l, BC_EQ_U32, 0, 0);
+                jnext = emit(l, BC_JMP_IF_FALSE, 0, 0);
+            }
+            (void)emit(l, BC_LOAD, 0, 0);
+            (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)t,
+                       ((uint64_t)pi << 32) | (uint64_t)vi);
+            (void)emit(l, BC_CALL, dfn, 0);
+        }
+        if (jnext != UINT32_MAX) {
+            (void)emit(l, BC_RETURN_VOID, 0, 0);
+            patch(l, jnext, l->code.len);
+        }
+    }
+    (void)emit(l, BC_RETURN_VOID, 0, 0);
 }
 
 static void drop_scope_push(Lower *l) {
@@ -638,6 +696,11 @@ static void emit_cleanup_entry(Lower *l, const DropEntry *d) {
     uint32_t end_label;
     if (d->is_scope_exit) {
         (void)emit(l, BC_SCOPE_EXIT, 0, 0);
+        return;
+    }
+    if (d->is_field_drop) {
+        emit_field_drops(l, d->value_slot,
+                         l->cur_fd->local_types[d->value_slot]);
         return;
     }
     if (d->is_defer) {
@@ -1552,6 +1615,61 @@ static void lower_compound_assign(Lower *l, Stmt *st) {
     }
 }
 
+/* `place.field = value` over a drop-managed field: evaluate the new value,
+ * destroy the old one, then store. */
+static void lower_drop_field_assign(Lower *l, Stmt *st) {
+    Expr *target = st->u.assign.target;
+    Expr *base = target->u.field.base;
+    TypeId base_ty = base->resolved_type;
+    TypeId struct_id = base_ty;
+    uint32_t dfn = lower_drop_fn_index(l, target->resolved_type);
+    uint32_t rhs_slot = st->u.assign.temp_slot;
+    uint32_t ref_slot = st->u.assign.temp_slot2;
+    uint32_t btemp = st->u.assign.base_temp_slot;
+    bool is_ref = lower_type_is_ref(l, base_ty);
+    if (rhs_slot == UINT32_MAX || (is_ref && ref_slot == UINT32_MAX) ||
+        (!is_ref && base->is_global && btemp == UINT32_MAX) ||
+        (!is_ref && base->kind != EX_VAR)) {
+        lower_fail("missing field assignment drop temp");
+    }
+    if (is_ref) {
+        struct_id = lower_ref_inner(l, base_ty);
+        lower_expr(l, base);
+        (void)emit(l, BC_STORE, ref_slot, 0);
+    }
+    lower_expr(l, st->u.assign.value);
+    (void)emit(l, BC_STORE, rhs_slot, 0);
+    if (is_ref) {
+        (void)emit(l, BC_LOAD, ref_slot, 0);
+        (void)emit(l, BC_DEREF_LOAD, 0, 0);
+    } else if (base->is_global) {
+        (void)emit(l, BC_GLOBAL_LOAD, base->global_index, 0);
+    } else {
+        (void)emit(l, BC_LOAD, base->local_slot, 0);
+    }
+    (void)emit(l, BC_FIELD_GET, (uint32_t)struct_id, target->field_index);
+    (void)emit(l, BC_CALL, dfn, 0);
+    if (is_ref) {
+        (void)emit(l, BC_LOAD, ref_slot, 0);
+        (void)emit(l, BC_LOAD, rhs_slot, 0);
+        (void)emit(l, BC_FIELD_SET_REF, (uint32_t)struct_id,
+                   target->field_index);
+        return;
+    }
+    if (base->is_global) {
+        (void)emit(l, BC_GLOBAL_LOAD, base->global_index, 0);
+        (void)emit(l, BC_STORE, btemp, 0);
+    }
+    (void)emit(l, BC_LOAD, rhs_slot, 0);
+    (void)emit(l, BC_FIELD_SET_LOCAL, (uint32_t)struct_id,
+               ((uint64_t)target->field_index << 32) |
+                   (uint64_t)(base->is_global ? btemp : base->local_slot));
+    if (base->is_global) {
+        (void)emit(l, BC_LOAD, btemp, 0);
+        (void)emit(l, BC_GLOBAL_STORE, base->global_index, 0);
+    }
+}
+
 static void lower_assign(Lower *l, Stmt *st) {
     Expr *target = st->u.assign.target;
     if (st->u.assign.is_compound) {
@@ -1601,6 +1719,10 @@ static void lower_assign(Lower *l, Stmt *st) {
         Expr *base = target->u.field.base;
         TypeId base_ty = base->resolved_type;
         TypeId struct_id;
+        if (lower_drop_fn_index(l, target->resolved_type) != UINT32_MAX) {
+            lower_drop_field_assign(l, st);
+            return;
+        }
         if (lower_type_is_ref(l, base_ty)) {
             struct_id = lower_ref_inner(l, base_ty);
             lower_expr(l, base);
@@ -1732,8 +1854,52 @@ static void lower_match_bindings(Lower *l, MatchArm *arm, uint32_t slot,
     }
 }
 
+/* Register an owned scrutinee: until an arm takes its payloads apart, leaving
+ * the match destroys it whole. */
+static void lower_match_own(Lower *l, uint32_t slot, uint32_t flag,
+                            TypeId scr_ty) {
+    uint32_t dfn = lower_drop_fn_index(l, scr_ty);
+    if (dfn == UINT32_MAX) {
+        lower_fail("missing match scrutinee drop function");
+    }
+    emit_push_bool(l, true);
+    (void)emit(l, BC_STORE, flag, 0);
+    drop_add(l, slot, flag, dfn);
+}
+
+/* Once an arm is selected its drop-managed bindings become the owners. */
+static void lower_match_take(Lower *l, const MatchArm *arm, uint32_t flag) {
+    bool taken = false;
+    size_t bi;
+    if (flag == UINT32_MAX || arm->pat_kind != PAT_ENUM) {
+        return;
+    }
+    for (bi = 0; bi < arm->nbinds; bi++) {
+        uint32_t bslot = arm->bind_slots[bi];
+        uint32_t bflag = arm->bind_flag_slots[bi];
+        uint32_t dfn;
+        if (bflag == UINT32_MAX) {
+            continue;
+        }
+        if (!taken) {
+            emit_push_bool(l, false);
+            (void)emit(l, BC_STORE, flag, 0);
+            taken = true;
+        }
+        dfn = lower_drop_fn_index(l, l->cur_fd->local_types[bslot]);
+        if (dfn == UINT32_MAX || (size_t)bslot >= l->slot_flag_n) {
+            lower_fail("missing match binding drop function");
+        }
+        l->slot_flag[bslot] = bflag;
+        emit_push_bool(l, true);
+        (void)emit(l, BC_STORE, bflag, 0);
+        drop_add(l, bslot, bflag, dfn);
+    }
+}
+
 static void lower_match(Lower *l, Stmt *st) {
     uint32_t slot = st->u.match_s.scrutinee_slot;
+    uint32_t flag = st->u.match_s.scrutinee_flag_slot;
     TypeId scr_ty = st->u.match_s.scrutinee->resolved_type;
     size_t narms = st->u.match_s.narms;
     uint32_t *end_jumps;
@@ -1746,6 +1912,10 @@ static void lower_match(Lower *l, Stmt *st) {
     if (st->u.match_s.scrutinee_is_temp) {
         lower_expr(l, st->u.match_s.scrutinee);
         (void)emit(l, BC_STORE, slot, 0);
+    }
+    drop_scope_push(l);
+    if (flag != UINT32_MAX) {
+        lower_match_own(l, slot, flag, scr_ty);
     }
     end_jumps = (uint32_t *)malloc(narms * sizeof(uint32_t));
     if (end_jumps == NULL) {
@@ -1762,7 +1932,10 @@ static void lower_match(Lower *l, Stmt *st) {
             lower_expr(l, arm->guard);
             jguard = emit(l, BC_JMP_IF_FALSE, 0, 0);
         }
+        drop_scope_push(l);
+        lower_match_take(l, arm, flag);
         lower_stmt(l, arm->body);
+        drop_scope_pop(l);
         end_jumps[end_count++] = emit(l, BC_JMP, 0, 0);
         next_label = l->code.len;
         if (jpat != UINT32_MAX) {
@@ -1777,10 +1950,12 @@ static void lower_match(Lower *l, Stmt *st) {
         patch(l, end_jumps[ai], end_label);
     }
     free(end_jumps);
+    drop_scope_pop(l);
 }
 
 static void lower_match_expr(Lower *l, Expr *e) {
     uint32_t slot = e->u.match_e.scrutinee_slot;
+    uint32_t flag = e->u.match_e.scrutinee_flag_slot;
     TypeId scr_ty = e->u.match_e.scrutinee->resolved_type;
     size_t narms = e->u.match_e.narms;
     uint32_t *end_jumps;
@@ -1793,6 +1968,10 @@ static void lower_match_expr(Lower *l, Expr *e) {
     if (e->u.match_e.scrutinee_is_temp) {
         lower_expr(l, e->u.match_e.scrutinee);
         (void)emit(l, BC_STORE, slot, 0);
+    }
+    drop_scope_push(l);
+    if (flag != UINT32_MAX) {
+        lower_match_own(l, slot, flag, scr_ty);
     }
     end_jumps = (uint32_t *)malloc(narms * sizeof(uint32_t));
     if (end_jumps == NULL) {
@@ -1809,7 +1988,10 @@ static void lower_match_expr(Lower *l, Expr *e) {
             lower_expr(l, arm->guard);
             jguard = emit(l, BC_JMP_IF_FALSE, 0, 0);
         }
+        drop_scope_push(l);
+        lower_match_take(l, arm, flag);
         lower_expr(l, arm->value);
+        drop_scope_pop(l);
         end_jumps[end_count++] = emit(l, BC_JMP, 0, 0);
         next_label = l->code.len;
         if (jpat != UINT32_MAX) {
@@ -1825,6 +2007,7 @@ static void lower_match_expr(Lower *l, Expr *e) {
         patch(l, end_jumps[ai], end_label);
     }
     free(end_jumps);
+    drop_scope_pop(l);
 }
 
 static void emit_contract_clauses(Lower *l, ContractClause *clauses,
@@ -2814,7 +2997,8 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
             bf->code_len = 0;
             continue;
         }
-        if (fd->body == NULL && !fd->is_init && !fd->is_fini) {
+        if (fd->body == NULL && !fd->is_init && !fd->is_fini &&
+            !fd->is_drop_glue) {
             bc_module_destroy(mod);
             free(mod);
             *err = "missing function body during lowering";
@@ -2880,8 +3064,11 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
                 l.slot_flag[si] = UINT32_MAX;
             }
         }
-        if (fd->is_init || fd->is_fini) {
-            if (fd->is_init) {
+        if (fd->is_init || fd->is_fini || fd->is_drop_glue) {
+            set_loc(&l, fd->name_offset);
+            if (fd->is_drop_glue) {
+                lower_drop_glue(&l, fd->local_types[0]);
+            } else if (fd->is_init) {
                 size_t oi;
                 for (oi = 0; oi < prog->ninit_order; oi++) {
                     uint32_t gi = prog->init_order[oi];
@@ -2914,7 +3101,9 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
                     (void)emit(&l, BC_CALL, dfn, 0);
                 }
             }
-            (void)emit(&l, BC_RETURN_VOID, 0, 0);
+            if (!fd->is_drop_glue) {
+                (void)emit(&l, BC_RETURN_VOID, 0, 0);
+            }
             free(l.slot_flag);
             l.slot_flag = NULL;
             l.slot_flag_n = 0;
@@ -2927,6 +3116,9 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
             continue;
         }
         drop_scope_push(&l);
+        if (fd->is_drop) {
+            cleanup_append(&l)->is_field_drop = true;
+        }
         for (li = 0; li < (size_t)fd->nparams; li++) {
             uint32_t flag = UINT32_MAX;
             if (fd->param_drop_flags != NULL) {

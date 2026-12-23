@@ -693,7 +693,7 @@ int cmd_test(int argc, char **argv) {
     for (; i < argc; i++) {
         const char *a = argv[i];
         if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
-            printf("usage: lang test [paths...] [-run <regex>] [--docs] "
+            printf("usage: aegir test [paths...] [-run <regex>] [--docs] "
                    "[--native] [--json]\n");
             return 0;
         }
@@ -704,11 +704,11 @@ int cmd_test(int argc, char **argv) {
             pattern = argv[++i];
         } else if (strncmp(a, "-run=", 5) == 0) pattern = a + 5;
         else if (a[0] == '-' && a[1] != '\0') {
-            fprintf(stderr, "lang: error: unknown option '%s'\n", a);
+            fprintf(stderr, "aegir: error: unknown option '%s'\n", a);
             return 2;
         } else {
             if (npaths >= 64) {
-                fprintf(stderr, "lang: error: too many paths\n");
+                fprintf(stderr, "aegir: error: too many paths\n");
                 return 2;
             }
             paths[npaths++] = a;
@@ -739,7 +739,7 @@ int cmd_test(int argc, char **argv) {
         bool have_re = false;
         if (pattern != NULL) {
             if (regcomp(&re, pattern, REG_EXTENDED | REG_NOSUB) != 0) {
-                fprintf(stderr, "lang: error: invalid -run pattern\n");
+                fprintf(stderr, "aegir: error: invalid -run pattern\n");
                 free(exe);
                 testlist_free(&list);
                 return 2;
@@ -777,7 +777,7 @@ int cmd_test(int argc, char **argv) {
                 goto report;
             }
             if (mkdtemp(tmpdir) == NULL) {
-                fprintf(stderr, "lang: error: cannot create temp dir\n");
+                fprintf(stderr, "aegir: error: cannot create temp dir\n");
                 free(ex.out.data);
                 free(ex.err.data);
                 free(ex.error_code);

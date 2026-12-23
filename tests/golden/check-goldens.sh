@@ -3,7 +3,7 @@
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
-LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/lang}}
+LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/aegir}}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/aegir-golden.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
 failed=0

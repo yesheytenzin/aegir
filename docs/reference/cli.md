@@ -1,4 +1,4 @@
-# `lang` CLI reference (M5)
+# `aegir` CLI reference (M5)
 
 This page documents the command-line interface of Aegir `0.6.0-m5` (M5). The
 normative sources are [`spec/08-errors.md`](../../spec/08-errors.md),
@@ -6,45 +6,47 @@ normative sources are [`spec/08-errors.md`](../../spec/08-errors.md),
 [`spec/contracts.md`](../../spec/contracts.md) §13,
 [`spec/tooling.md`](../../spec/tooling.md) §17, and
 [`spec/packages.md`](../../spec/packages.md) §15. The compiler binary is
-`lang`.
+`aegir`. It was called `lang` before; builds keep `build/<config>/lang` as a
+link. `lang.toml`, `lang.lock`, `lang.fmt.toml`, and `LANG_*` variables keep
+their names.
 
 ## Synopsis
 
 ```text
-lang run [<file.agr>] [--release] [--backend=c|llvm|native] [--json] [-v]
-         [--locked] [--offline] [--no-cache] [--features a,b] [-- args...]
-lang build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg|llvm|obj|asm] [-O0|-O1|-O2|-O3]
-           [--release] [--trap-frames] [--no-check-elision] [--backend=c|llvm|native]
-           [--lto] [--pgo-generate <dir>] [--pgo-use <dir>] [--link <input>]...
-           [--json] [-v] [--locked] [--offline] [--no-cache]
-           [--features a,b] [-j N]
-lang check [<file.agr>] [--json] [-v] [--locked] [--offline] [--features a,b]
-lang verify <file.agr> [--list] [--json] [--no-cache] [--timeout <ms>]
-            [--solver <path>] [--allow-runtime] [-v]
-lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]
-         [--config=PATH] [--no-config]
-lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]
-lang fix [files...] [--rule <name>] [--check] [--json] [--write]
-lang audit [paths...] [--json] [--waivers <path>]
-lang doc [check|build] [--check] [--build] [--json]
-lang test [paths...] [-run <regex>] [--docs] [--native] [--json]
-lang lsp [--stdio]
-lang bench [--check] [--compile] [--json] [--iterations N] [--out <path>]
-lang add <name> --path <dir> | --git <url> [--rev r] | --registry <url> [--version v] [--features a,b] [--json]
-lang remove <name> [--json]
-lang update [--json] [--offline] [--locked]
-lang fetch [--json] [--offline] [--locked]
-lang vendor [--json] [--check] [--offline]
-lang audit [--json] [--offline]
-lang tree [--json] [--offline]
-lang version [--json]
-lang --help
+aegir run [<file.agr>] [--release] [--backend=c|llvm|native] [--json] [-v]
+          [--locked] [--offline] [--no-cache] [--features a,b] [-- args...]
+aegir build [<file.agr>] [-o <path>] [--emit=c|ir|header|proof|cfg|llvm|obj|asm] [-O0|-O1|-O2|-O3]
+            [--release] [--trap-frames] [--no-check-elision] [--backend=c|llvm|native]
+            [--lto] [--pgo-generate <dir>] [--pgo-use <dir>] [--link <input>]...
+            [--json] [-v] [--locked] [--offline] [--no-cache]
+            [--features a,b] [-j N]
+aegir check [<file.agr>] [--json] [-v] [--locked] [--offline] [--features a,b]
+aegir verify <file.agr> [--list] [--json] [--emit-lean] [--no-cache] [--timeout <ms>]
+             [--solver <path>] [--allow-runtime] [-v]
+aegir fmt [files...] [--check] [--stdin] [--json] [--line-width=N]
+          [--config=PATH] [--no-config]
+aegir lint <files...> [--json] [--fix] [--allow W####] [--deny W####]
+aegir fix [files...] [--rule <name>] [--check] [--json] [--write]
+aegir audit [paths...] [--json] [--waivers <path>]
+aegir doc [check|build] [--check] [--build] [--json]
+aegir test [paths...] [-run <regex>] [--docs] [--native] [--json]
+aegir lsp [--stdio]
+aegir bench [--check] [--compile] [--json] [--iterations N] [--out <path>]
+aegir add <name> --path <dir> | --git <url> [--rev r] | --registry <url> [--version v] [--features a,b] [--json]
+aegir remove <name> [--json]
+aegir update [--json] [--offline] [--locked]
+aegir fetch [--json] [--offline] [--locked]
+aegir vendor [--json] [--check] [--offline]
+aegir audit [--json] [--offline]
+aegir tree [--json] [--offline]
+aegir version [--json]
+aegir --help
 ```
 
-`lang version` prints exactly `aegir 0.6.0-m5\n` to stdout and exits 0 (built
-from `VERSION`). `lang --help` prints the help text to stdout and exits 0.
+`aegir version` prints exactly `aegir 0.6.0-m5\n` to stdout and exits 0 (built
+from `VERSION`). `aegir --help` prints the help text to stdout and exits 0.
 Each subcommand accepts `-h`/`--help` and exits 0. `--version` is not a flag
-(use `lang version`; unknown commands/flags are usage errors, exit 2, with
+(use `aegir version`; unknown commands/flags are usage errors, exit 2, with
 suggestions for near-miss command names).
 
 ## Global options
@@ -57,9 +59,9 @@ suggestions for near-miss command names).
   accepted for forward compatibility; the compiler currently emits at most one
   diagnostic per invocation.
 * Global options may appear before or after the command (but after `--` for
-  `lang run` they are forwarded to the program).
+  `aegir run` they are forwarded to the program).
 
-## `lang run`
+## `aegir run`
 
 * Input: a `.agr` file, a package directory containing `lang.toml`, or (if omitted) the package in the current directory.
   Without a manifest and with a file, single-file zero-setup mode is used.
@@ -69,8 +71,8 @@ suggestions for near-miss command names).
   argv) into a temp directory, executes it, and forwards its exit status;
   package mode uses the content-addressed executable cache and single-file
   mode uses the content-addressed object cache unless `--no-cache`. For a
-  host-C-compiler-free build use `lang build --backend=native` (x86-64 Linux,
-  direct machine code + system `ld`); `lang run --release --backend=native`
+  host-C-compiler-free build use `aegir build --backend=native` (x86-64 or
+  ARM64 Linux, direct machine code + system `ld`); `aegir run --release --backend=native`
   builds/executes through the same direct backend (`--backend` requires
   `--release`, and accepts `c`/`llvm`/`native`).
 * `--locked`, `--offline`, `--features <csv>`, `--no-cache` configure package
@@ -99,12 +101,12 @@ suggestions for near-miss command names).
   raw. Program arguments after `--` are passed to `arg_count`/`arg_at` for
   both VM and native runs.
 
-## `lang build`
+## `aegir build`
 
 Compiles an `.agr` file or package to a native executable through the default
 deterministic C11 backend (`cc`, or `$CC`, invoked with explicit argv, no
 shell), the opt-in direct verified-bytecode→LLVM IR backend (`--backend=llvm`),
-or the direct x86-64 machine-code backend (`--backend=native`, x86-64 Linux;
+or the direct machine-code backend (`--backend=native`, x86-64 or ARM64 Linux;
 in-process ELF64 emission linked with system `ld` and no C compiler); package
 builds with `--lto` compile dependency/root modules as separate LTO units (C
 or direct LLVM IR) and link them together. Options:
@@ -116,9 +118,12 @@ or direct LLVM IR) and link them together. Options:
 | `--emit=ir` | Print deterministic IR disassembly (version 9 with `@line:col`) to stdout; no `cc`; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
 | `--emit=header` | Print the deterministic generated C header declaring exported `extern "C"` functions and `@repr(c)` structs (with layout `_Static_assert`s) to stdout; no `cc`; cannot combine with `-o`/`--json`. |
 | `--emit=proof` | Print a deterministic one-line JSON proof-carrying IR certificate (`"format":"aegir-proof-certificate"`, `"schema_version":1`) for the verified optimized module to stdout: compiler version, IR version and encoded-module SHA-256, optimization settings (`opt_level`, `check_elision`), `"verified":true`, summary counts, and per-function per-elided-site entries (`name`, `index`, `pc`, emitted `opcode`, `checked_opcode`, `proof` class `overflow`/`div`/`bounds`, `elision` mechanism, `operand`, and `line`/`col` or `null`) in module function/instruction order. `-O0` or `--no-check-elision` yields an empty `functions` array with zero summary counts. No `cc`, toolchain, or temporary executable is required; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
+| `--emit=proof-lean` | Print a deterministic, placeholder-free Lean 4 module (`Aegir.Generated.ProofCert`) recording the verified check-elision certificate and decidable summary theorems proved by `rfl`. No `cc`, toolchain, or cache is used; cannot combine with `-o`/`--json`. `--emit proof-lean` is accepted. |
+| `--check-proof <path>` | Independently verify a JSON proof certificate against the compiled, verified, and optimized module (`bc_verify` + `bc_analyze_checks` + exact canonical match). No `cc` invocation or cache write occurs; cannot combine with `--emit`, `-o`, `--lto`, or `--pgo-*`. `--check-proof=<path>` is accepted. |
 | `--emit=cfg` | Print the deterministic textual CFG/SSA view (`cfg version 1 ir_version 9 ...` plus per-function blocks, dominance/reverse-postorder, predecessors/successors, natural loops, SSA entry/phi/def/use/version metadata, and the constant/copy facts) for the verified module to stdout. Every defined function's CFG/SSA is structurally verified against bytecode before printing. No `cc`, toolchain, cache, or temporary executable is used; cannot combine with `-o`/`--json`. `--emit <mode>` is accepted. |
 | `--emit=llvm` | Print deterministic textual LLVM IR lowered directly from the verified optimized bytecode by the in-process C emitter (`src/codegen/llvm.c`) to stdout; emits runtime ABI declarations/calls, traps/contracts, exceptions, globals, drop, slices/pointers, concurrency, builtins, extern/export symbols, DWARF line metadata, and `--trap-frames` source locations. It never invokes `$CC`, `clang`, or `$LLVM_CC`, creates no build/output/cache files, and cannot combine with `-o`/`--json`. `--emit llvm` is accepted. |
-| `--emit=obj` | Print the deterministic ELF64 relocatable x86-64 object (direct native backend, no C compiler/assembler/linker) to stdout; cannot combine with `-o`/`--json`. `--emit obj` is accepted. |
+| `--target=x86_64-linux\|aarch64-linux` | Machine-code target; the default is the host. Any host can emit either target with `--emit=obj` or `--emit=asm`. Linking for another target is an exit-1 error (`cross-target native linking is not supported; use --emit=obj or --emit=asm`): link the object with that target's toolchain and an Aegir `librt.a` built for it. Unknown targets are usage errors (exit 2). |
+| `--emit=obj` | Print the deterministic ELF64 relocatable object for `--target` (direct native backend, no C compiler/assembler/linker) to stdout; cannot combine with `-o`/`--json`. `--emit obj` is accepted. |
 | `--emit=asm` | Print a deterministic textual native machine-code listing (`.text` hex bytes, `.symbols`, `.relocations`; in-process, no external tool) to stdout; cannot combine with `-o`/`--json`. `--emit asm` is accepted. |
 | `-O0` … `-O3` | Optimization level (default `-O2`). `-O0` disables front-end passes; `-O1`/`-O2` run the verified cheap optimizer and map to `cc -O1/-O2`; `-O3` maps to `cc -O3`. |
 | `--release` | Synonym for the release pipeline (level at least `-O2`). |
@@ -126,7 +131,7 @@ or direct LLVM IR) and link them together. Options:
 | `--no-check-elision` | Disable proof-backed identity/overflow/division/bounds check elision (folding/DCE/inlining remain active at `-O>0`). |
 | `--backend=c` | Select the default deterministic C emitter with host `cc`/`$CC` (the default; also `--backend c`). |
 | `--backend=llvm` | Opt-in LLVM backend tier: lower the verified optimized bytecode directly to textual LLVM IR in-process (same emitter as `--emit=llvm`), then compile/link that IR with `clang` (or `$LLVM_CC`, including `llc`/LTO toolchain support); never the default; unknown backend names are usage errors (exit 2), a missing LLVM compiler is exit 1. `$CC` is not invoked; supports `--lto`; rejects PGO flags. Also `--backend llvm`. |
-| `--backend=native` | Direct verified-bytecode machine-code backend for x86-64 Linux: emits deterministic ELF64 and links `librt.a` with system `ld`/CRT/libc discovery; never invokes `cc`/`gcc`/`clang`/LLVM (works with `CC=/bin/false` and without a C compiler on `PATH`). Covers all accepted bytecode ops, runtime ABI, traps/contracts/frames, globals/drop, slices/pointers, floats, concurrency, builtins, and `extern`/export symbols; `-O*`/`--trap-frames` behave like the C path. Requires prebuilt `librt.a`; unsupported hosts (non-x86-64 Linux) and missing linker/runtime report exit-1 diagnostics. Rejects `--lto`/`--pgo-*` (exit 2). Also `--backend native`. |
+| `--backend=native` | Direct verified-bytecode machine-code backend for x86-64 and ARM64 Linux: emits deterministic ELF64 and links `librt.a` with system `ld`/CRT/libc discovery; never invokes `cc`/`gcc`/`clang`/LLVM (works with `CC=/bin/false` and without a C compiler on `PATH`). Covers all accepted bytecode ops, runtime ABI, traps/contracts/frames, globals/drop, slices/pointers, floats, concurrency, builtins, and `extern`/export symbols; `-O*`/`--trap-frames` behave like the C path. Requires prebuilt `librt.a`; unsupported hosts (non-x86-64 Linux) and missing linker/runtime report exit-1 diagnostics. Rejects `--lto`/`--pgo-*` (exit 2). Also `--backend native`. |
 | `--lto` | Opt-in LTO: append host `-flto` to compile and link (`--backend=c` and `--backend=llvm`). Package builds compile dependency/root modules as separate deterministic per-module compilation units (C or direct LLVM IR) and link all units with full LTO bitcode/objects, preserving multi-module symbols, globals, spawn trampolines, deterministic binaries, and cache keys. Off by default; cannot combine with any `--emit` mode or `--backend=native` (exit 2). Optional-tier artifacts omit DWARF (`-g0`) and use `-frandom-seed`/relative prefix maps for reproducible output across fresh/cached builds. |
 | `--pgo-generate <dir>` | Opt-in C-backend PGO instrumentation: compile+link with `-fprofile-generate=<abs-dir>` (and a temporary-dir profile prefix path). `<dir>` must exist; running the binary writes `<dir>/gen.gcda`. `=` form accepted; cannot combine with `--pgo-use`, any `--emit`, or `--backend=llvm`/`--backend=native` (exit 2). Off by default; omits DWARF for reproducible artifacts. |
 | `--pgo-use <dir>` | Opt-in C-backend profile-guided optimization: requires an existing `<dir>/gen.gcda` (from `--pgo-generate`); compile adds `-fprofile-use=<abs-dir>`, profile prefix path, and `-fprofile-correction`. `=` form accepted; same conflicts/exit-2 diagnostics as `--pgo-generate`; deterministic across fresh/cached builds. |
@@ -139,7 +144,7 @@ or direct LLVM IR) and link them together. Options:
 ### Single-file native object cache
 
 For non-package builds (a `.agr` input with no `lang.toml`) without `--emit`
-or `--no-cache`, `lang build` and `lang run --release` use a content-addressed
+or `--no-cache`, `aegir build` and `aegir run --release` use a content-addressed
 object cache so repeat builds with unchanged inputs skip C code generation and
 host `cc` compilation, then perform a fresh link and atomic install:
 
@@ -183,30 +188,32 @@ host `cc` compilation, then perform a fresh link and atomic install:
   direct in-process LLVM IR with no clang/toolchain, and `obj`/`asm` are
   produced in-process by the native emitter with no external tool).
 
-On success `lang build` prints nothing (unless `--emit`/`--json`) and exits 0.
+On success `aegir build` prints nothing (unless `--emit`/`--json`) and exits 0.
 Host `cc`/link failure prints compiler diagnostics then
-`lang: error: C compiler failed`, exit 1, with no partial output installed.
-Direct native builds report `lang: error: native backend: ...`, missing
-linker (`lang: error: cannot execute native linker (ld)`), missing toolchain
-(`lang: error: cannot locate native linker toolchain (ld, crt objects, libc)`),
-or missing runtime (`lang: error: native backend requires prebuilt librt.a`)
+`aegir: error: C compiler failed`, exit 1, with no partial output installed.
+Direct native builds report `aegir: error: native backend: ...`, missing
+linker (`aegir: error: cannot execute native linker (ld)`), missing toolchain
+(`aegir: error: cannot locate native linker toolchain (ld, crt objects, libc)`),
+or missing runtime (`aegir: error: native backend requires prebuilt librt.a`)
 diagnostics and exit 1 without installing partial output.
 
-## `lang check`
+## `aegir check`
 
 Parses and typechecks (including module loading, prelude, generics, arrays,
 `for`, contracts `E0333`, `extern` FFI and `spawn` Send rules, `main` check)
 without lowering, executing, or invoking `cc`. Success: exit 0, stdout/stderr
 empty (except `--json` empty diagnostics object on stdout, `-v` timings on
-stderr). Failure: exit 1, one diagnostic; never traps. `lang check` stops
+stderr). Failure: exit 1, one diagnostic; never traps. `aegir check` stops
 after semantics.
 
-## `lang verify`
+## `aegir verify`
 
 Discharges contract proof obligations per
 [`spec/contracts.md`](../../spec/contracts.md) §13. Options: `--list` (human
 obligation table + waivers + summary), `--json` (schema version 1 report on
-stdout; JSON diagnostics on compile errors), `--no-cache` (bypass/do not
+stdout; JSON diagnostics on compile errors), `--emit-lean` (deterministic Lean 4
+module `Aegir.Generated.VerifyObligations` with decidable count theorems proved
+by `rfl`; cannot combine with `--json`), `--no-cache` (bypass/do not
 create `build/verify/cache`), `--timeout <ms>` (positive integer, default
 2000), `--solver <path>` (external SMT-LIB2 solver via explicit argv
 `[path, "-smt2", "-in"]`; `builtin` or default uses the internal
@@ -219,7 +226,7 @@ Proof-cache entries are keyed by obligation hash + solver identity + compiler
 version + axioms version + schema; corrupted/mismatched entries are re-solved
 and symlinks in cache/report paths are refused (`O_NOFOLLOW`).
 
-## `lang fmt`
+## `aegir fmt`
 
 Canonical formatter (`spec/style.md`), 4-space indentation, LF line endings,
 default width 100 (`--line-width=N`), comment-preserving, idempotent,
@@ -254,12 +261,12 @@ not configurable. For each formatted file (or the current directory for
 config `line_width` < `$LANG_FMT_LINE_WIDTH` < `--line-width=N`. Unknown keys
 (with a nearest-key suggestion), duplicate keys, wrong types, unsupported
 schemas, malformed/oversized files, missing explicit paths, and symlinked or
-non-regular config files print `lang: error: <message>` to stderr and exit 2
+non-regular config files print `aegir: error: <message>` to stderr and exit 2
 without reading or modifying sources (all inputs are preflighted). LSP
 `textDocument/formatting` resolves the same config from the document path and
 returns no edits if it is invalid.
 
-## `lang lint`
+## `aegir lint`
 
 Runs typed-AST lint rules on one or more files (imports/prelude resolved; no
 `main` required for library files). Rules: `W0101` unused local, `W0102`
@@ -277,10 +284,10 @@ docs/reference/errors.md#W####","fix":{...}?}],"count":N,"ok":bool}`
 (sorted/deduplicated; `W0200` marks deprecated items and carries a structured
 fix). Any unsuppressed finding exits 1.
 
-## `lang fix`
+## `aegir fix`
 
-`lang fix [files...] [--rule <name>] [--check] [--json] [--write]` applies
-deterministic structured-fix rules shared with `lang lint --fix`. Rules:
+`aegir fix [files...] [--rule <name>] [--check] [--json] [--write]` applies
+deterministic structured-fix rules shared with `aegir lint --fix`. Rules:
 `deprecated-item` (`W0200`), `redundant-cast` (`W0104`), and
 `unreachable-statement` (`W0102`); `--rule`/`--rule=` may be repeated, and
 unknown rules/options exit 2. All files are preflighted (load + typecheck)
@@ -296,9 +303,9 @@ replacement(s))`. `--json` emits deterministic
 "fixes":N}],"changed":bool,"ok":bool,"diagnostics":[]}`. See
 [`spec/compatibility.md`](../../spec/compatibility.md) §20.3.
 
-## `lang audit`
+## `aegir audit`
 
-`lang audit [paths...] [--json] [--waivers <path>]` scans `.agr` files or
+`aegir audit [paths...] [--json] [--waivers <path>]` scans `.agr` files or
 directories recursively (deterministic sort; default path `.`) and reports
 every `unchecked "annotation"` boundary site. It validates annotations
 (non-empty, no decoded NUL, no non-printable control bytes) and `waiver: <id>`
@@ -316,10 +323,10 @@ Exit 0 when all sites are annotated/approved, 1 when any site is invalid or
 missing an approved waiver, 2 for usage/read/registry errors. `--help` prints
 the usage line and exits 0.
 
-## `lang doc`
+## `aegir doc`
 
-`lang doc [check|build] [--check] [--build] [--json]` validates stdlib
-`///` doc comments and checks/generates `docs/reference/stdlib/*.md`
+`aegir doc [check|build] [--check] [--build] [--json]` validates stdlib
+`//` doc comments and checks/generates `docs/reference/stdlib/*.md`
 (deterministic markdown; `::` maps to directories). Required tags: module doc
 `@module <id>` + summary; declarations summary + `@example` with a fenced
 `agr` block; `@param` for each parameter; `@returns` for non-void functions;
@@ -328,9 +335,9 @@ files or missing tags exit 1 with `path:line:col: doc error: ...` on stderr.
 `--json` emits `{"schema_version":1,"ok":bool,"modules":N,"errors":N,
 "files":[...]}` on stdout.
 
-## `lang test`
+## `aegir test`
 
-`lang test [paths...] [-run <regex>] [--docs] [--native] [--json]` runs
+`aegir test [paths...] [-run <regex>] [--docs] [--native] [--json]` runs
 self-describing `.agr` tests. Default discovery: recursive `.agr` files under
 `tests/conformance`, `tests/stdlib`, `examples` (deterministic sort); explicit
 file/directory paths restrict discovery. Directives: `// test:`, `// expect:`,
@@ -347,12 +354,12 @@ too. Human output: `PASS/FAIL/SKIP <path>` and `N passed, M failed, K skipped`.
 "fail"|"skip","reason":...}],"passed":N,"failed":M,"skipped":K,"ok":bool}`.
 Exit 0 all pass/skip, 1 any failure, 2 usage/regex error.
 
-## `lang lsp`
+## `aegir lsp`
 
-`lang lsp [--stdio]` runs a JSON-RPC 2.0 language server over stdio with
+`aegir lsp [--stdio]` runs a JSON-RPC 2.0 language server over stdio with
 `Content-Length` framing. Supports initialize/shutdown/exit,
 `textDocument/didOpen`/`didChange` (full or range)/`didSave`/`didClose`
-(in-memory buffers), `publishDiagnostics` (parity with `lang check --json`
+(in-memory buffers), `publishDiagnostics` (parity with `aegir check --json`
 using UTF-16 positions, 0-based lines), hover, definition/declaration,
 completion, documentSymbol/workspace symbol, formatting (shared formatter),
 and codeAction (structured lint fixes). Malformed JSON replies `-32700`,
@@ -360,10 +367,10 @@ unknown methods `-32601`, missing/invalid params `-32602`; logs go only to
 `$LANG_LSP_LOG`; stdout carries protocol frames only. `shutdown` + `exit` exits
 0 (EOF without shutdown exits 1).
 
-## `lang bench`
+## `aegir bench`
 
-`lang bench [--check] [--strict] [--compile] [--json] [--iterations N] [--out <path>]`
-runs `tools/bench/run_bench.py` with the invoking `lang` binary. Builds each
+`aegir bench [--check] [--strict] [--compile] [--json] [--iterations N] [--out <path>]`
+runs `tools/bench/run_bench.py` with the invoking `aegir` binary. Builds each
 `benchmarks/<name>/bench.agr` at `-O2`, compiles C (`cc -O2`) and Rust
 (`rustc -O`) baselines on runtime-opaque inputs, verifies expected stdout, and
 times interleaved rounds (medians plus per-run standard deviations).
@@ -387,19 +394,19 @@ pass/report, 1 failure/budget breach, 2 usage/missing tools.
 the current directory and path/git/registry dependencies (see
 [`spec/packages.md`](../../spec/packages.md)):
 
-* `lang add <name> --path <dir> | --git <url> [--rev r] | --registry <url> [--version v] [--features a,b] [--json]` validates the
+* `aegir add <name> --path <dir> | --git <url> [--rev r] | --registry <url> [--version v] [--features a,b] [--json]` validates the
   target manifest, appends `[dependencies]` entry, regenerates `lang.lock`.
-* `lang remove <name> [--json]` removes the dependency and regenerates lock.
-* `lang update [--json] [--offline] [--locked]` regenerates `lang.lock`.
-* `lang fetch [--json] [--offline] [--locked]` verifies path dependencies and
+* `aegir remove <name> [--json]` removes the dependency and regenerates lock.
+* `aegir update [--json] [--offline] [--locked]` regenerates `lang.lock`.
+* `aegir fetch [--json] [--offline] [--locked]` verifies path dependencies and
   writes/validates lock.
-* `lang vendor [--json] [--check] [--offline]` copies dependency trees into
+* `aegir vendor [--json] [--check] [--offline]` copies dependency trees into
   `vendor/` (refusing symlinks), writes `vendor/checksums.txt` and lock; with
   `--check` verifies vendor tree hashes.
-* `lang audit [--json] [--offline]` verifies the lockfile against resolution
+* `aegir audit [--json] [--offline]` verifies the lockfile against resolution
   and checks vendor checksums/symlinks; success JSON is
   `{"schema_version":1,"ok":true,"checked":N,"lock":true,"vendor":bool}`.
-* `lang tree [--json] [--offline]` prints the sorted dependency tree or JSON.
+* `aegir tree [--json] [--offline]` prints the sorted dependency tree or JSON.
 
 Errors are `E0345` (manifest) or `E0346` (resolution/lock/vendor/fetch/
 checksum/signature/archive/feature/compiler constraint/artifact), exit 1 on
@@ -412,7 +419,7 @@ verification, bounded hardened archives, and no package build scripts.
 
 ## Usage errors and exit codes
 
-CLI usage/environment errors exit **2**, print `lang: error: <message>` and a
+CLI usage/environment errors exit **2**, print `aegir: error: <message>` and a
 usage line to stderr (or a subcommand usage), and leave stdout empty. This
 includes missing/unknown command or option, missing option arguments,
 unexpected operands, non-`.agr` input, unreadable inputs, invalid formatter
@@ -427,7 +434,7 @@ bad regex, and `--json` with `--emit`.
 | `1` | compile/lint/doc/fmt-check/test failure, verify failed/unknown/unjustified waiver, audit invalid/missing-waiver site, native `cc`/link failure, package manifest/resolution error |
 | `2` | CLI usage/environment error |
 | `101` | runtime trap `R0000`–`R0014` |
-| `0..255` | normal `lang run` completion (`main`'s `i32 & 0xFF`); distinguishable from errors by absence of diagnostic/trap stderr |
+| `0..255` | normal `aegir run` completion (`main`'s `i32 & 0xFF`); distinguishable from errors by absence of diagnostic/trap stderr |
 
 ## Streams, diagnostics, and environment
 
@@ -449,7 +456,7 @@ bad regex, and `--json` with `--emit`.
   "endLine":EL,"endCol":EC}],"notes":[],"help":"see
   docs/reference/errors.md#E####"}]}` with deterministic field order and at
   most one diagnostic. CLI usage errors do not emit JSON.
-* Internal errors print `lang: internal error[E0000]: <detail>` plus context
+* Internal errors print `aegir: internal error[E0000]: <detail>` plus context
   (`compiler`, `input`, `command`) and exit 1.
 * Environment: `CC`, `AEGIR_RUNTIME_DIR`, `AEGIR_RT_LIB`, `TMPDIR`,
   `AEGIR_STDLIB` (override stdlib root), `AEGIR_DOCS_DIR`, `AEGIR_LSP_LOG` /
@@ -474,11 +481,11 @@ bad regex, and `--json` with `--emit`.
   as identifiers) with a migration hint; `W0200` reports deprecated items.
 * All `--json` outputs are deterministic and versioned (`schema_version: 1`);
   unknown commands/options suggest near matches; check modes never mutate;
-  `lang fix` preflights and writes atomically. `make gate` is the single
+  `aegir fix` preflights and writes atomically. `make gate` is the single
   definition-of-done command.
 * Formatter configuration (`lang.fmt.toml`, schema 1) and refreshed editor
   packages are additive: defaults remain canonical width 100 with no config
-  required, and `lang fmt --json` adds per-file `line_width`.
+  required, and `aegir fmt --json` adds per-file `line_width`.
 * Self-hosting tools are separate binaries under
   `build/<config>/stage{1,2}/langc` (`langc <entry.agr> [stdlib-root]` emits
   C11 to stdout); see [`spec/bootstrap.md`](../../spec/bootstrap.md) and

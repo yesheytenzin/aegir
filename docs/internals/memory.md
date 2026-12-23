@@ -30,9 +30,19 @@ primitives define the cost model.
 
 ## Destructors (`drop`) and moves (production safety)
 
-* `drop Type { ... }` declares one deterministic destructor per non-generic
-  struct. Drop-managed values live in locals, parameters, and returns, not in
-  aggregate fields/payloads (`E0349`), so no recursive drop glue is generated.
+* `drop Type { ... }` declares one deterministic destructor per struct, and
+  `drop[T] Type[T] { ... }` one per generic struct (instantiated with the
+  type). Structs and enums that store a drop-managed value are drop-managed
+  too. Recursive drop-managed types are `E0349`, so destruction depth is fixed
+  at compile time.
+* A struct's destructor destroys its own droppable fields through a cleanup
+  entry that reads the live `self`, so a field replaced in the body is not
+  destroyed twice. Structs without `drop` and enums that own droppable values
+  get a hidden `__ag_drop` function, appended by sema
+  (`sema_append_drop_glue`) and lowered by `lower_drop_glue`; programs without
+  `drop` get none.
+* A `match` whose arms bind droppable payloads owns its scrutinee: it has its
+  own drop flag, cleared when an arm takes the payloads.
 * Lowering allocates a hidden `bool` flag local per drop-managed local/param;
   moves clear it, reassignment drops the old live value first, and scope
   exit/return/`break`/`continue`/`?` emit guarded `CALL` to the destructor in
@@ -40,10 +50,10 @@ primitives define the cost model.
   locals). No new opcode or bytecode format is introduced; cost is O(1) plus
   the destructor body and no allocation.
 * Non-Copy field move-out marks the root local moved conservatively (`E0401`
-  on reuse); moving out of a Drop type is `E0349`. Copy-scalar fields never
+  on reuse); moving out of a drop-managed type is `E0349`. Copy-scalar fields never
   move the aggregate.
 * `unchecked "annotation" { ... }` is lexical and annotation-gated; it does
-  not disable runtime checks. `lang audit` reports every site and validates
+  not disable runtime checks. `aegir audit` reports every site and validates
   `waiver: <id>` entries in `spec/unchecked-waivers.toml`.
 
 ## Concurrency handles and shared memory (M6 extension)

@@ -23,7 +23,7 @@ What simpler existing mechanism could solve this? Why is it insufficient?
 - Does this add keywords, grammar productions, builtins, diagnostics, traps,
   warnings, CLI flags, or stdlib items? List them and whether existing
   constructs can be extended instead.
-- Is there exactly one canonical way to express this? Does `lang fmt` preserve
+- Is there exactly one canonical way to express this? Does `aegir fmt` preserve
   it cleanly?
 - What is the compile-time, runtime, and memory cost? Any hidden allocation,
   copy, or global state?

@@ -52,11 +52,25 @@ can *enable* the second and third; it is not a switch that delivers them:
 5. **Ownership and lexical borrows.** `Aegir/Ownership.lean` models linear
    bindings with init/move/reinit/drop and shared/mutable borrows with lexical
    scopes. It proves `check_sound`, `no_use_after_move`, `no_borrow_conflict`,
-   `mut_borrow_unique`, and `preservation`.
+   `mut_borrow_unique`, and `preservation`. `Aegir/Wave2Ownership.lean` extends
+   this with non-lexical lifetime (NLL) borrow release after last use
+   (respecting pinned borrows) and 16-field partial moves with field-level
+   reinitialization (`check_sound`, `nll_release_preserves_wf`,
+   `partial_move_no_use_after_move`, `partial_move_sibling_safe`,
+   `field_reinit_restores_live`, `no_borrow_conflict`).
+   `Aegir/Wave2Optimize.lean` extends optimizer and certificate soundness to
+   asymmetric short-circuit `&&`/`||`/`!` interval refinement
+   (`refine_and_or_not_sound`, `and_false_unsound_counterexample`), constant
+   branch folding (`branch_fold_sound`), SSA uniform-phi constant propagation
+   (`phi_const_sound`), pure LICM hoisting (`licm_hoist_sound`), SROA scalar
+   replacement of non-escaping 2-field structs (`sroa_sound`), and
+   proof-certificate verification (`verify_cert_sound`).
 6. **Proof-carrying pipeline.** `Aegir/Certificate.lean` combines folding and
    lowering (`compile_fold_sound`). The Aegir compiler emits deterministic
-   proof-carrying check-elision certificates (`lang build --emit=proof`,
-   documented in `spec/tooling.md`). The proof terms/certificates are checked
+   proof-carrying check-elision certificates (`aegir build --emit=proof`,
+   independently checked by `aegir build --check-proof <path>`, and exported as
+   `rfl`-checked Lean 4 modules by `aegir build --emit=proof-lean` and
+   `aegir verify --emit-lean`, documented in `spec/tooling.md`). The proof terms/certificates are checked
    by the Lean kernel. `Aegir/Audit.lean` plus `scripts/lean-check.sh` enforce
    that no `sorry`/`admit`/custom axiom is used and only standard Lean axioms
    are present (`propext`, `Quot.sound`, `Classical.choice`).
@@ -132,7 +146,7 @@ Rust-class safety needs more than arithmetic/array checks:
 - Formalize Send/Share, channel/mutex/atomic semantics and prove data-race
   freedom under the concrete memory model; keep TSan and litmus tests as
   empirical backstops.
-- Verify `lang verify` contract obligations and `drop`/RAII trace behavior in
+- Verify `aegir verify` contract obligations and `drop`/RAII trace behavior in
   the same semantics so safety proofs cover the whole lifecycle.
 
 ### Milestone 4 — Fast checking in production
@@ -182,6 +196,6 @@ Rust-class safety needs more than arithmetic/array checks:
 
 ## Current files
 
-- `verification/lean/Aegir/{Basic,IR,Machine,StackVerify,Ownership,Optimize,Certificate,Examples,Audit}.lean`
+- `verification/lean/Aegir/{Basic,IR,Machine,StackVerify,Ownership,Wave2Ownership,Optimize,Wave2Optimize,Certificate,Examples,Audit}.lean`
 - `verification/lean/{lakefile.toml,lean-toolchain,README.md}`
 - `scripts/lean-check.sh` and `make lean-check`

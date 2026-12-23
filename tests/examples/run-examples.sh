@@ -2,7 +2,7 @@
 # Compile/run example programs through the conformance harness and verify the
 # M3 contracts example.
 set -eu
-LANG_BIN=${1:?usage: run-examples.sh <lang>}
+LANG_BIN=${1:?usage: run-examples.sh <aegir>}
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 cd "$ROOT"

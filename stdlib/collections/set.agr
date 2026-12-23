@@ -1,40 +1,40 @@
-/// @module collections::set
-/// Unordered set `Set<T>` over an explicit slot buffer. `T` must be a Copy
-/// scalar or `str` supporting `==`. Membership is a linear O(n) scan.
-///
-/// Stability: stable.
+// @module collections::set
+// Unordered set `Set<T>` over an explicit slot buffer. `T` must be a Copy
+// scalar or `str` supporting `==`. Membership is a linear O(n) scan.
+//
+// Stability: stable.
 
-/// Set of unique values of type `T`.
-///
-/// Stability: stable.
-/// @example
-/// ```agr
-/// i32 main() {
-///     Set[i32] s = set_new[i32]();
-///     set_insert[i32](&mut s, 3);
-///     print_i64(set_len[i32](&s)); print_nl(); // expect: 1
-///     return 0;
-/// }
-/// ```
+// Set of unique values of type `T`.
+//
+// Stability: stable.
+// @example
+// ```agr
+// i32 main() {
+//     Set[i32] s = set_new[i32]();
+//     set_insert[i32](&mut s, 3);
+//     print_i64(set_len[i32](&s)); print_nl(); // expect: 1
+//     return 0;
+// }
+// ```
 pub struct Set[T] {
     buf data;
     i64 len;
     i64 cap;
 }
 
-/// Create an empty set.
-///
-/// Stability: stable.
-/// @returns a new empty Set<T>
-/// @cost no allocation
-/// @example
-/// ```agr
-/// i32 main() {
-///     Set[i32] s = set_new[i32]();
-///     print_bool(set_contains[i32](&s, 1)); print_nl(); // expect: false
-///     return 0;
-/// }
-/// ```
+// Create an empty set.
+//
+// Stability: stable.
+// @returns a new empty Set<T>
+// @cost no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Set[i32] s = set_new[i32]();
+//     print_bool(set_contains[i32](&s, 1)); print_nl(); // expect: false
+//     return 0;
+// }
+// ```
 pub Set[T] set_new[T]() {
     return Set[T] {
         data: buf_new(),
@@ -43,21 +43,21 @@ pub Set[T] set_new[T]() {
     };
 }
 
-/// Return the index of `value`, or -1 when absent.
-///
-/// Stability: stable.
-/// @param self set to search
-/// @param value value to look up
-/// @returns zero-based index or -1
-/// @cost O(n) linear scan
-/// @example
-/// ```agr
-/// i32 main() {
-///     Set[i32] s = set_new[i32]();
-///     print_i64(set_find_index[i32](&s, 2)); print_nl(); // expect: -1
-///     return 0;
-/// }
-/// ```
+// Return the index of `value`, or -1 when absent.
+//
+// Stability: stable.
+// @param self set to search
+// @param value value to look up
+// @returns zero-based index or -1
+// @cost O(n) linear scan
+// @example
+// ```agr
+// i32 main() {
+//     Set[i32] s = set_new[i32]();
+//     print_i64(set_find_index[i32](&s, 2)); print_nl(); // expect: -1
+//     return 0;
+// }
+// ```
 pub i64 set_find_index[T](&Set[T] self, T value) {
     for (i64 i = 0; i < self.len; i = i + 1) {
         T current = slot_load[T](self.data, i);
@@ -68,43 +68,43 @@ pub i64 set_find_index[T](&Set[T] self, T value) {
     return 0 - 1;
 }
 
-/// True when `value` is in the set.
-///
-/// Stability: stable.
-/// @param self set to search
-/// @param value value to check
-/// @returns true when present
-/// @cost O(n) linear scan
-/// @example
-/// ```agr
-/// i32 main() {
-///     Set[i32] s = set_new[i32]();
-///     set_insert[i32](&mut s, 5);
-///     print_bool(set_contains[i32](&s, 5)); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// True when `value` is in the set.
+//
+// Stability: stable.
+// @param self set to search
+// @param value value to check
+// @returns true when present
+// @cost O(n) linear scan
+// @example
+// ```agr
+// i32 main() {
+//     Set[i32] s = set_new[i32]();
+//     set_insert[i32](&mut s, 5);
+//     print_bool(set_contains[i32](&s, 5)); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub bool set_contains[T](&Set[T] self, T value) {
     return set_find_index[T](self, value) >= 0;
 }
 
-/// Insert `value` when absent. Returns true if inserted, false if already
-/// present.
-///
-/// Stability: stable.
-/// @param self set to mutate
-/// @param value value to insert
-/// @returns true when newly inserted
-/// @panics traps R0012 if capacity growth would exceed 2^30 slots
-/// @cost amortized O(1) growth plus O(n) scan
-/// @example
-/// ```agr
-/// i32 main() {
-///     Set[i32] s = set_new[i32]();
-///     print_bool(set_insert[i32](&mut s, 5)); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// Insert `value` when absent. Returns true if inserted, false if already
+// present.
+//
+// Stability: stable.
+// @param self set to mutate
+// @param value value to insert
+// @returns true when newly inserted
+// @panics traps R0012 if capacity growth would exceed 2^30 slots
+// @cost amortized O(1) growth plus O(n) scan
+// @example
+// ```agr
+// i32 main() {
+//     Set[i32] s = set_new[i32]();
+//     print_bool(set_insert[i32](&mut s, 5)); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub bool set_insert[T](&mut Set[T] self, T value) {
     for (i64 i = 0; i < self.len; i = i + 1) {
         T current = slot_load[T](self.data, i);
@@ -128,23 +128,23 @@ pub bool set_insert[T](&mut Set[T] self, T value) {
     return true;
 }
 
-/// Remove `value` if present by swapping the last element into its slot.
-/// Returns true when removed.
-///
-/// Stability: stable.
-/// @param self set to mutate
-/// @param value value to remove
-/// @returns true when removed, false when absent
-/// @cost O(n) linear scan
-/// @example
-/// ```agr
-/// i32 main() {
-///     Set[i32] s = set_new[i32]();
-///     set_insert[i32](&mut s, 5);
-///     print_bool(set_remove[i32](&mut s, 5)); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// Remove `value` if present by swapping the last element into its slot.
+// Returns true when removed.
+//
+// Stability: stable.
+// @param self set to mutate
+// @param value value to remove
+// @returns true when removed, false when absent
+// @cost O(n) linear scan
+// @example
+// ```agr
+// i32 main() {
+//     Set[i32] s = set_new[i32]();
+//     set_insert[i32](&mut s, 5);
+//     print_bool(set_remove[i32](&mut s, 5)); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub bool set_remove[T](&mut Set[T] self, T value) {
     i64 found = 0 - 1;
     for (i64 i = 0; i < self.len; i = i + 1) {
@@ -165,56 +165,56 @@ pub bool set_remove[T](&mut Set[T] self, T value) {
     return true;
 }
 
-/// Number of values in the set.
-///
-/// Stability: stable.
-/// @param self set to inspect
-/// @returns element count
-/// @cost O(1)
-/// @example
-/// ```agr
-/// i32 main() {
-///     Set[i32] s = set_new[i32]();
-///     print_i64(set_len[i32](&s)); print_nl(); // expect: 0
-///     return 0;
-/// }
-/// ```
+// Number of values in the set.
+//
+// Stability: stable.
+// @param self set to inspect
+// @returns element count
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     Set[i32] s = set_new[i32]();
+//     print_i64(set_len[i32](&s)); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
 pub i64 set_len[T](&Set[T] self) {
     return self.len;
 }
 
-/// Set length to zero without freeing the buffer.
-///
-/// Stability: stable.
-/// @param self set to clear
-/// @cost O(1)
-/// @example
-/// ```agr
-/// i32 main() {
-///     Set[i32] s = set_new[i32]();
-///     set_clear[i32](&mut s);
-///     print_i64(set_len[i32](&s)); print_nl(); // expect: 0
-///     return 0;
-/// }
-/// ```
+// Set length to zero without freeing the buffer.
+//
+// Stability: stable.
+// @param self set to clear
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     Set[i32] s = set_new[i32]();
+//     set_clear[i32](&mut s);
+//     print_i64(set_len[i32](&s)); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
 pub void set_clear[T](&mut Set[T] self) {
     self.len = 0;
 }
 
-/// Release the backing buffer and reset length/capacity.
-///
-/// Stability: stable.
-/// @param self set to free
-/// @cost frees the backing buffer
-/// @example
-/// ```agr
-/// i32 main() {
-///     Set[i32] s = set_new[i32]();
-///     set_free[i32](&mut s);
-///     print_i64(s.len); print_nl(); // expect: 0
-///     return 0;
-/// }
-/// ```
+// Release the backing buffer and reset length/capacity.
+//
+// Stability: stable.
+// @param self set to free
+// @cost frees the backing buffer
+// @example
+// ```agr
+// i32 main() {
+//     Set[i32] s = set_new[i32]();
+//     set_free[i32](&mut s);
+//     print_i64(s.len); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
 pub void set_free[T](&mut Set[T] self) {
     unchecked "invariant: set_free is the single-owner buffer release boundary" {
         buf_free(self.data);

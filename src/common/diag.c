@@ -401,8 +401,8 @@ void diag_set_input_path(const char *path) {
 void internal_error_report(const char *detail) {
     const char *msg = (detail != NULL && detail[0] != '\0') ? detail
                                                              : "internal compiler error";
-    (void)io_write_all(2, "lang: internal error[E0000]: ",
-                       strlen("lang: internal error[E0000]: "));
+    (void)io_write_all(2, "aegir: internal error[E0000]: ",
+                       strlen("aegir: internal error[E0000]: "));
     (void)io_write_all(2, msg, strlen(msg));
     (void)io_write_all(2, "\n", 1);
     if (diag_ctx_version[0] != '\0') {

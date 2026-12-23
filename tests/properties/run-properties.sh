@@ -4,7 +4,7 @@ set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 PYTHON=${PYTHON:-python3}
-LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/lang}}
+LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/aegir}}
 COUNT=${PROPERTY_COUNT:-${PROP_SEEDS:-10}}
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/aegir-prop.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM

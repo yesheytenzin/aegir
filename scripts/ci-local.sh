@@ -27,9 +27,9 @@ make spec-check
 
 echo "ci-local: fmt --check and lint corpus"
 for f in $(find stdlib examples bootstrap -name '*.agr' | LC_ALL=C sort); do
-    build/release/lang fmt --check "$f" >/dev/null
+    build/release/aegir fmt --check "$f" >/dev/null
 done
-scripts/check-lint.sh build/release/lang
+scripts/check-lint.sh build/release/aegir
 
 echo "ci-local: docs test, tool/package/cache tests, LSP tests"
 make CONFIG=release docs-test

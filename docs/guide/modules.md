@@ -57,11 +57,11 @@ util = { path = "../util" }
 fast = []
 ```
 
-`lang build`/`lang run` in that directory resolve dependencies, verify or
+`aegir build`/`aegir run` in that directory resolve dependencies, verify or
 generate `lang.lock`, and cache native builds by content hash. Useful
-commands: `lang add util --path ../util`, `lang remove util`, `lang update`,
-`lang tree --json`, `lang fetch --locked`, `lang vendor`, `lang vendor
---check`, `lang build --locked --offline --no-cache`.
+commands: `aegir add util --path ../util`, `aegir remove util`, `aegir update`,
+`aegir tree --json`, `aegir fetch --locked`, `aegir vendor`, `aegir vendor
+--check`, `aegir build --locked --offline --no-cache`.
 
 Dependencies can be local `path`s, `git = "https://..."` (with optional
 `rev`), or static `registry = "https://..."` (with a semver `version`
@@ -74,9 +74,9 @@ non-yanked version satisfying all transitive constraints.
 `lang.lock` pins dependency names, versions, sources, pinned git commits or
 archive checksums/signatures, tree hashes, interface hashes, and features.
 Editing a dependency tree or manifest makes the lock out of date (`E0346`)
-until `lang update` (or `add`/`remove`/`fetch`/`vendor`) regenerates it.
+until `aegir update` (or `add`/`remove`/`fetch`/`vendor`) regenerates it.
 `--locked` refuses missing or stale locks; `--offline` uses the local source
-cache or `vendor/<name>` with lock verification. `lang audit` verifies the
+cache or `vendor/<name>` with lock verification. `aegir audit` verifies the
 lock and vendor checksums/symlinks. Manifests never allow build scripts; git
 and registry fetches require HTTPS (or `file://` local fixtures), checksums,
 and optional signatures, and archives are hardened against path escapes and

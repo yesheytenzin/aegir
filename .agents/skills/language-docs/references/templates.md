@@ -153,22 +153,22 @@ Rules: uniform section order across all reference pages; complete for the constr
 Doc comments attach to the declaration they document and use a fixed tag set; `lang doc --check` validates them.
 
 ```lang
-/// Returns the index of the first occurrence of `needle` in `haystack`,
-/// or `None` when it is absent.
-///
-/// Cost: O(n * m) worst case, O(n) typical; no allocation in `--release`.
-///
-/// # Example
-/// ```lang
-/// let i = str_find("hello", "ll");
-/// assert i == Some(2);
-/// ```
-///
-/// # Panics
-/// Never.
-///
-/// # Errors
-/// Returns `Err(E_INVALID_UTF8)` if `haystack` is not valid UTF-8.
+// Returns the index of the first occurrence of `needle` in `haystack`,
+// or `None` when it is absent.
+//
+// Cost: O(n * m) worst case, O(n) typical; no allocation in `--release`.
+//
+// # Example
+// ```lang
+// let i = str_find("hello", "ll");
+// assert i == Some(2);
+// ```
+//
+// # Panics
+// Never.
+//
+// # Errors
+// Returns `Err(E_INVALID_UTF8)` if `haystack` is not valid UTF-8.
 pub func find(haystack: String, needle: String) -> Result[Option[Int], Utf8Error] { ... }
 ```
 

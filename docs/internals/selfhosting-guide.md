@@ -62,7 +62,7 @@ Constraints when editing `bootstrap/`:
   functions/contracts, `buf` buffers for dynamic scratch, flat structs (<=16
   fields) for state, `&mut` refs as parameters (or lexically scoped reference
   locals when needed), and explicit types/initializers.
-* Keep the host compiler build warning-free and `lang fmt --check`/`lang lint`
+* Keep the host compiler build warning-free and `aegir fmt --check`/`aegir lint`
   clean on `bootstrap/*.agr`; run those checks in `make gate`.
 * Do not add compiler-private C helpers: use documented builtins/librt. Any
   new runtime builtin requires full spec/features/diagnostics/VM/native/ref

@@ -1,10 +1,14 @@
-// test: drop types cannot be stored in aggregates
+// test: aggregates that own drop-managed values cannot also hold references
 // expect-error: E0349
+// expect-error-span: 9:5-9:6
 struct R { i32 x; }
 drop R {
     print_i32(self.x);
 }
-struct Holder { R r; }
+struct Holder {
+    &i32 p;
+    R r;
+}
 i32 main() {
     return 0;
 }

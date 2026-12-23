@@ -7,14 +7,26 @@
 
 #include "ir/bytecode.h"
 
+typedef enum NativeTarget {
+    NATIVE_TARGET_HOST = 0, /* whatever this compiler runs on */
+    NATIVE_TARGET_X86_64_LINUX = 1,
+    NATIVE_TARGET_AARCH64_LINUX = 2
+} NativeTarget;
+
 typedef struct NativeEmitOptions {
+    NativeTarget target;
     bool trap_frames;        /* emit rt_native_frame_* tracking + set_loc */
     const char *source_path; /* source path used in trap frames */
 } NativeEmitOptions;
 
+/* The concrete target of this host, or NATIVE_TARGET_HOST when the direct
+ * backend does not support it. */
+NativeTarget native_host_target(void);
+
 /* Emit a deterministic ELF64 relocatable object for a verified bytecode
- * module targeting x86-64 Linux. Caller owns *out_data (free with free()).
- * Returns false with *err set on unsupported host or internal failure. */
+ * module. Either target can be emitted on any host; NATIVE_TARGET_HOST needs a
+ * supported one. Caller owns *out_data (free with free()). Returns false with
+ * *err set on an unsupported host or internal failure. */
 bool emit_native_object(const BcModule *mod, const NativeEmitOptions *opts,
                         uint8_t **out_data, size_t *out_len, const char **err);
 

@@ -16,8 +16,8 @@ if ! command -v openssl >/dev/null 2>&1; then
     echo "release-test: openssl is required" >&2
     exit 2
 fi
-if [ ! -x "$ROOT/build/release/lang" ]; then
-    echo "release-test: missing build/release/lang (run make CONFIG=release)" >&2
+if [ ! -x "$ROOT/build/release/aegir" ]; then
+    echo "release-test: missing build/release/aegir (run make CONFIG=release)" >&2
     exit 2
 fi
 
@@ -33,7 +33,7 @@ mkdir -p "$REPO"
 ) | sed 's|^\./||' | LC_ALL=C sort > "$TMP/files.txt"
 tar -C "$ROOT" --format=gnu -cf - -T "$TMP/files.txt" | tar -C "$REPO" -xf -
 mkdir -p "$REPO/build/release"
-cp "$ROOT/build/release/lang" "$REPO/build/release/lang"
+cp "$ROOT/build/release/aegir" "$REPO/build/release/aegir"
 (
     cd "$REPO"
     git init -q

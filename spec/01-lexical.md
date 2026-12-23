@@ -7,7 +7,7 @@ grammar.
 ## §01.1 Source files and encoding
 
 1. An Aegir source file has extension `.agr` and is a finite sequence of bytes.
-   `lang run`, `lang build`, and `lang check` MUST require the `.agr` extension
+   `aegir run`, `aegir build`, and `aegir check` MUST require the `.agr` extension
    (CLI usage error otherwise, §08 and `docs/reference/cli.md`).
 2. The byte sequence MUST be valid UTF-8, with one exception: a single UTF-8
    byte order mark `EF BB BF` at byte offset 0 MAY be present and MUST be

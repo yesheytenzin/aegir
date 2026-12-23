@@ -16,8 +16,8 @@ allocator entry points).
 
 ## §12.1 Native build pipeline and CLI
 
-`lang build <file.agr>` runs the same lexical, parse, and semantic phases as
-`lang run`/`lang check` (on the first diagnostic it exits 1 with no backend
+`aegir build <file.agr>` runs the same lexical, parse, and semantic phases as
+`aegir run`/`aegir check` (on the first diagnostic it exits 1 with no backend
 artifacts), then:
 
 1. **Lower** the typed AST to the typed module/bytecode version 9 (adds
@@ -47,10 +47,11 @@ artifacts), then:
    then rename).
 
 `--backend=native` replaces steps 4–5 with a direct backend that consumes the
-same verified/optimized `BcModule` and emits a real ELF64 x86-64 relocatable
+same verified/optimized `BcModule` and emits a real ELF64 relocatable
 object (`emit_native_object` in `src/codegen/emit_native.c`; deterministic
-assembler/ELF writer in `src/codegen/native_x64.c`). Lowering emits baseline
-x86-64 (SSE2, SysV AMD64 ABI) machine code for every accepted bytecode v9
+assembler/ELF writer in `src/codegen/native_x64.c`, A64 encoder in
+`src/codegen/native_arm64.c`). Lowering emits baseline x86-64 (SSE2, SysV AMD64
+ABI) or ARM64 (AAPCS64) machine code for every accepted bytecode v9
 opcode and runtime ABI call: checked/unchecked integer arithmetic and
 overflow/division traps, floats with canonical NaN/division semantics, casts,
 struct/enum/array layout and field/payload access, recursive aggregate boxes,
@@ -68,9 +69,13 @@ LLVM; `CC=$...` and `LLVM_CC` are ignored, `--lto`/`--pgo-*` are rejected for
 `ld`. Native objects are deterministic (fixed symbol/section ordering, no
 timestamps/paths, `--build-id=none`, stable input object basename); the
 direct backend also runs under `-O0`/`-O1`/`-O2`/`-O3` (selecting the same
-verified IR optimizer) and `--trap-frames` parity. The direct backend requires
-an x86-64 Linux host; other hosts report a clear exit-1 diagnostic
-(`native machine-code backend requires an x86-64 Linux host`). Missing
+verified IR optimizer) and `--trap-frames` parity. The target is the host
+unless `--target=x86_64-linux|aarch64-linux` selects one. Either target can be
+emitted on any host with `--emit=obj|asm`; linking for another target is an
+exit-1 error (`cross-target native linking is not supported; use --emit=obj or
+--emit=asm`), and an unknown target is a usage error (exit 2). Linking requires
+an x86-64 or ARM64 Linux host; other hosts report an exit-1 diagnostic
+(`native machine-code backend requires an x86-64 or AArch64 Linux host`). Missing
 linker/toolchain/library diagnostics are exit 1 and never fall back to a C
 compiler.
 
@@ -95,7 +100,7 @@ deterministic C emitter + host `cc` path; optional `--backend=llvm` lowers
 the same verified `BcModule`/optimizer result directly to textual LLVM IR and
 compiles/links that IR with `clang` (or `$LLVM_CC`; `llc`/LTO toolchain use
 is supported), and is never the default; `$CC` is not invoked by
-`--backend=llvm`. `--backend=native` selects the direct x86-64 machine-code
+`--backend=llvm`. `--backend=native` selects the direct machine-code
 backend above. Unknown backend names/modes and `--emit=*` with `-o`/`--json`
 are usage errors (exit 2); a missing LLVM compiler or native linker is a
 compile error (exit 1).
@@ -124,8 +129,8 @@ staged under the stable basename `gen.o` before linking so fresh and cached
 native executables are byte-identical. `--link` may be repeated up to 16
 times.
 
-`lang run <file.agr>` executes the verified bytecode on the dev VM;
-`lang run --release <file.agr>` builds through the native pipeline into a
+`aegir run <file.agr>` executes the verified bytecode on the dev VM;
+`aegir run --release <file.agr>` builds through the native pipeline into a
 temporary directory (default C backend; optional `--backend=c|llvm|native`
 requires `--release`, with `native` using the direct machine-code path),
 runs the resulting executable, forwards its exit status, and removes
@@ -508,7 +513,7 @@ function, and no artifact is emitted.
    per-function `BcFunction.opt_*` counters;
    final-module check sites are additionally classified by
    `optimize_check_stats` as elided (`BC_OPF_NOCHECK`/`*_NC`) or retained
-   (checked overflow/division/bounds). `lang build -v` prints deterministic
+   (checked overflow/division/bounds). `aegir build -v` prints deterministic
    `optimizer: total ...` and `optimizer: fn=...` lines to stderr with both
    `_elided` and `_retained` counts and the SSA counters. With `-v --json`,
    native builds also emit
@@ -536,12 +541,11 @@ bytecode directly to LLVM IR and compiles/links that IR with clang, `--emit=llvm
 renders that deterministic IR in-process without a C intermediate/toolchain,
 `--lto` (including cross-package/module multi-unit package LTO)/
 `--pgo-generate`/`--pgo-use` map to host compiler/toolchain flags with
-isolated cache keys, and `--backend=native` emits direct x86-64 Linux
+isolated cache keys, and `--backend=native` emits direct x86-64 or ARM64 Linux
 machine code and deterministic ELF64 objects linked with system `ld` (no C
 compiler; `--emit=obj`/`--emit=asm` previews) while rejecting
 `--lto`/`--pgo-*`. None of these tiers changes the default C path or bypasses
-the verifier; ARM64 direct machine-code codegen remains deferred (unsupported
-hosts return an explicit diagnostic).
+the verifier.
 
 ## §12.4 Runtime (`librt`) ABI and memory layout
 
@@ -597,7 +601,7 @@ installed/linked as `librt.a`; public ABI version `AEGIR_RT_ABI_VERSION = 7`):
   plain static variables copied under `rt_global_lock`/`rt_global_unlock`
   and scalar atoms use `__atomic_load_n`/`__atomic_store_n` with runtime
   float-bit helpers. The `main` return value is masked with `0xFF` like
-  `lang run`. Standard output writes are unbuffered and serialized per call
+  `aegir run`. Standard output writes are unbuffered and serialized per call
   by a single mutex; single-threaded startup initializes no locks/threads.
 * **Traps:** `rt_trap(RtTrap)` flushes stdout, writes the §08.2 first line
   and deterministic source-located Aegir stack frames to stderr under the I/O
@@ -803,7 +807,7 @@ removed on failure. Source/temp inputs remain bounded by §01.9 limits.
   interpreter, and release native backend, FFI interop (`tests/ffi`), golden
   IR/C snapshots (`tests/golden`), optimizer equivalence and trap-preservation
   differential tests (`tests/optimizer`), deterministic random-program property
-  tests (`tests/properties`), `lang verify` conformance annotations
+  tests (`tests/properties`), `aegir verify` conformance annotations
   (`tests/verify`), the security regression suite (`tests/security`),
   error-value conformance/diagnostic/parity tests
   (`tests/conformance/errors/`, `tests/conformance/m5/combinators.agr`,
@@ -834,7 +838,7 @@ removed on failure. Source/temp inputs remain bounded by §01.9 limits.
   `tests/run-tests.sh --native --backend native`, FFI/export symbol linking,
   package builds, and linker/librt/conflict diagnostics. The same script runs
   the conformance smoke test `tests/conformance/runtime/native_backend_features.agr`.
-* `make verify` runs `lang verify` over the contract conformance corpus; CI
+* `make verify` runs `aegir verify` over the contract conformance corpus; CI
   runs verify in debug and release configurations.
 * `make fuzz` builds libFuzzer targets (`tests/fuzz`) for lexer, parser,
   typechecker, bytecode loader, and IR verifier with
@@ -897,7 +901,7 @@ verification, optimization, the VM, and the native emitter.
 
 ## §12.8 Compiler stage timing, `-v`, and JSON
 
-`lang check`, `lang build`, `lang run`, and `lang verify` accept `-v` (and
+`aegir check`, `aegir build`, `aegir run`, and `aegir verify` accept `-v` (and
 `--json` where documented). With `-v`, the compiler writes stage timings to
 **stderr** in the stable order:
 `lex`, `parse`, `sema`, `ir`, `lower`, `opt`, `verify`, `emit`, `cc`, `link`.
@@ -941,11 +945,11 @@ model, TCB, and audit scope.
   defined functions with `BC_FUNC_EXPORT` affecting only C emission (external
   linkage/exact symbol); VM/reference execution ignores the flag.
 * **Unsafe boundary and audit:** `unchecked` is an explicit annotated
-  statement with no hidden runtime disable; `lang audit` reports every site
+  statement with no hidden runtime disable; `aegir audit` reports every site
   and validates `waiver:` ids/paths against `spec/unchecked-waivers.toml`.
   Gate/CI keeps the stdlib waiver list authoritative; a missing/duplicate/
   mismatched waiver fails the audit tool test.
-* **Header emission:** `lang build --emit=header` and native exports are
+* **Header emission:** `aegir build --emit=header` and native exports are
   deterministic (no timestamps/random names) and generated C keeps
   `_Static_assert` layout checks for all structs and `@repr(c)` types; C
   interop tests compile against the generated header under `-Wall -Wextra

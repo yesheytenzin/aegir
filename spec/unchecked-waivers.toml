@@ -1,13 +1,13 @@
 # Approved unchecked-boundary waivers (Phase 1 / M6 safety model).
 # Schema: 1. Every waiver has a unique id, the repository-relative source
-# path it authorizes, and a documented reason. `lang audit` reports every
+# path it authorizes, and a documented reason. `aegir audit` reports every
 # unchecked site and fails when a `waiver: <id>` annotation has no matching
 # entry (or the path does not match).
 #
 # Inline `unchecked "proof: ..."` / `unchecked "invariant: ..."` sites are
 # annotated by proof/invariant and do not require an entry here.
 # Phase 0 inventory/evidence (2026-12-21): docs/internals/unsafe-audit.md
-# records all 3 stdlib unchecked sites; `lang audit stdlib --json` reports
+# records all 3 stdlib unchecked sites; `aegir audit stdlib --json` reports
 # 2 inline invariants plus this waiver (3 total, 0 invalid).
 schema = 1
 

@@ -123,7 +123,7 @@ static void pkg_err_print(const PkgErr *e, bool json) {
         }
         printf("\"}]}\n");
     } else {
-        fprintf(stderr, "lang: error[%s]: %s: %s\n",
+        fprintf(stderr, "aegir: error[%s]: %s: %s\n",
                 e->code != NULL ? e->code : "E0346",
                 (e->code != NULL && strcmp(e->code, "E0345") == 0)
                     ? "invalid package manifest"
@@ -3920,7 +3920,7 @@ int pkg_prepare(const char *input, const PkgOptions *opts, PkgContext *ctx,
         if (strlen(expected_lock) != lock_len ||
             memcmp(lock_data, expected_lock, lock_len) != 0) {
             pkg_err(&err, "E0346",
-                    "lang.lock is out of date (run 'lang update' or 'lang add')%s",
+                    "lang.lock is out of date (run 'aegir update' or 'aegir add')%s",
                     opts != NULL && opts->locked ? " (--locked)" : "");
             rc = 1;
             goto cleanup;
@@ -4499,11 +4499,11 @@ static int cmd_pkg_add(int argc, char **argv) {
         else if (strcmp(a, "--features") == 0 && i + 1 < argc) feat = argv[++i];
         else if (strncmp(a, "--features=", 11) == 0) feat = a + 11;
         else if (a[0] == '-' && a[1] != '\0') {
-            fprintf(stderr, "lang: error: unknown add option '%s'\n", a);
+            fprintf(stderr, "aegir: error: unknown add option '%s'\n", a);
             return 2;
         } else if (name == NULL) name = a;
         else {
-            fprintf(stderr, "lang: error: unexpected argument '%s'\n", a);
+            fprintf(stderr, "aegir: error: unexpected argument '%s'\n", a);
             return 2;
         }
     }
@@ -4512,7 +4512,7 @@ static int cmd_pkg_add(int argc, char **argv) {
     if (git_url != NULL) nsrc++;
     if (reg_url != NULL) nsrc++;
     if (name == NULL || nsrc != 1) {
-        fprintf(stderr, "lang: error: usage: lang add <name> --path <dir> | --git <url> [--rev r] | --registry <url> [--version v] [--features a,b]\n");
+        fprintf(stderr, "aegir: error: usage: aegir add <name> --path <dir> | --git <url> [--rev r] | --registry <url> [--version v] [--features a,b]\n");
         return 2;
     }
     if (rev != NULL && git_url == NULL) {
@@ -4656,12 +4656,12 @@ static int cmd_pkg_remove(int argc, char **argv) {
     for (i = 2; i < argc; i++) {
         if (strcmp(argv[i], "--json") == 0) json = true;
         else if (argv[i][0] == '-' && argv[i][1] != '\0') {
-            fprintf(stderr, "lang: error: unknown remove option '%s'\n", argv[i]);
+            fprintf(stderr, "aegir: error: unknown remove option '%s'\n", argv[i]);
             return 2;
         } else if (name == NULL) name = argv[i];
     }
     if (name == NULL) {
-        fprintf(stderr, "lang: error: usage: lang remove <name>\n");
+        fprintf(stderr, "aegir: error: usage: aegir remove <name>\n");
         return 2;
     }
     if (!parse_manifest(".", &m, &err)) {
@@ -4728,7 +4728,7 @@ static int cmd_pkg_update(int argc, char **argv) {
         else if (strcmp(argv[i], "--locked") == 0) locked = true;
         else if (strncmp(argv[i], "--features=", 11) == 0) snprintf(features, sizeof(features), "%s", argv[i] + 11);
         else if (argv[i][0] == '-' && argv[i][1] != '\0') {
-            fprintf(stderr, "lang: error: unknown update option '%s'\n", argv[i]);
+            fprintf(stderr, "aegir: error: unknown update option '%s'\n", argv[i]);
             return 2;
         }
     }
@@ -4799,7 +4799,7 @@ static int cmd_pkg_tree(int argc, char **argv) {
         if (strcmp(argv[i], "--json") == 0) json = true;
         else if (strcmp(argv[i], "--offline") == 0) offline = true;
         else if (argv[i][0] == '-' && argv[i][1] != '\0') {
-            fprintf(stderr, "lang: error: unknown tree option '%s'\n", argv[i]);
+            fprintf(stderr, "aegir: error: unknown tree option '%s'\n", argv[i]);
             return 2;
         }
     }
@@ -4850,7 +4850,7 @@ static int cmd_pkg_fetch(int argc, char **argv) {
         else if (strcmp(argv[i], "--offline") == 0) offline = true;
         else if (strcmp(argv[i], "--locked") == 0) locked = true;
         else if (argv[i][0] == '-' && argv[i][1] != '\0') {
-            fprintf(stderr, "lang: error: unknown fetch option '%s'\n", argv[i]);
+            fprintf(stderr, "aegir: error: unknown fetch option '%s'\n", argv[i]);
             return 2;
         }
     }
@@ -4938,7 +4938,7 @@ static int cmd_pkg_vendor(int argc, char **argv) {
         else if (strcmp(argv[i], "--check") == 0) check = true;
         else if (strcmp(argv[i], "--offline") == 0) offline = true;
         else if (argv[i][0] == '-' && argv[i][1] != '\0') {
-            fprintf(stderr, "lang: error: unknown vendor option '%s'\n", argv[i]);
+            fprintf(stderr, "aegir: error: unknown vendor option '%s'\n", argv[i]);
             return 2;
         }
     }
@@ -5092,10 +5092,10 @@ static int cmd_pkg_audit(int argc, char **argv) {
             /* audit always verifies the lock */
         }
         else if (argv[i][0] == '-' && argv[i][1] != '\0') {
-            fprintf(stderr, "lang: error: unknown audit option '%s'\n", argv[i]);
+            fprintf(stderr, "aegir: error: unknown audit option '%s'\n", argv[i]);
             return 2;
         } else {
-            fprintf(stderr, "lang: error: unexpected argument '%s'\n", argv[i]);
+            fprintf(stderr, "aegir: error: unexpected argument '%s'\n", argv[i]);
             return 2;
         }
     }
@@ -5230,7 +5230,7 @@ bool pkg_is_command(const char *cmd) {
 
 int cmd_pkg(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "lang: error: missing package command\n");
+        fprintf(stderr, "aegir: error: missing package command\n");
         return 2;
     }
     if (strcmp(argv[1], "add") == 0) return cmd_pkg_add(argc, argv);
@@ -5240,6 +5240,6 @@ int cmd_pkg(int argc, char **argv) {
     if (strcmp(argv[1], "fetch") == 0) return cmd_pkg_fetch(argc, argv);
     if (strcmp(argv[1], "vendor") == 0) return cmd_pkg_vendor(argc, argv);
     if (strcmp(argv[1], "audit") == 0) return cmd_pkg_audit(argc, argv);
-    fprintf(stderr, "lang: error: unknown package command '%s'\n", argv[1]);
+    fprintf(stderr, "aegir: error: unknown package command '%s'\n", argv[1]);
     return 2;
 }

@@ -68,7 +68,8 @@ attribute          = "@" , identifier , [ "(" , identifier , ")" ] ;
 struct_decl        = [ attribute ] , "struct" , identifier ,
                      [ generic_params ] , "{" ,
                      field_decl , { field_decl } , "}" ;
-drop_decl          = "drop" , identifier , block ;
+drop_decl          = "drop" , [ generic_params ] , identifier ,
+                     [ type_args ] , block ;
 field_decl         = type , identifier , ";" ;
 enum_decl          = "enum" , identifier , [ generic_params ] , "{" ,
                      variant_decl , { "," , variant_decl } , "}" ;

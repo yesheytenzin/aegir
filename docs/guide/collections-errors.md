@@ -148,7 +148,7 @@ listed in [`spec/diagnostics.md`](../../spec/diagnostics.md) with fix examples
 in [`docs/reference/errors.md`](../reference/errors.md).
 
 Lint warnings `W0101`–`W0106` catch unused locals, unreachable code, ignored
-`Option`/`Result` values, redundant casts, shadowing, and empty blocks; `lang
+`Option`/`Result` values, redundant casts, shadowing, and empty blocks; `aegir
 lint --fix` applies structured fixes for `W0102`/`W0104`. Suppress with a
 reason on the same or preceding line:
 

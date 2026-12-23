@@ -23,7 +23,7 @@ implementation is organized.
 * No shell invocation: subprocesses (`cc`, `ld` for `--backend=native`,
   optional solver, bench tools) use `fork`/`execvp` with explicit argv.
 * The direct native backend (`--backend=native`) lowers verified bytecode to
-  deterministic x86-64 ELF64 machine code and links with `ld`/CRT/libc without
+  deterministic x86-64 or ARM64 ELF64 machine code and links with `ld`/CRT/libc without
   invoking a C compiler; default builds keep the deterministic C emitter.
 
 ## Frontend: package, modules, lex, parse, sema
@@ -99,9 +99,9 @@ typed AST
                  decode is bounds-checked/total; disassembly `ir version 9`
 ```
 
-`lang check` stops after sema. `lang run` builds/verifies the module and runs
-the VM; `lang verify` extracts obligations from contracts before lowering
-(§13); `lang build` emits native C (or IR/C/CFG from `--emit`).
+`aegir check` stops after sema. `aegir run` builds/verifies the module and runs
+the VM; `aegir verify` extracts obligations from contracts before lowering
+(§13); `aegir build` emits native C (or IR/C/CFG from `--emit`).
 
 ## Native backend
 
@@ -123,8 +123,8 @@ primitives, threads/channels/mutex/atomics, threaded exception state and throw-s
 | Component | Role |
 |---|---|
 | `src/tools/fmt.c` | Lexer-driven canonical formatter (comment/trivia preserving, idempotent, width-aware, LSP shared API). |
-| `src/tools/lint.c` | Typed-AST lint rules `W0101`–`W0106`, suppression `W0199`, deprecation `W0200`, structured fixes shared with `lang fix`/LSP code actions. |
-| `src/tools/doc.c` | Parses `///` doc comments, generates/checks `docs/reference/stdlib`, validates completeness/tags. |
+| `src/tools/lint.c` | Typed-AST lint rules `W0101`–`W0106`, suppression `W0199`, deprecation `W0200`, structured fixes shared with `aegir fix`/LSP code actions. |
+| `src/tools/doc.c` | Parses `//` doc comments, generates/checks `docs/reference/stdlib`, validates completeness/tags. |
 | `src/tools/testcmd.c` | Self-describing test runner, docs extraction (`--docs`), timeouts/isolation/JSON. |
 | `src/tools/lsp.c` | JSON-RPC 2.0 stdio server over public compiler APIs; in-memory buffers, UTF-16 diagnostics, hover/def/completion/symbols/format/fixes. |
 | `src/tools/pkg.c` | Manifest/lock/resolver/vendor/cache and package CLI commands. |
@@ -165,7 +165,7 @@ primitives, threads/channels/mutex/atomics, threaded exception state and throw-s
   budgets, docs anchors, deferred probes, docs-mode check.
 * `make CONFIG=<cfg> test` — spec-check, VM/reference/native parity, FFI,
   goldens, properties, verify, security, debug, examples, stdlib DAG,
-  `lang test` stdlib/conformance/`--docs`, `lang doc --check`, fmt/lint corpus,
+  `aegir test` stdlib/conformance/`--docs`, `aegir doc --check`, fmt/lint corpus,
   tool/package/native-cache/LSP/tree-sitter suites.
 * `make CONFIG=tsan tsan-test`, `make CONFIG=release fuzz`, `make bench`,
   `make gate`/`scripts/ci-local.sh`, and `scripts/release.sh --dry-run` cover
@@ -175,7 +175,7 @@ primitives, threads/channels/mutex/atomics, threaded exception state and throw-s
 ## Deferred beyond M5
 
 See `spec/00-overview.md` §00.6 and the `deferred.*` rows in
-`spec/features.toml`: ARM64 direct machine-code codegen (the direct x86-64 machine-code backend `--backend=native`/`--emit=obj|asm`, direct verified-bytecode→LLVM IR lowering for `--emit=llvm`/`--backend=llvm` with opt-in clang/llc/LTO toolchain use, cross-package/module package LTO, and opt-in C LTO/PGO flags are accepted), full host-C-compiler retirement (default C backend/stage0 source build/stage2 bootstrap C compile), generic collections of non-Copy types, runtime iterators/operators, user-defined/generic exception types, trait objects/dynamic dispatch/blanket impls and unsupported higher-order HKT forms (associated types, generic traits and `From`, practical higher-kinded constructor parameters, inherent methods, first-class function values/closures/lambdas, Option/custom `?` with `From` error conversion, and cross-thread exception propagation/backtraces are accepted), destructors/allocator interfaces, custom/non-C calling-convention FFI (pointer/slice/string/callback/ownership C FFI is accepted under `unchecked`), forced preemption of pure-compute task loops, distributed/remote caches, publisher/advisory registry APIs beyond protocol v1, external package code/build hooks, and self-hosting beyond the M0 bootstrap lane. LSP
+`spec/features.toml`: (the direct x86-64/ARM64 machine-code backend `--backend=native`/`--emit=obj|asm`, direct verified-bytecode→LLVM IR lowering for `--emit=llvm`/`--backend=llvm` with opt-in clang/llc/LTO toolchain use, cross-package/module package LTO, and opt-in C LTO/PGO flags are accepted), full host-C-compiler retirement (default C backend/stage0 source build/stage2 bootstrap C compile), generic collections of non-Copy types, runtime iterators/operators, user-defined/generic exception types, trait objects/dynamic dispatch/blanket impls and unsupported higher-order HKT forms (associated types, generic traits and `From`, practical higher-kinded constructor parameters, inherent methods, first-class function values/closures/lambdas, Option/custom `?` with `From` error conversion, and cross-thread exception propagation/backtraces are accepted), destructors/allocator interfaces, custom/non-C calling-convention FFI (pointer/slice/string/callback/ownership C FFI is accepted under `unchecked`), forced preemption of pure-compute task loops, distributed/remote caches, publisher/advisory registry APIs beyond protocol v1, external package code/build hooks, and self-hosting beyond the M0 bootstrap lane. LSP
 features listed as
 deferred in `spec/tooling.md` (rename/refactor across workspace, semantic
 tokens push, code lenses) are not implemented.

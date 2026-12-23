@@ -15,7 +15,7 @@ release rollback/yank interacts with advisories.
   [`CODE_OF_CONDUCT.md`](../../CODE_OF_CONDUCT.md). Encrypt sensitive report
   details with the maintainer key published out of band; never paste signing
   private keys or CI secrets into an advisory.
-* Reports should include `lang version --json`/commit, command line, minimal
+* Reports should include `aegir version --json`/commit, command line, minimal
   input, observed output/exit code/sanitizer report, and impact assessment.
   Maintainers acknowledge receipt within 5 business days and keep the reporter
   informed at triage and remediation milestones.
@@ -30,8 +30,8 @@ take longer with reporter agreement on the disclosure date.
 
 | Priority | Definition | Triage target | Fix/release target |
 |---|---|---|---|
-| P0 (Critical) | Release signing key compromise, published malicious/incorrect artifact, remote code execution or memory corruption reachable from a normal `lang` invocation on untrusted input, universal miscompilation of safety checks | Immediate | Emergency advisory and replacement release as soon as a fix is validated; yank/yank-note published. |
-| P1 (High) | Compiler crash/ASan/UBSan/UB on untrusted source or bytecode, `lang verify` false `proved`/unsound waiver, sandbox/path escape or arbitrary file write from tools/cache/vendor/LSP, auth/integrity bypass in packages | 2 business days | 30 days; coordinated advisory and regression tests. |
+| P0 (Critical) | Release signing key compromise, published malicious/incorrect artifact, remote code execution or memory corruption reachable from a normal `aegir` invocation on untrusted input, universal miscompilation of safety checks | Immediate | Emergency advisory and replacement release as soon as a fix is validated; yank/yank-note published. |
+| P1 (High) | Compiler crash/ASan/UBSan/UB on untrusted source or bytecode, `aegir verify` false `proved`/unsound waiver, sandbox/path escape or arbitrary file write from tools/cache/vendor/LSP, auth/integrity bypass in packages | 2 business days | 30 days; coordinated advisory and regression tests. |
 | P2 (Medium) | Resource-limit bypass with bounded attacker input, diagnostic/tool correctness bug with security impact, denial of service in a long-running LSP/doc/test path, signature/checksum verification hole | 5 business days | 60 days. |
 | P3 (Low) | Defense-in-depth weakness, hardening gap without an exploit path, documentation/process gap in security guidance | 10 business days | Next milestone or agreed window. |
 

@@ -10,13 +10,6 @@ syn keyword aegirType void bool i32 i64 u32 u64 f32 f64 str chan mutex atomic
 syn keyword aegirPredeclaredType Thread buf Option Result
 syn keyword aegirBoolean true false
 
-syn match aegirLineComment +//.*$+ contains=aegirTodo
-syn region aegirBlockComment start=+/\*+ end=+\*/+ contains=aegirTodo
-syn keyword aegirTodo TODO FIXME XXX contained
-
-syn region aegirString start=+"+ skip=+\\\\\|\\"+ end=+"+ contains=aegirEscape
-syn match aegirEscape +\\[nt\\"0]+ contained
-
 syn match aegirFloat "\<[0-9]\%(_\?[0-9]\)*\%(\.[0-9]\%(_\?[0-9]\)*\%([eE][+-]\?[0-9]\%(_\?[0-9]\)*\)\=\|[eE][+-]\?[0-9]\%(_\?[0-9]\)*\)\>"
 syn match aegirInteger "\<[0-9]\%(_\?[0-9]\)*\>"
 
@@ -25,6 +18,13 @@ syn match aegirLabel +\<[A-Za-z_][A-Za-z0-9_]*\ze\s*:\s*\%(while\|for\|loop\|do\
 syn match aegirLabel +^\s*\zs[A-Za-z_][A-Za-z0-9_]*\ze\s*:+
 syn match aegirFunction +\<[A-Za-z_][A-Za-z0-9_]*\ze\s*(+
 syn match aegirOperator "<<=\|>>=\|->\|<<\|>>\|<=\|>=\|==\|!=\|&&\|||\|+=\|-=\|\*=\|/=\|%=\|&=\||=\|\^=\|=>\|[+\-*/%&|^~!<>=?:@]"
+
+syn region aegirString start=+"+ skip=+\\\\\|\\"+ end=+"+ contains=aegirEscape
+syn match aegirEscape +\\[nt\\"0]+ contained
+
+syn keyword aegirTodo TODO FIXME XXX contained
+syn match aegirLineComment +//.*$+ contains=aegirTodo,@Spell
+syn region aegirBlockComment start=+/\*+ end=+\*/+ contains=aegirTodo,@Spell
 
 hi def link aegirKeyword Keyword
 hi def link aegirType Type

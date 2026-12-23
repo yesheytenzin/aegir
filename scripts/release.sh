@@ -66,12 +66,12 @@ if [ -f "$ROOT/scripts/stage0-hash.sh" ]; then
 fi
 [ -f "$ROOT/bootstrap/stage0/SOURCES.sha256" ] || fail "missing bootstrap/stage0/SOURCES.sha256"
 [ -f "$ROOT/bootstrap/stage0/VERSION" ] || fail "missing bootstrap/stage0/VERSION"
-if [ ! -x "$ROOT/build/release/lang" ]; then
+if [ ! -x "$ROOT/build/release/aegir" ]; then
     echo "release.sh: building release compiler for version check"
     make CONFIG=release -j"${JOBS:-2}" >/dev/null
 fi
-VER_OUT=$("$ROOT/build/release/lang" version)
-[ "$VER_OUT" = "aegir $VERSION" ] || fail "lang version '$VER_OUT' != 'aegir $VERSION'"
+VER_OUT=$("$ROOT/build/release/aegir" version)
+[ "$VER_OUT" = "aegir $VERSION" ] || fail "aegir version '$VER_OUT' != 'aegir $VERSION'"
 
 # 2. Tag/clean-tree checks (tag optional; dry-run skips clean-tree).
 if [ "$CHECK_TAG" -eq 1 ]; then

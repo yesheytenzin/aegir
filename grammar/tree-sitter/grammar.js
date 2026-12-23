@@ -44,7 +44,8 @@ module.exports = grammar({
                           "(", optional($.param_list), ")",
                           choice(";", $.block)),
     attribute: $ => seq("@", $.identifier, optional(seq("(", $.identifier, ")"))),
-    drop_decl: $ => seq("drop", $.identifier, $.block),
+    drop_decl: $ => seq("drop", optional($.generic_params), $.identifier,
+                        optional($.type_args), $.block),
 
     struct_decl: $ => seq(optional($.attribute), "struct",
                           $.identifier, optional($.generic_params),

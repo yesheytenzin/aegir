@@ -487,7 +487,7 @@ expr;` (contracts on `loop`/`do` are `E0355`).
 Clauses are pure boolean/integer linear expressions over parameters/locals and
 `result`/`old(param)` in `ensures` (`E0333` for invalid fragments/types/scope).
 Runtime checks always run: failures trap `R0006` (precondition), `R0007`
-(postcondition), `R0008` (invariant), `R0009` (decreases). `lang verify`
+(postcondition), `R0008` (invariant), `R0009` (decreases). `aegir verify`
 extracts/discharges proof obligations (`spec/contracts.md` §13).
 
 ```agr
@@ -591,14 +591,14 @@ Runtime traps print `runtime error[R####]: message` plus source-located
 `... N more frames` marker). All codes/traps/warnings are
 registered in [`spec/diagnostics.md`](../../spec/diagnostics.md) with fix
 examples in [errors.md](errors.md). Lint warnings `W0101`–`W0106`/`W0199`/`W0200` are
-emitted only by `lang lint`.
+emitted only by `aegir lint`.
 
 ## M5 additions
 
 M5 keeps the M4 language surface and adds bounded file/program-argument
 builtins: `fs_read_file(str, &mut str) -> bool`, `fs_write_file(str, str) ->
 bool`, `fs_exists(str) -> bool`, `arg_count() -> i32`, and `arg_at(i32) ->
-str` (program arguments after `--` in `lang run`). It also adds the `E0347`
+str` (program arguments after `--` in `aegir run`). It also adds the `E0347`
 removed/changed syntax diagnostic and the `W0200` deprecation lint warning.
 See [`spec/03-types.md`](../../spec/03-types.md) §03.2,
 [`spec/compatibility.md`](../../spec/compatibility.md) §20, and
@@ -628,12 +628,12 @@ These additions extend M5 without changing existing programs:
 * **Unchecked boundary:** `unchecked "annotation" { ... }` is an explicit
   lexical block requiring a non-empty printable invariant/proof annotation
   (`E0350`); `waiver: <id>` annotations are validated against
-  `spec/unchecked-waivers.toml` by `lang audit`, which also rejects
+  `spec/unchecked-waivers.toml` by `aegir audit`, which also rejects
   non-printable annotation bytes. Checks are never disabled.
 * **C ABI:** `@repr(c)` marks a non-generic struct as C-layout (fields checked
   with `E0351`, size/alignment/offset `_Static_assert`s emitted);
   `extern "C" Ret name(params) { body }` exports an Aegir function under the
-  exact C symbol; `lang build --emit=header` prints the generated header.
+  exact C symbol; `aegir build --emit=header` prints the generated header.
   C ABI rules apply (`E0330`); pointers, references, slices, `str`/C strings,
   callback function pointers, and ownership/allocator helpers are accepted
   under the `unchecked` boundary; custom/non-C calling conventions remain

@@ -1,0 +1,23 @@
+// test: binding a drop-managed payload moves the matched variable
+// expect-error: E0401
+struct Res {
+    i32 id;
+}
+drop Res {
+    print_i32(self.id);
+}
+i32 main() {
+    Option[Res] o = Option[Res]::Some(Res {
+        id: 1
+    });
+    match (o) {
+        Option::Some(r) => {
+            print_i32(r.id);
+        }
+        Option::None => {}
+    }
+    match (o) {
+        _ => {}
+    }
+    return 0;
+}

@@ -128,7 +128,7 @@ bool ir_cfg_verify(const BcModule *mod, const BcFunction *fn,
 void ir_cfg_destroy(IrCfg *cfg);
 void ir_ssa_destroy(IrSsa *ssa);
 
-/* Deterministic textual CFG/SSA dump for `lang build --emit=cfg` and golden
+/* Deterministic textual CFG/SSA dump for `aegir build --emit=cfg` and golden
  * tests. Verifies every defined function before formatting. The caller owns
  * *out_data (free()). */
 bool ir_cfg_format_module(const BcModule *mod, char **out_data,

@@ -1,0 +1,96 @@
+// test: generic drop declarations run once per instance, before the drops of their fields
+// expect: scope
+// expect: outer
+// expect: inner
+// expect: 2
+// expect: box res
+// expect: 1
+// expect: box i32
+// expect: 5
+// expect: optional
+// expect: 5
+// expect: end
+// expect: pair
+// expect: 4
+// expect: held
+// expect: 3
+struct Res {
+    i32 id;
+}
+
+struct Holder {
+    Box[Res] early;
+    Pair[i32, Res] pair;
+}
+
+struct Box[T] {
+    T value;
+    str tag;
+}
+
+struct Pair[A, B] {
+    A left;
+    B right;
+}
+
+drop[T] Box[T] {
+    print_str(self.tag);
+    print_nl();
+}
+
+drop[X, Y] Pair[X, Y] {
+    print_str("pair");
+    print_nl();
+}
+
+drop Res {
+    print_i32(self.id);
+    print_nl();
+}
+
+Box[T] boxed[T](T value, str tag) {
+    return Box[T] {
+        value: value,
+        tag: tag
+    };
+}
+
+i32 main() {
+    {
+        Box[i32] _n = boxed[i32](7, "box i32");
+        Box[Res] _r = boxed[Res](Res {
+            id: 1
+        }, "box res");
+        Box[Box[Res]] _b = boxed[Box[Res]](boxed[Res](Res {
+            id: 2
+        }, "inner"), "outer");
+        print_str("scope");
+        print_nl();
+    }
+    Holder _h = Holder {
+        early: boxed[Res](Res {
+            id: 3
+        }, "held"),
+        pair: Pair[i32, Res] {
+            left: 0,
+            right: Res {
+                id: 4
+            }
+        }
+    };
+    Option[Box[Res]] o = Option[Box[Res]]::Some(boxed[Res](Res {
+        id: 5
+    }, "optional"));
+    match (o) {
+        Option::Some(b) => {
+            print_i32(b.value.id);
+            print_nl();
+        }
+        Option::None => {
+            print_str("none");
+        }
+    }
+    print_str("end");
+    print_nl();
+    return 0;
+}

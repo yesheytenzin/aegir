@@ -40,17 +40,17 @@ MAX_PARAMS = 255
 MAX_CALL_DEPTH = 1024
 
 USAGE_LINE = (
-    "usage: lang run <file.agr> [-- args...] | lang check <file.agr> | "
-    "lang version | lang --help"
+    "usage: aegir run <file.agr> [-- args...] | aegir check <file.agr> | "
+    "aegir version | aegir --help"
 )
 
-HELP_TEXT = """lang - Aegir reference interpreter (M2; run/check/version/--help)
+HELP_TEXT = """aegir - Aegir reference interpreter (M2; run/check/version/--help)
 
 usage:
-  lang run <file.agr> [-- args...]
-  lang check <file.agr>
-  lang version
-  lang --help
+  aegir run <file.agr> [-- args...]
+  aegir check <file.agr>
+  aegir version
+  aegir --help
 
 commands:
   run      compile and execute a single .agr file in the bytecode VM
@@ -1605,13 +1605,14 @@ class MatchArm:
 
 
 class MatchStmt:
-    __slots__ = ("kw_tok", "scrutinee", "arms", "close_tok")
+    __slots__ = ("kw_tok", "scrutinee", "arms", "close_tok", "owned_sym")
 
     def __init__(self, kw_tok, scrutinee, arms, close_tok):
         self.kw_tok = kw_tok
         self.scrutinee = scrutinee
         self.arms = arms
         self.close_tok = close_tok
+        self.owned_sym = None  # hidden owner of a drop-managed scrutinee
 
 
 class FieldInit:
@@ -1901,7 +1902,7 @@ class Spawn(Expr):
         self.is_async = is_async
         self.is_scoped = False
 class MatchExpr(Expr):
-    __slots__ = ("kw_tok", "scrutinee", "arms", "close_tok")
+    __slots__ = ("kw_tok", "scrutinee", "arms", "close_tok", "owned_sym")
 
     def __init__(self, kw_tok, scrutinee, arms, close_tok):
         super().__init__((kw_tok.line, kw_tok.col))
@@ -1909,6 +1910,7 @@ class MatchExpr(Expr):
         self.scrutinee = scrutinee
         self.arms = arms
         self.close_tok = close_tok
+        self.owned_sym = None  # hidden owner of a drop-managed scrutinee
 
 
 class FormatSpec:
@@ -2573,10 +2575,12 @@ class Parser:
 
     def parse_drop_decl(self):
         kw = self.advance()  # drop
+        type_params = self.parse_generic_params()
         type_tok = self.cur
         if type_tok.kind != "IDENT":
             self.error("E0202", type_tok, detail="expected type name after drop")
         self.advance()
+        type_args = self.parse_type_args() if self.cur.is_punct("[") else []
         if not self.cur.is_punct("{"):
             self.error("E0202", detail="expected '{'")
         body = self.parse_block(1, 1)
@@ -2585,12 +2589,12 @@ class Parser:
         void_tok = Token("TYPE", "void", None, kw.line, kw.col, kw.offset)
         ret = TypeRef(False, False, True, "void", void_tok, void_tok)
         self_ty = TypeRef(False, False, False, type_tok.text, type_tok,
-                          type_tok)
+                          type_tok, type_args=type_args)
         self_tok = Token("IDENT", "self", None, type_tok.line, type_tok.col,
                          type_tok.offset)
         params = [Param(self_ty, self_tok)]
         return FunctionDecl(ret, synth_name, params, body, is_drop=True,
-                            drop_type_tok=type_tok)
+                            drop_type_tok=type_tok, type_params=type_params)
 
     def parse_params(self):
         params = []
@@ -3870,6 +3874,223 @@ def expr_const_candidate(e, globals_):
     return False
 
 
+MOVED_WHOLE = 1 << 16
+BORROW_OWNER_PENDING = "PENDING"
+
+
+def typeref_may_hold_ref(tr):
+    if tr is None:
+        return False
+    return (tr.is_ref or tr.is_slice or tr.is_projection or
+            (not tr.is_builtin and not tr.is_ptr and not tr.is_fn))
+
+
+def stmt_has_goto_or_label(st):
+    if st is None:
+        return False
+    if isinstance(st, (GotoStmt, LabeledStmt)):
+        return True
+    if isinstance(st, Block):
+        return any(stmt_has_goto_or_label(it) for it in st.items)
+    if isinstance(st, IfStmt):
+        return (stmt_has_goto_or_label(st.then_stmt) or
+                stmt_has_goto_or_label(st.else_stmt))
+    if isinstance(st, (WhileStmt, ForStmt, LoopStmt, DoWhileStmt,
+                       UncheckedStmt, DeferStmt, ScopeStmt)):
+        return stmt_has_goto_or_label(st.body)
+    if isinstance(st, MatchStmt):
+        return any(stmt_has_goto_or_label(a.body) for a in st.arms)
+    if isinstance(st, TryStmt):
+        return (stmt_has_goto_or_label(st.body) or
+                stmt_has_goto_or_label(st.catch_body))
+    if isinstance(st, SelectStmt):
+        return any(stmt_has_goto_or_label(a.body) for a in st.arms)
+    return False
+
+
+def nll_expr_scan(e, name, in_defer, state):
+    if e is None or (state[0] and state[1]):
+        return
+    if isinstance(e, Var):
+        if e.name == name:
+            state[0] = True
+            if in_defer:
+                state[1] = True
+    elif isinstance(e, Call):
+        if e.name == name:
+            state[0] = True
+            if in_defer:
+                state[1] = True
+        for arg in e.args:
+            nll_expr_scan(arg, name, in_defer, state)
+    elif isinstance(e, Unary):
+        nll_expr_scan(e.operand, name, in_defer, state)
+    elif isinstance(e, Binary):
+        nll_expr_scan(e.left, name, in_defer, state)
+        nll_expr_scan(e.right, name, in_defer, state)
+    elif isinstance(e, Group):
+        nll_expr_scan(e.inner, name, in_defer, state)
+    elif isinstance(e, Field):
+        nll_expr_scan(e.base, name, in_defer, state)
+    elif isinstance(e, Borrow):
+        nll_expr_scan(e.operand, name, in_defer, state)
+    elif isinstance(e, Cast):
+        nll_expr_scan(e.operand, name, in_defer, state)
+    elif isinstance(e, StructLit):
+        for fi in e.fields:
+            nll_expr_scan(fi.value, name, in_defer, state)
+    elif isinstance(e, VariantCtor):
+        for arg in e.args:
+            nll_expr_scan(arg, name, in_defer, state)
+    elif isinstance(e, Spawn):
+        for arg in e.args:
+            nll_expr_scan(arg, name, in_defer, state)
+    elif isinstance(e, Index):
+        nll_expr_scan(e.base, name, in_defer, state)
+        nll_expr_scan(e.idx, name, in_defer, state)
+    elif isinstance(e, SliceExpr):
+        nll_expr_scan(e.base, name, in_defer, state)
+        nll_expr_scan(e.lo, name, in_defer, state)
+        nll_expr_scan(e.hi, name, in_defer, state)
+    elif isinstance(e, ArrayLit):
+        for item in e.items:
+            nll_expr_scan(item, name, in_defer, state)
+    elif isinstance(e, TryExpr):
+        nll_expr_scan(e.operand, name, in_defer, state)
+    elif isinstance(e, MatchExpr):
+        nll_expr_scan(e.scrutinee, name, in_defer, state)
+        for arm in e.arms:
+            shadowed = (arm.pattern.kind == "enum" and
+                        any(bt.text == name for bt in arm.pattern.bind_toks))
+            if not shadowed:
+                nll_expr_scan(arm.guard, name, in_defer, state)
+                nll_expr_scan(arm.value, name, in_defer, state)
+    elif isinstance(e, MethodCall):
+        nll_expr_scan(e.receiver, name, in_defer, state)
+        for arg in e.args:
+            nll_expr_scan(arg, name, in_defer, state)
+    elif isinstance(e, Interp):
+        for pkind, pval, _pspec in e.parts:
+            if pkind == "expr":
+                nll_expr_scan(pval, name, in_defer, state)
+    elif isinstance(e, Lambda):
+        shadowed = any(p.name_tok.text == name for p in e.params)
+        if not shadowed:
+            nll_stmt_scan(e.body, name, in_defer, state)
+
+
+def nll_stmt_scan(st, name, in_defer, state):
+    if st is None or (state[0] and state[1]):
+        return
+    if isinstance(st, Block):
+        for item in st.items:
+            if isinstance(item, LocalDecl) and item.name_tok.text == name:
+                nll_expr_scan(item.init, name, in_defer, state)
+                break
+            if isinstance(item, ConstDecl) and item.name_tok.text == name:
+                break
+            nll_stmt_scan(item, name, in_defer, state)
+    elif isinstance(st, LocalDecl):
+        nll_expr_scan(st.init, name, in_defer, state)
+    elif isinstance(st, IfStmt):
+        nll_expr_scan(st.cond, name, in_defer, state)
+        nll_stmt_scan(st.then_stmt, name, in_defer, state)
+        nll_stmt_scan(st.else_stmt, name, in_defer, state)
+    elif isinstance(st, WhileStmt):
+        for cl in st.clauses:
+            nll_expr_scan(cl.expr, name, in_defer, state)
+        nll_expr_scan(st.cond, name, in_defer, state)
+        nll_stmt_scan(st.body, name, in_defer, state)
+    elif isinstance(st, ForStmt):
+        if isinstance(st.init, LocalDecl) and st.init.name_tok.text == name:
+            nll_expr_scan(st.init.init, name, in_defer, state)
+            return
+        nll_stmt_scan(st.init, name, in_defer, state)
+        for cl in st.clauses:
+            nll_expr_scan(cl.expr, name, in_defer, state)
+        nll_expr_scan(st.cond, name, in_defer, state)
+        nll_stmt_scan(st.body, name, in_defer, state)
+        nll_stmt_scan(st.step, name, in_defer, state)
+    elif isinstance(st, LoopStmt):
+        nll_stmt_scan(st.body, name, in_defer, state)
+    elif isinstance(st, DoWhileStmt):
+        nll_stmt_scan(st.body, name, in_defer, state)
+        nll_expr_scan(st.cond, name, in_defer, state)
+    elif isinstance(st, ReturnStmt):
+        nll_expr_scan(st.expr, name, in_defer, state)
+    elif isinstance(st, AssignStmt):
+        nll_expr_scan(st.target, name, in_defer, state)
+        nll_expr_scan(st.rhs, name, in_defer, state)
+    elif isinstance(st, ExprStmt):
+        nll_expr_scan(st.expr, name, in_defer, state)
+    elif isinstance(st, MatchStmt):
+        nll_expr_scan(st.scrutinee, name, in_defer, state)
+        for arm in st.arms:
+            shadowed = (arm.pattern.kind == "enum" and
+                        any(bt.text == name for bt in arm.pattern.bind_toks))
+            if not shadowed:
+                nll_expr_scan(arm.guard, name, in_defer, state)
+                nll_stmt_scan(arm.body, name, in_defer, state)
+    elif isinstance(st, UncheckedStmt):
+        nll_stmt_scan(st.body, name, in_defer, state)
+    elif isinstance(st, DeferStmt):
+        nll_stmt_scan(st.body, name, True, state)
+    elif isinstance(st, LabeledStmt):
+        nll_stmt_scan(st.body, name, in_defer, state)
+    elif isinstance(st, ThrowStmt):
+        nll_expr_scan(st.expr, name, in_defer, state)
+    elif isinstance(st, TryStmt):
+        nll_stmt_scan(st.body, name, in_defer, state)
+        if st.catch_name.text != name:
+            nll_stmt_scan(st.catch_body, name, in_defer, state)
+    elif isinstance(st, ScopeStmt):
+        nll_stmt_scan(st.body, name, in_defer, state)
+    elif isinstance(st, SelectStmt):
+        for arm in st.arms:
+            nll_expr_scan(arm.action, name, in_defer, state)
+            nll_stmt_scan(arm.body, name, in_defer, state)
+
+
+def nll_scan_block_last_uses(block, has_goto):
+    items = block.items
+    n = len(items)
+    last_use = list(range(n))
+    pinned = [True] * n
+    for d in range(n):
+        st = items[d]
+        if not isinstance(st, LocalDecl) or not typeref_may_hold_ref(st.type_ref):
+            continue
+        name = st.name_tok.text
+        last = d
+        in_defer = False
+        for j in range(d + 1, n):
+            state = [False, False]
+            nll_stmt_scan(items[j], name, False, state)
+            if state[0]:
+                last = j
+            if state[1]:
+                in_defer = True
+        last_use[d] = last
+        pinned[d] = has_goto or in_defer or (last == d)
+    for d in range(n - 1, -1, -1):
+        st = items[d]
+        if not isinstance(st, LocalDecl) or not typeref_may_hold_ref(st.type_ref):
+            continue
+        name = st.name_tok.text
+        for j in range(d + 1, n):
+            st2 = items[j]
+            if not isinstance(st2, LocalDecl) or not typeref_may_hold_ref(st2.type_ref):
+                continue
+            state = [False, False]
+            nll_expr_scan(st2.init, name, False, state)
+            if state[0]:
+                if pinned[j]:
+                    pinned[d] = True
+                elif last_use[j] > last_use[d]:
+                    last_use[d] = last_use[j]
+    return last_use, pinned
+
+
 class Sema:
     def __init__(self):
         self.funcs = {}
@@ -3882,10 +4103,13 @@ class Sema:
         self.current_fn = None
         self.loop_depth = 0
         self.loop_labels = []
-        self.live = {}
+        self.moved = {}
         self.borrow_s = {}
         self.borrow_m = {}
         self.marks = []
+        self.nll_ctx = None
+        self.cur_fn_has_goto = False
+        self.nll_collecting_local = False
         self.thread_scopes = []
         self.unchecked_depth = 0
         self.contract_mode = False
@@ -3972,11 +4196,109 @@ class Sema:
             if fs.typ is not None and fs.typ not in "feEgG":
                 err(fs.type_off, "format type requires a float value")
 
-    def type_needs_drop(self, t):
-        if not is_struct_type(t):
+    def type_needs_drop(self, t, seen=None):
+        """A type is drop-managed when it declares a destructor or
+        transitively owns a value that does."""
+        if is_array_type(t):
+            return self.type_needs_drop(t[1], seen)
+        if not (is_struct_type(t) or is_enum_type(t)):
             return False
-        sd = self.structs.get(t[1])
-        return sd is not None and getattr(sd, "drop_fn", None) is not None
+        if seen is None:
+            seen = set()
+        if t in seen:
+            return False
+        seen.add(t)
+        if is_struct_type(t):
+            sd = self.structs.get(t[1])
+            if sd is None:
+                return False
+            return sd.drop_fn is not None or any(
+                self.type_needs_drop(fd.type_ref.resolved, seen)
+                for fd in sd.fields)
+        ed = self.enums.get(t[1])
+        return ed is not None and any(
+            self.type_needs_drop(ptr.resolved, seen)
+            for vd in ed.variants for ptr in vd.payload)
+
+    def type_has_drop_fields(self, t):
+        sd = self.structs.get(t[1]) if is_struct_type(t) else None
+        return sd is not None and any(
+            self.type_needs_drop(fd.type_ref.resolved) for fd in sd.fields)
+
+    def drop_attach_pass(self, program):
+        """Attach destructors before any type is resolved. Invalid targets
+        stay unattached and are diagnosed by the signature pass."""
+        for ikind, fn in program.items:
+            if ikind != "function" or not fn.is_drop:
+                continue
+            name = fn.drop_type_tok.text
+            if fn.type_params:
+                sd = self.type_templates.get(name)
+                if (isinstance(sd, StructDecl) and sd.drop_fn is None and
+                        self.generic_drop_shape_error(fn, sd) is None):
+                    sd.drop_fn = fn
+                    self.func_templates[fn.name_tok.text] = fn
+            else:
+                sd = self.structs.get(name)
+                if sd is not None and sd.drop_fn is None:
+                    sd.drop_fn = fn
+
+    def generic_drop_shape_error(self, fn, sd):
+        args = fn.params[0].type_ref.type_args
+        if not sd.type_params:
+            return (fn.drop_type_tok,
+                    "generic drop target must be a generic struct")
+        if (len(sd.type_params) != len(fn.type_params) or
+                len(args) != len(fn.type_params)):
+            return (fn.drop_type_tok,
+                    "generic drop must cover every type parameter of its struct")
+        for gp, sgp, arg in zip(fn.type_params, sd.type_params, args):
+            if gp.bounds:
+                return (gp.tok,
+                        "generic drop type parameters cannot have bounds")
+            if (gp.kind_arity != sgp.kind_arity or arg.is_builtin or
+                    arg.is_ref or arg.is_slice or arg.is_ptr or
+                    arg.array_len or arg.is_fn or arg.is_projection or
+                    arg.type_args or arg.name != gp.name):
+                return (arg.start_tok,
+                        "generic drop arguments must be its type parameters in order")
+        return None
+
+    def check_generic_drop_signature(self, fn):
+        tok = fn.drop_type_tok
+        sd = self.type_templates.get(tok.text)
+        if sd is None:
+            sd = self.structs.get(tok.text) or self.enums.get(tok.text)
+        if sd is None:
+            self.fail_tok("E0303", tok)
+        if not isinstance(sd, StructDecl):
+            self.fail_tok("E0349", tok,
+                          detail="drop target must be a struct type")
+        self.require_visible_decl(sd, tok)
+        bad = self.generic_drop_shape_error(fn, sd)
+        if bad is None and sd.drop_fn is not fn:
+            bad = (tok, "duplicate drop declaration")
+        if bad is not None:
+            self.fail_tok("E0349", bad[0], detail=bad[1])
+
+    def check_drop_component(self, owner, tr):
+        if self.type_contains_ref(tr.resolved):
+            self.fail_tok("E0349", tr.start_tok,
+                          detail="drop-managed types cannot contain references")
+        if self.type_reaches(tr.resolved, owner):
+            self.fail_tok("E0349", tr.start_tok,
+                          detail="recursive aggregate types cannot be drop-managed")
+
+    def check_drop_restrictions(self):
+        for sd in list(self.structs.values()):
+            if self.type_needs_drop(sd.typ):
+                for fd in sd.fields:
+                    self.check_drop_component(sd.typ, fd.type_ref)
+        for ed in list(self.enums.values()):
+            if self.type_needs_drop(ed.typ):
+                for vd in ed.variants:
+                    for ptr in vd.payload:
+                        self.check_drop_component(ed.typ, ptr)
 
     def error_type(self, tok):
         T = self.types.get("Error")
@@ -3991,44 +4313,6 @@ class Sema:
             self.fail_tok("E0369", tok,
                           detail="prelude Error enum is unavailable")
         return T
-
-    def type_contains_drop(self, t, seen=None):
-        if is_array_type(t):
-            return self.type_contains_drop(t[1], seen)
-        if is_struct_type(t):
-            if seen is None:
-                seen = set()
-            if t in seen:
-                return False
-            seen.add(t)
-            sd = self.structs.get(t[1])
-            if sd is None:
-                seen.discard(t)
-                return False
-            if getattr(sd, "drop_fn", None) is not None:
-                seen.discard(t)
-                return True
-            try:
-                return any(self.type_contains_drop(fd.type_ref.resolved, seen)
-                           for fd in sd.fields)
-            finally:
-                seen.discard(t)
-        if is_enum_type(t):
-            if seen is None:
-                seen = set()
-            if t in seen:
-                return False
-            seen.add(t)
-            ed = self.enums.get(t[1])
-            if ed is None:
-                seen.discard(t)
-                return False
-            try:
-                return any(self.type_contains_drop(ptr.resolved, seen)
-                           for vd in ed.variants for ptr in vd.payload)
-            finally:
-                seen.discard(t)
-        return False
 
     def type_contains_ref(self, t, want_mut=False, seen=None):
         if t is None:
@@ -4075,7 +4359,8 @@ class Sema:
         else:
             self.borrow_s[sid] = self.borrow_s.get(sid, 0) + 1
         idx = max(0, min(depth - 1, len(self.lex_scopes) - 1))
-        self.lex_scopes[idx].append((sid, is_mut))
+        owner = BORROW_OWNER_PENDING if self.nll_collecting_local else None
+        self.lex_scopes[idx].append((sid, is_mut, owner, None))
 
     def expr_ref_origin(self, e):
         if e is None or getattr(e, "typ", None) is None:
@@ -4544,7 +4829,12 @@ class Sema:
         if key in self.type_instances:
             return self.type_instances[key]
         tmpl = self.type_templates[tname]
+        drop_tmpl = getattr(tmpl, "drop_fn", None)
+        if drop_tmpl is not None:
+            tmpl.drop_fn = None
         inst = copy.deepcopy(tmpl)
+        if drop_tmpl is not None:
+            tmpl.drop_fn = drop_tmpl
         saved_module = self.cur_module
         self.cur_module = getattr(tmpl, "module", self.cur_module)
         inst_name = f"{tname}$g{self.next_inst}"
@@ -4576,9 +4866,6 @@ class Sema:
                         if fd.name_tok.text in seen:
                             self.fail_tok("E0302", fd.name_tok)
                         seen.add(fd.name_tok.text)
-                        if self.type_contains_drop(fd.type_ref.resolved):
-                            self.fail_tok("E0349", fd.type_ref.token,
-                                          detail="drop types cannot be stored in aggregates")
                 else:
                     seen = set()
                     for vd in inst.variants:
@@ -4590,15 +4877,15 @@ class Sema:
                             if is_slice_type(ptr.resolved):
                                 self.fail_tok("E0327", ptr.start_tok)
                             self.check_type_aggregate_tree(ptr.resolved, ptr.token)
-                            if self.type_contains_drop(ptr.resolved):
-                                self.fail_tok("E0349", ptr.token,
-                                              detail="drop types cannot be stored in aggregates")
             finally:
                 self.tbind.pop()
                 self.tbind_gp.pop()
         finally:
             self.inst_depth -= 1
             self.cur_module = saved_module
+        if drop_tmpl is not None:
+            inst.drop_fn = self.instantiate_function(
+                drop_tmpl.name_tok.text, args)
         if self.inst_depth == 0:
             self.check_instantiated_aggregate_cycles()
         return inst.typ
@@ -4689,7 +4976,7 @@ class Sema:
                 payload = self.resolve_type_ref(tr.type_args[0], False, False, False)
                 if payload == "void":
                     self.fail_tok("E0319", tr.type_args[0].token)
-                if self.type_contains_drop(payload):
+                if self.type_needs_drop(payload):
                     self.fail_tok("E0349", tr.type_args[0].token,
                                   detail="drop types cannot be stored in concurrency payloads")
                 if tr.name == "atomic":
@@ -4879,10 +5166,10 @@ class Sema:
     # -- state helpers -----------------------------------------------------
 
     def snap(self):
-        return dict(self.live)
+        return dict(self.moved)
 
     def restore(self, snap):
-        self.live = dict(snap)
+        self.moved = dict(snap)
 
     def defer_check_ref(self, sym, tok):
         if not self.defer_cutoffs:
@@ -4913,7 +5200,101 @@ class Sema:
             self.borrow_m[sid] = self.borrow_m.get(sid, 0) + 1
         else:
             self.borrow_s[sid] = self.borrow_s.get(sid, 0) + 1
-        self.lex_scopes[-1].append((sid, is_mut))
+        owner = BORROW_OWNER_PENDING if self.nll_collecting_local else None
+        self.lex_scopes[-1].append((sid, is_mut, owner, None))
+
+    def nll_current_release_after(self):
+        ctx = self.nll_ctx
+        if ctx is None:
+            return None
+        last_use, pinned, cur = ctx
+        if cur >= len(last_use) or pinned[cur]:
+            return None
+        return last_use[cur]
+
+    def nll_finalize_local_borrows(self, owner_sid, release_after, attach_owner):
+        for sc_idx, sc in enumerate(self.lex_scopes):
+            is_cur = (sc_idx == len(self.lex_scopes) - 1)
+            for i, (sid, is_mut, owner, rel) in enumerate(sc):
+                if owner == BORROW_OWNER_PENDING:
+                    if attach_owner and is_cur:
+                        sc[i] = (sid, is_mut, owner_sid, release_after)
+                    else:
+                        sc[i] = (sid, is_mut, None, None)
+
+    def nll_clear_pending_borrows(self):
+        for sc in self.lex_scopes:
+            for i, (sid, is_mut, owner, rel) in enumerate(sc):
+                if owner == BORROW_OWNER_PENDING:
+                    sc[i] = (sid, is_mut, None, None)
+
+    def nll_release_after_stmt(self, stmt_idx):
+        cur = self.lex_scopes[-1]
+        kept = []
+        for sid, is_mut, owner, rel in cur:
+            if (owner is not None and owner != BORROW_OWNER_PENDING and
+                    rel is not None and stmt_idx >= rel):
+                if is_mut:
+                    self.borrow_m[sid] -= 1
+                else:
+                    self.borrow_s[sid] -= 1
+            else:
+                kept.append((sid, is_mut, owner, rel))
+        self.lex_scopes[-1] = kept
+
+    def nll_pin_borrow_owner(self, owner_sid):
+        for sc in self.lex_scopes:
+            for i, (sid, is_mut, owner, rel) in enumerate(sc):
+                if owner == owner_sid:
+                    sc[i] = (sid, is_mut, owner, None)
+
+    def nll_pin_rhs_borrow_owners(self, e):
+        if e is None or getattr(e, "typ", None) is None:
+            return
+        if isinstance(e, Group):
+            self.nll_pin_rhs_borrow_owners(e.inner)
+        elif isinstance(e, Var):
+            if (not getattr(e, "is_global", False) and
+                    e.sym is not None and self.type_contains_ref(e.typ)):
+                self.nll_pin_borrow_owner(e.sym.id)
+        elif isinstance(e, (Field, Index, SliceExpr)):
+            if self.type_contains_ref(e.typ):
+                self.nll_pin_rhs_borrow_owners(e.base)
+        elif isinstance(e, Unary) and e.op == "*":
+            if self.type_contains_ref(e.typ):
+                self.nll_pin_rhs_borrow_owners(e.operand)
+        elif isinstance(e, StructLit):
+            for fi in e.fields:
+                if (fi.value is not None and
+                        self.type_contains_ref(getattr(fi.value, "typ", None))):
+                    self.nll_pin_rhs_borrow_owners(fi.value)
+        elif isinstance(e, VariantCtor):
+            for arg in e.args:
+                if (arg is not None and
+                        self.type_contains_ref(getattr(arg, "typ", None))):
+                    self.nll_pin_rhs_borrow_owners(arg)
+        elif isinstance(e, ArrayLit):
+            for item in e.items:
+                if (item is not None and
+                        self.type_contains_ref(getattr(item, "typ", None))):
+                    self.nll_pin_rhs_borrow_owners(item)
+        elif isinstance(e, Call):
+            if self.type_contains_ref(e.typ):
+                for arg in e.args:
+                    if (arg is not None and
+                            self.type_contains_ref(getattr(arg, "typ", None))):
+                        self.nll_pin_rhs_borrow_owners(arg)
+        elif isinstance(e, MatchExpr):
+            if self.type_contains_ref(getattr(e.scrutinee, "typ", None)):
+                self.nll_pin_rhs_borrow_owners(e.scrutinee)
+            for arm in e.arms:
+                if (arm.value is not None and
+                        self.type_contains_ref(getattr(arm.value, "typ", None))):
+                    self.nll_pin_rhs_borrow_owners(arm.value)
+        elif isinstance(e, TryExpr):
+            if (self.type_contains_ref(e.typ) or
+                    self.type_contains_ref(getattr(e.operand, "typ", None))):
+                self.nll_pin_rhs_borrow_owners(e.operand)
 
     def push_scope(self):
         self.scopes.append({})
@@ -4921,7 +5302,7 @@ class Sema:
         self.lex_scopes.append([])
 
     def pop_scope(self):
-        for sid, is_mut in self.lex_scopes.pop():
+        for sid, is_mut, _owner, _rel in self.lex_scopes.pop():
             if is_mut:
                 self.borrow_m[sid] -= 1
             else:
@@ -5207,7 +5588,7 @@ class Sema:
                 if t in ("void", "Thread", "buf") or not self.is_send_ty(t):
                     self.fail_tok("E0358", gd.type_ref.start_tok,
                                   detail="global type must be readable and Send")
-                if self.type_contains_drop(t) and self.has_spawn:
+                if self.type_needs_drop(t) and self.has_spawn:
                     self.fail_tok("E0358", gd.type_ref.start_tok,
                                   detail="drop-managed globals require a single-threaded program")
             if self.top_conflict(gd, "other"):
@@ -5295,10 +5676,13 @@ class Sema:
             self.const_scopes = [{}]
             self.lex_scopes = [[]]
             self.ref_external = {}
-            self.live = {}
+            self.moved = {}
             self.borrow_s = {}
             self.borrow_m = {}
             self.marks = []
+            self.nll_ctx = None
+            self.cur_fn_has_goto = False
+            self.nll_collecting_local = False
             self.loop_limits = []
             self.defer_cutoffs = []
             self.defer_loop_watermarks = []
@@ -7387,6 +7771,7 @@ class Sema:
                 self.structs[decl.name_tok.text] = decl
             else:
                 self.enums[decl.name_tok.text] = decl
+        self.drop_attach_pass(program)
         self.trait_impl_structural_pass(program)
         for kind, decl in program.items:
             if kind not in ("struct", "enum") or decl.type_params:
@@ -7438,6 +7823,9 @@ class Sema:
             if ikind != "function":
                 continue
             self.cur_module = fn.module
+            if fn.type_params and fn.is_drop:
+                self.check_generic_drop_signature(fn)
+                continue
             if fn.type_params:
                 if self.top_conflict(fn, "function", True):
                     self.fail_tok("E0302", fn.name_tok)
@@ -7515,10 +7903,9 @@ class Sema:
             if sd is None or sd.type_params:
                 self.fail_tok("E0349", fn.drop_type_tok,
                               detail="drop target must be a non-generic struct")
-            if sd.drop_fn is not None:
+            if sd.drop_fn is not fn:
                 self.fail_tok("E0349", fn.drop_type_tok,
                               detail="duplicate drop declaration")
-            sd.drop_fn = fn
 
         self.prototype_match_pass(program)
         self.const_pass(program)
@@ -7526,25 +7913,7 @@ class Sema:
         self.global_type_pass(program)
         self.global_ref_setup(program)
         self.global_init_pass(program)
-        for sd in list(self.structs.values()):
-            if getattr(sd, "type_params", None) and sd.typ not in self.type_origins:
-                continue
-            for fd in sd.fields:
-                if self.type_contains_drop(fd.type_ref.resolved):
-                    self.fail_tok("E0349", fd.type_ref.token,
-                                  detail="drop types cannot be stored in aggregates")
-                if (sd.drop_fn is not None and
-                        self.type_contains_ref(fd.type_ref.resolved)):
-                    self.fail_tok("E0349", fd.type_ref.start_tok,
-                                  detail="drop-managed types cannot contain references")
-        for ed in list(self.enums.values()):
-            if getattr(ed, "type_params", None) and ed.typ not in self.type_origins:
-                continue
-            for vd in ed.variants:
-                for ptr in vd.payload:
-                    if self.type_contains_drop(ptr.resolved):
-                        self.fail_tok("E0349", ptr.token,
-                                      detail="drop types cannot be stored in aggregates")
+        self.check_drop_restrictions()
 
         main_fn = self.funcs.get("main")
         if main_fn is None or main_fn.type_params:
@@ -7566,6 +7935,7 @@ class Sema:
                 continue
             checked.add(name)
             self.check_function(fn)
+        self.check_drop_restrictions()
         self.global_dependency_pass(program)
         self.exception_effect_pass()
 
@@ -8287,10 +8657,16 @@ class Sema:
         self.ref_external = {}
         self.slot_scopes = {}
         self.slot_ref_scopes = {}
-        self.live = {}
+        self.moved = {}
         self.borrow_s = {}
         self.borrow_m = {}
         self.marks = []
+        saved_nll_ctx = self.nll_ctx
+        saved_has_goto = self.cur_fn_has_goto
+        saved_nll_collect = self.nll_collecting_local
+        self.nll_ctx = None
+        self.cur_fn_has_goto = stmt_has_goto_or_label(fn.body)
+        self.nll_collecting_local = False
         self.loop_limits = []
         self.goto_limits = []
         self.defer_cutoffs = []
@@ -8302,7 +8678,7 @@ class Sema:
         fn.result_sym = None
         fn.old_syms = {}
         for p in fn.params:
-            self.live[p.sym.id] = True
+            self.moved[p.sym.id] = 0
             self.borrow_s[p.sym.id] = 0
             self.borrow_m[p.sym.id] = 0
             self.scopes[0][p.name_tok.text] = p.sym
@@ -8316,10 +8692,12 @@ class Sema:
         self.prepare_gotos(fn.body)
         goto_mark = len(self.goto_limits)
         try:
-            for item in fn.body.items:
-                self.check_block_item(item)
+            self.check_block_items(fn.body)
         finally:
             del self.goto_limits[goto_mark:]
+            self.nll_ctx = saved_nll_ctx
+            self.cur_fn_has_goto = saved_has_goto
+            self.nll_collecting_local = saved_nll_collect
             self.ffi_ctx = saved_ffi
         if fn.resolved_ret != "void":
             if not guarantees_return(fn.body):
@@ -8354,12 +8732,22 @@ class Sema:
                 "E0357", item.tok,
                 detail="break or continue cannot transfer control out of a defer body")
 
+    def check_block_items(self, block):
+        last_use, pinned = nll_scan_block_last_uses(block, self.cur_fn_has_goto)
+        saved_ctx = self.nll_ctx
+        try:
+            for i, item in enumerate(block.items):
+                self.nll_ctx = (last_use, pinned, i)
+                self.check_block_item(item)
+                self.nll_release_after_stmt(i)
+        finally:
+            self.nll_ctx = saved_ctx
+
     def check_block(self, block):
         self.push_scope()
         goto_mark = len(self.goto_limits)
         try:
-            for item in block.items:
-                self.check_block_item(item)
+            self.check_block_items(block)
         finally:
             del self.goto_limits[goto_mark:]
             self.pop_scope()
@@ -8382,13 +8770,13 @@ class Sema:
             self.release_marks(mark_n)
             pre = self.snap()
             self.check_stmt(item.then_stmt)
-            then_live = dict(self.live)
+            then_moved = dict(self.moved)
             self.restore(pre)
             if item.else_stmt is not None:
                 self.check_stmt(item.else_stmt)
-            else_live = dict(self.live)
-            self.live = {
-                k: then_live.get(k, pre[k]) and else_live.get(k, pre[k])
+            else_moved = dict(self.moved)
+            self.moved = {
+                k: then_moved.get(k, pre[k]) | else_moved.get(k, pre[k])
                 for k in pre
             }
         elif isinstance(item, WhileStmt):
@@ -8407,7 +8795,7 @@ class Sema:
             self.loop_depth -= 1
             self.loop_limits.pop()
             self.loop_labels.pop()
-            self.live = dict(pre)
+            self.moved = dict(pre)
         elif isinstance(item, ForStmt):
             self.push_loop_label(item)
             if item.backward_target:
@@ -8417,7 +8805,12 @@ class Sema:
             self.loop_limits.append(Symbol.next_id)
             init_mark = len(self.marks)
             if item.init is not None:
-                self.check_local_decl(item.init)
+                saved_ctx = self.nll_ctx
+                self.nll_ctx = None
+                try:
+                    self.check_local_decl(item.init)
+                finally:
+                    self.nll_ctx = saved_ctx
             self.release_marks(init_mark)
             for cl in item.clauses:
                 self.check_contract_clause(None, cl, False, False)
@@ -8432,7 +8825,7 @@ class Sema:
             self.loop_limits.pop()
             self.pop_scope()
             self.loop_labels.pop()
-            self.live = dict(pre)
+            self.moved = dict(pre)
         elif isinstance(item, LoopStmt):
             self.push_loop_label(item)
             if item.backward_target:
@@ -8444,7 +8837,7 @@ class Sema:
             self.loop_depth -= 1
             self.loop_limits.pop()
             self.loop_labels.pop()
-            self.live = dict(pre)
+            self.moved = dict(pre)
         elif isinstance(item, DoWhileStmt):
             self.push_loop_label(item)
             if item.backward_target:
@@ -8459,7 +8852,7 @@ class Sema:
             self.release_marks(mark_n)
             self.loop_limits.pop()
             self.loop_labels.pop()
-            self.live = dict(pre)
+            self.moved = dict(pre)
         elif isinstance(item, ThrowStmt):
             if self.defer_cutoffs:
                 self.fail_tok(
@@ -8481,35 +8874,38 @@ class Sema:
             err = self.error_type(item.kw_tok)
             pre = self.snap()
             self.check_stmt(item.body)
-            try_live = dict(self.live)
-            self.live = dict(pre)
+            try_moved = dict(self.moved)
+            self.moved = dict(pre)
             self.push_scope()
             sym = Symbol(item.catch_name.text, err)
             item.catch_sym = sym
-            self.live[sym.id] = True
+            self.moved[sym.id] = 0
             self.borrow_s[sym.id] = 0
             self.borrow_m[sym.id] = 0
             self.scopes[-1][item.catch_name.text] = sym
             self.check_stmt(item.catch_body)
             self.pop_scope()
-            catch_live = dict(self.live)
-            self.live = {
-                k: (pre[k] and try_live.get(k, pre[k]) and
-                    catch_live.get(k, pre[k]))
+            catch_moved = dict(self.moved)
+            self.moved = {
+                k: (pre[k] | try_moved.get(k, pre[k]) |
+                    catch_moved.get(k, pre[k]))
                 for k in pre
             }
         elif isinstance(item, DeferStmt):
             cutoff = Symbol.next_id
             watermark = len(self.loop_labels)
             snap = self.snap()
+            saved_ctx = self.nll_ctx
             self.defer_cutoffs.append(cutoff)
             self.defer_loop_watermarks.append(watermark)
+            self.nll_ctx = None
             try:
                 self.check_stmt(item.body)
             finally:
+                self.nll_ctx = saved_ctx
                 self.defer_cutoffs.pop()
                 self.defer_loop_watermarks.pop()
-                self.live = snap
+                self.moved = snap
         elif isinstance(item, ReturnStmt):
             if self.defer_cutoffs:
                 self.fail_tok(
@@ -8618,7 +9014,7 @@ class Sema:
         elif isinstance(item, EmptyStmt):
             pass
         elif isinstance(item, MatchStmt):
-            self.check_match(item.scrutinee, item.arms, item.kw_tok, False,
+            self.check_match(item, item.scrutinee, item.arms, item.kw_tok, False,
                              None)
         elif isinstance(item, LabeledStmt):
             if item.backward_target:
@@ -8671,14 +9067,14 @@ class Sema:
             self.fail_pos(
                 "E0372", act.pos,
                 detail="select arm must be chan_recv(c, &mut v), chan_send(c, v), chan_closed(c), or default")
-        base = dict(self.live)
+        base = dict(self.moved)
         accum = dict(base)
         for arm in item.arms:
-            self.live = dict(base)
+            self.moved = dict(base)
             self.check_stmt(arm.body)
             for k in base:
-                accum[k] = accum[k] and self.live.get(k, base[k])
-        self.live = dict(accum)
+                accum[k] = accum[k] | self.moved.get(k, base[k])
+        self.moved = dict(accum)
 
     def check_stmt(self, stmt):
         if isinstance(stmt, Block):
@@ -8702,91 +9098,101 @@ class Sema:
         name = decl.name_tok.text
         if name in scope:
             self.fail_tok("E0302", decl.name_tok)
-        self.check(decl.init, T, "E0304")
-        external = False
-        local_ref_scope = len(self.scopes)
-        has_ref = is_ref_like_type(T) or self.type_contains_ref(T)
-        if is_ref_type(T):
-            root = decl.init
-            while isinstance(root, Group):
-                root = root.inner
-            if isinstance(root, Borrow):
-                op = root.operand
-                if not isinstance(op, Var):
-                    self.fail_pos("E0408", decl.init.pos,
-                                  detail="reference initializer has no valid target")
-                if getattr(op, "is_global", False):
-                    self.fail_pos("E0408", decl.init.pos,
-                                  detail="reference local cannot borrow a global variable")
-                self.mark_lexical_borrow(op.sym.id, root.is_mut)
-                external = False
-            elif T[0] == "&mut":
-                self.fail_pos("E0402", decl.init.pos,
-                              detail="cannot copy a mutable reference; borrow directly or pass it as a reborrow")
-            elif (isinstance(root, (Var, Field, Index)) or
-                  (isinstance(root, Unary) and root.op == "*")):
-                origin = self.expr_ref_origin(root)
-                if not origin[0]:
+        prev_collect = self.nll_collecting_local
+        self.nll_collecting_local = True
+        try:
+            self.check(decl.init, T, "E0304")
+            external = False
+            local_ref_scope = len(self.scopes)
+            has_ref = is_ref_like_type(T) or self.type_contains_ref(T)
+            if is_ref_type(T):
+                root = decl.init
+                while isinstance(root, Group):
+                    root = root.inner
+                if isinstance(root, Borrow):
+                    op = root.operand
+                    if not isinstance(op, Var):
+                        self.fail_pos("E0408", decl.init.pos,
+                                      detail="reference initializer has no valid target")
+                    if getattr(op, "is_global", False):
+                        self.fail_pos("E0408", decl.init.pos,
+                                      detail="reference local cannot borrow a global variable")
+                    self.mark_lexical_borrow(op.sym.id, root.is_mut)
+                    external = False
+                elif T[0] == "&mut":
+                    self.fail_pos("E0402", decl.init.pos,
+                                  detail="cannot copy a mutable reference; borrow directly or pass it as a reborrow")
+                elif (isinstance(root, (Var, Field, Index)) or
+                      (isinstance(root, Unary) and root.op == "*")):
+                    origin = self.expr_ref_origin(root)
+                    if not origin[0]:
+                        self.fail_pos("E0408", decl.init.pos,
+                                      detail="reference local initializer must be a borrow expression or a reference variable")
+                    external = not origin[1]
+                    if origin[1]:
+                        local_ref_scope = origin[2] or len(self.scopes)
+                else:
                     self.fail_pos("E0408", decl.init.pos,
                                   detail="reference local initializer must be a borrow expression or a reference variable")
-                external = not origin[1]
-                if origin[1]:
+            elif is_slice_type(T):
+                root = decl.init
+                while isinstance(root, Group):
+                    root = root.inner
+                if isinstance(root, Borrow):
+                    op = root.operand
+                    sym = None
+                    if isinstance(op, Var):
+                        sym = op.sym
+                    elif isinstance(op, SliceExpr) and op.slice_from_array:
+                        sym = op.base_sym
+                    if sym is None:
+                        self.fail_pos("E0408", decl.init.pos,
+                                      detail="slice local initializer must borrow a local fixed array or use a slice literal")
+                    self.mark_lexical_borrow(sym.id, root.is_mut)
+                    external = False
+                elif isinstance(root, ArrayLit):
+                    external = True
+                elif isinstance(root, SliceExpr):
+                    base = root.base
+                    if (not isinstance(base, Var) or base.sym is None or
+                            not is_slice_type(base.sym.typ)):
+                        self.fail_pos("E0408", decl.init.pos,
+                                      detail="slice local initializer must derive from a local slice variable")
+                    if is_slice_mut_type(base.sym.typ):
+                        self.mark_lexical_borrow(base.sym.id, True)
+                    external = self.ref_external.get(base.sym.id, False)
+                elif isinstance(root, Var):
+                    if is_slice_mut_type(T):
+                        self.fail_pos("E0402", decl.init.pos,
+                                      detail="cannot copy a mutable slice; borrow or slice directly")
+                    src, skind = self.lookup_lexical(root.name)
+                    if (skind != "sym" or src is None or
+                            not is_slice_type(src.typ) or
+                            is_slice_mut_type(src.typ)):
+                        self.fail_pos("E0408", decl.init.pos,
+                                      detail="slice local initializer must be a slice variable")
+                    external = self.ref_external.get(src.id, False)
+                else:
+                    self.fail_pos("E0408", decl.init.pos,
+                                  detail="slice local initializer must be a borrow, slice literal, or slice variable")
+            elif self.type_contains_ref(T):
+                origin = self.expr_ref_origin(decl.init)
+                self.promote_stored_refs(decl.init)
+                if origin[0] and origin[1]:
+                    external = False
                     local_ref_scope = origin[2] or len(self.scopes)
-            else:
-                self.fail_pos("E0408", decl.init.pos,
-                              detail="reference local initializer must be a borrow expression or a reference variable")
-        elif is_slice_type(T):
-            root = decl.init
-            while isinstance(root, Group):
-                root = root.inner
-            if isinstance(root, Borrow):
-                op = root.operand
-                sym = None
-                if isinstance(op, Var):
-                    sym = op.sym
-                elif isinstance(op, SliceExpr) and op.slice_from_array:
-                    sym = op.base_sym
-                if sym is None:
-                    self.fail_pos("E0408", decl.init.pos,
-                                  detail="slice local initializer must borrow a local fixed array or use a slice literal")
-                self.mark_lexical_borrow(sym.id, root.is_mut)
-                external = False
-            elif isinstance(root, ArrayLit):
-                external = True
-            elif isinstance(root, SliceExpr):
-                base = root.base
-                if (not isinstance(base, Var) or base.sym is None or
-                        not is_slice_type(base.sym.typ)):
-                    self.fail_pos("E0408", decl.init.pos,
-                                  detail="slice local initializer must derive from a local slice variable")
-                if is_slice_mut_type(base.sym.typ):
-                    self.mark_lexical_borrow(base.sym.id, True)
-                external = self.ref_external.get(base.sym.id, False)
-            elif isinstance(root, Var):
-                if is_slice_mut_type(T):
-                    self.fail_pos("E0402", decl.init.pos,
-                                  detail="cannot copy a mutable slice; borrow or slice directly")
-                src, skind = self.lookup_lexical(root.name)
-                if (skind != "sym" or src is None or
-                        not is_slice_type(src.typ) or
-                        is_slice_mut_type(src.typ)):
-                    self.fail_pos("E0408", decl.init.pos,
-                                  detail="slice local initializer must be a slice variable")
-                external = self.ref_external.get(src.id, False)
-            else:
-                self.fail_pos("E0408", decl.init.pos,
-                              detail="slice local initializer must be a borrow, slice literal, or slice variable")
-        elif self.type_contains_ref(T):
-            origin = self.expr_ref_origin(decl.init)
-            self.promote_stored_refs(decl.init)
-            if origin[0] and origin[1]:
-                external = False
-                local_ref_scope = origin[2] or len(self.scopes)
-            else:
-                external = True
-        sym = Symbol(name, T)
+                else:
+                    external = True
+            sym = Symbol(name, T)
+            release_after = self.nll_current_release_after()
+            self.nll_finalize_local_borrows(sym.id, release_after, has_ref)
+        except BaseException:
+            self.nll_clear_pending_borrows()
+            raise
+        finally:
+            self.nll_collecting_local = prev_collect
         decl.sym = sym
-        self.live[sym.id] = True
+        self.moved[sym.id] = 0
         self.borrow_s[sym.id] = 0
         self.borrow_m[sym.id] = 0
         self.slot_scopes[sym.id] = len(self.scopes)
@@ -8844,9 +9250,15 @@ class Sema:
         target_ref = is_ref_type(target_type)
         if not (target_ref or self.type_contains_ref(target_type)):
             return
-        self.promote_stored_refs(rhs)
-        if target_ref and target_type[0] == "&mut":
-            self.consume_mut_ref_value(rhs, rhs.pos)
+        self.nll_pin_rhs_borrow_owners(rhs)
+        prev_collect = self.nll_collecting_local
+        self.nll_collecting_local = False
+        try:
+            self.promote_stored_refs(rhs)
+            if target_ref and target_type[0] == "&mut":
+                self.consume_mut_ref_value(rhs, rhs.pos)
+        finally:
+            self.nll_collecting_local = prev_collect
         origin = self.expr_ref_origin(rhs)
         if origin[0] and origin[1]:
             if isinstance(target, Var):
@@ -8965,10 +9377,15 @@ class Sema:
             if self.borrow_s.get(sym.id, 0) > 0 or self.borrow_m.get(sym.id, 0) > 0:
                 self.fail_tok("E0403", target.tok)
             self.check_assign_rhs(target, sym.typ, rhs, stmt)
+            if (self.current_fn is not None and self.current_fn.is_drop and
+                    sym is self.current_fn.params[0].sym and
+                    self.type_has_drop_fields(sym.typ)):
+                self.fail_tok("E0349", target.tok,
+                              detail="cannot replace self in a drop body while its fields own destructors")
             target.sym = sym
             target.typ = sym.typ
             self.check_ref_assignment_storage(target, sym.typ, rhs)
-            self.live[sym.id] = True
+            self.moved[sym.id] = 0
             return
         if isinstance(target, Field):
             base = target.base
@@ -9049,7 +9466,7 @@ class Sema:
                     if not is_struct_type(struct_tid):
                         self.fail_tok("E0322", target.field_tok)
                 elif is_struct_type(rk):
-                    if not self.live.get(root.id, True):
+                    if (self.moved.get(root.id, 0) & MOVED_WHOLE) != 0:
                         self.fail_tok("E0401", target.base.tok)
                     if self.borrow_m.get(root.id, 0) > 0 or self.borrow_s.get(root.id, 0) > 0:
                         self.fail_tok("E0403", target.base.tok)
@@ -9073,6 +9490,11 @@ class Sema:
                 base.sym = root
                 base.typ = root.typ
             self.check_ref_assignment_storage(target, ftype, rhs)
+            if (isinstance(base, Var) and root is not None and
+                    not getattr(base, "is_global", False) and
+                    is_struct_type(root.typ)):
+                fbit = (1 << idx) if idx < 16 else MOVED_WHOLE
+                self.moved[root.id] = self.moved.get(root.id, 0) & ~fbit
             return
         if isinstance(target, Index):
             base = target.base
@@ -9250,17 +9672,33 @@ class Sema:
         elif isinstance(e, Field):
             self.consume_field_value(e)
 
-    def check_match(self, scrut, arms, kw_tok, is_expr, want):
+    def match_binds_drop_payload(self, scrut_ty, arms):
+        if not is_enum_type(scrut_ty) or not self.type_needs_drop(scrut_ty):
+            return False
+        payloads = {vd.name_tok.text: vd.payload
+                    for vd in self.enums[scrut_ty[1]].variants}
+        return any(
+            arm.pattern.kind == "enum" and arm.pattern.bind_toks and
+            any(self.type_needs_drop(ptr.resolved)
+                for ptr in payloads.get(arm.pattern.variant_tok.text, ()))
+            for arm in arms)
+
+    def check_match(self, node, scrut, arms, kw_tok, is_expr, want):
         if is_expr and want == "void":
             self.fail_tok("E0356", kw_tok,
                           detail="match expression cannot have type void")
         local_sym = None
         scrut_ty = None
+        node.owned_sym = None
         if isinstance(scrut, Var):
             sym = self.lookup_value(scrut.name)
+            if sym is not None and self.match_binds_drop_payload(
+                    sym.typ, arms):
+                # Binding a drop-managed payload takes ownership.
+                sym = None
             if sym is not None:
                 self.defer_check_ref(sym, scrut.tok)
-                if is_move_type(sym.typ) and not self.live.get(sym.id, True):
+                if is_move_type(sym.typ) and self.moved.get(sym.id, 0) != 0:
                     self.fail_tok("E0401", scrut.tok)
                 if not self.is_match_scrut_type(sym.typ):
                     self.fail_pos("E0326", scrut.pos)
@@ -9283,8 +9721,17 @@ class Sema:
             else:
                 scrut_ty = r[1]
                 self.consume_expr_value(scrut)
+                inner = scrut
+                while isinstance(inner, Group):
+                    inner = inner.inner
+                if (isinstance(inner, Var) and is_move_type(scrut_ty) and
+                        getattr(inner, "is_global", False)):
+                    self.fail_pos("E0401", inner.pos,
+                                  detail="cannot move out of a global variable")
             if not self.is_match_scrut_type(scrut_ty):
                 self.fail_pos("E0326", scrut.pos)
+            if self.type_needs_drop(scrut_ty):
+                node.owned_sym = Symbol("", scrut_ty)
         if self.type_contains_ref(scrut_ty):
             if local_sym is not None:
                 local = not self.ref_external.get(local_sym.id, False)
@@ -9392,7 +9839,7 @@ class Sema:
                         self.fail_tok("E0302", btok)
                     btyp = vd.payload[bi].resolved
                     bsym = Symbol(btok.text, btyp)
-                    self.live[bsym.id] = True
+                    self.moved[bsym.id] = 0
                     self.borrow_s[bsym.id] = 0
                     self.borrow_m[bsym.id] = 0
                     self.slot_scopes[bsym.id] = len(self.scopes)
@@ -9405,6 +9852,13 @@ class Sema:
                     pat.bind_syms.append(bsym)
             if arm.guard is not None:
                 self.check(arm.guard, "bool", "E0307")
+                for bsym in pat.bind_syms:
+                    if self.moved.get(bsym.id, 0) != 0:
+                        self.fail_pos(
+                            "E0401", arm.guard.pos,
+                            detail="cannot move a pattern binding in a match guard")
+                for k in pre:
+                    pre[k] |= self.moved.get(k, 0)
                 self.release_marks(mark_n)
             if is_expr:
                 if rty is not None:
@@ -9427,12 +9881,12 @@ class Sema:
             self.release_marks(mark_n)
             self.pop_scope()
             for k in pre:
-                accum[k] = accum[k] and self.live.get(k, pre[k])
+                accum[k] = accum[k] | self.moved.get(k, pre[k])
         if local_sym is not None:
             self.borrow_s[local_sym.id] -= 1
         if not cov_complete():
             self.fail_tok("E0325", kw_tok)
-        self.live = accum
+        self.moved = accum
         if not is_expr:
             return None
         if rty is None:
@@ -9851,7 +10305,7 @@ class Sema:
                             sym is self.current_fn.params[0].sym):
                         self.fail_tok("E0349", e.tok,
                                       detail="cannot move self in a drop body")
-                    if not self.live.get(sym.id, True):
+                    if self.moved.get(sym.id, 0) != 0:
                         self.fail_tok("E0401", e.tok)
                     if self.loop_limits and sym.id < self.loop_limits[-1]:
                         self.fail_tok("E0401", e.tok)
@@ -9862,7 +10316,7 @@ class Sema:
                             detail="cannot move outer value across a backward goto")
                     if self.borrow_s.get(sym.id, 0) > 0:
                         self.fail_tok("E0402", e.tok)
-                    self.live[sym.id] = False
+                    self.moved[sym.id] = MOVED_WHOLE
                     e.moved_out = True
                 e.sym = sym
                 e.typ = ty
@@ -10156,7 +10610,7 @@ class Sema:
             self.defer_check_ref(sym, base_var.tok)
             if is_ref_like_type(sym.typ):
                 self.fail_tok("E0405", e.amp_tok)
-            if is_move_type(sym.typ) and not self.live.get(sym.id, True):
+            if is_move_type(sym.typ) and self.moved.get(sym.id, 0) != 0:
                 self.fail_tok("E0401", base_var.tok)
             if e.is_mut:
                 if self.borrow_m.get(sym.id, 0) > 0 or self.borrow_s.get(sym.id, 0) > 0:
@@ -10262,7 +10716,7 @@ class Sema:
                 sym, kind = self.lookup_lexical(base.name)
                 if kind == "sym":
                     self.defer_check_ref(sym, base.tok)
-                    if is_move_type(sym.typ) and not self.live.get(sym.id, True):
+                    if is_move_type(sym.typ) and self.moved.get(sym.id, 0) != 0:
                         self.fail_tok("E0401", base.tok)
                     if self.borrow_m.get(sym.id, 0) > 0:
                         self.fail_tok("E0402", base.tok)
@@ -10295,7 +10749,7 @@ class Sema:
         if isinstance(e, ArrayLit):
             self.fail_tok("E0344", e.tok)
         if isinstance(e, MatchExpr):
-            rty = self.check_match(e.scrutinee, e.arms, e.kw_tok, True,
+            rty = self.check_match(e, e.scrutinee, e.arms, e.kw_tok, True,
                                    None)
             e.typ = rty
             return ("real", rty)
@@ -10337,7 +10791,7 @@ class Sema:
                 want_mut = want[0] == "&mut"
                 if root.is_mut != want_mut or sym.typ != want[1]:
                     self.fail_pos("E0306", arg.pos)
-                if is_move_type(sym.typ) and not self.live.get(sym.id, True):
+                if is_move_type(sym.typ) and self.moved.get(sym.id, 0) != 0:
                     self.fail_tok("E0401", op.tok)
                 if root.is_mut:
                     if (self.borrow_m.get(sym.id, 0) > 0 or
@@ -10348,7 +10802,7 @@ class Sema:
                     if self.borrow_m.get(sym.id, 0) > 0:
                         self.fail_pos("E0402", arg.pos)
                     self.borrow_s[sym.id] = self.borrow_s.get(sym.id, 0) + 1
-                self.lex_scopes[scope["lex"]].append((sym.id, root.is_mut))
+                self.lex_scopes[scope["lex"]].append((sym.id, root.is_mut, None, None))
                 op.sym = sym
                 op.typ = sym.typ
                 root.typ = want
@@ -10485,14 +10939,16 @@ class Sema:
                 self.fail_tok("E0301", bv.tok)
             vtype = sym.typ
             self.defer_check_ref(sym, bv.tok)
-            if not self.live.get(sym.id, True):
-                self.fail_tok("E0401", bv.tok)
-            if self.borrow_m.get(sym.id, 0) > 0:
-                self.fail_tok("E0402", bv.tok)
             if is_ref_type(vtype):
+                if self.moved.get(sym.id, 0) != 0:
+                    self.fail_tok("E0401", bv.tok)
                 struct_tid = vtype[1]
             else:
+                if (self.moved.get(sym.id, 0) & MOVED_WHOLE) != 0:
+                    self.fail_tok("E0401", bv.tok)
                 struct_tid = vtype
+            if self.borrow_m.get(sym.id, 0) > 0:
+                self.fail_tok("E0402", bv.tok)
             if not is_struct_type(struct_tid):
                 self.fail_tok("E0322", e.field_tok)
             bv.sym = sym
@@ -10516,6 +10972,11 @@ class Sema:
                 break
         if idx is None:
             self.fail_tok("E0320", e.field_tok)
+        if (isinstance(bv, Var) and bv.sym is not None and
+                not is_ref_type(vtype) and is_struct_type(vtype)):
+            fbit = (1 << idx) if idx < 16 else MOVED_WHOLE
+            if (self.moved.get(bv.sym.id, 0) & fbit) != 0:
+                self.fail_pos("E0401", e.pos)
         ftype = sd.fields[idx].type_ref.resolved
         if (is_ref_type(vtype) and vtype[0] == "&" and
                 self.type_contains_mut_ref(ftype)):
@@ -10551,7 +11012,9 @@ class Sema:
         if self.type_needs_drop(sym.typ):
             self.fail_tok("E0349", e.field_tok,
                           detail="cannot move a field out of a type with a destructor")
-        if not self.live.get(sym.id, True):
+        fidx = e.field_index
+        fbit = (1 << fidx) if (fidx is not None and fidx < 16) else MOVED_WHOLE
+        if (self.moved.get(sym.id, 0) & (MOVED_WHOLE | fbit)) != 0:
             self.fail_pos("E0401", e.pos)
         if self.loop_limits and sym.id < self.loop_limits[-1]:
             self.fail_pos("E0401", e.pos)
@@ -10562,7 +11025,7 @@ class Sema:
         if (self.borrow_s.get(sym.id, 0) > 0 or
                 self.borrow_m.get(sym.id, 0) > 0):
             self.fail_pos("E0402", e.pos)
-        self.live[sym.id] = False
+        self.moved[sym.id] = self.moved.get(sym.id, 0) | fbit
         e.moved_sym = sym
 
     def synth_cast(self, e):
@@ -10730,7 +11193,7 @@ class Sema:
                 self.fail_tok("E0301", op.tok)
             if is_ref_type(sym.typ):
                 self.fail_tok("E0405", arg.amp_tok)
-            if is_move_type(sym.typ) and not self.live.get(sym.id, True):
+            if is_move_type(sym.typ) and self.moved.get(sym.id, 0) != 0:
                 self.fail_tok("E0401", op.tok)
             if arg.is_mut:
                 if self.borrow_m.get(sym.id, 0) > 0 or self.borrow_s.get(sym.id, 0) > 0:
@@ -10799,7 +11262,7 @@ class Sema:
             self.fail_tok("E0319", tok)
         if is_ref_type(payload):
             self.fail_tok("E0327", tok)
-        if self.type_contains_drop(payload):
+        if self.type_needs_drop(payload):
             self.fail_tok("E0349", tok,
                           detail="drop types cannot be stored in concurrency payloads")
         if kind == "atomic":
@@ -11303,7 +11766,7 @@ class Sema:
 
     def check(self, e, T, C):
         if isinstance(e, MatchExpr):
-            rty = self.check_match(e.scrutinee, e.arms, e.kw_tok, True, T)
+            rty = self.check_match(e, e.scrutinee, e.arms, e.kw_tok, True, T)
             e.typ = T
             return
         if isinstance(e, ArrayLit):
@@ -12386,10 +12849,7 @@ class RtThreadHandle:
             if self.joined or self.detached:
                 raise AssertionError("invalid thread detach")
             self.detached = True
-            sig = self.exc
-            self.exc = None
-        if sig is not None:
-            raise ThrowSignal(sig.value, sig.frames, sig.total_frames)
+            return self.exc
 
     def cancel(self):
         return False
@@ -12482,10 +12942,7 @@ class RtTaskHandle:
             if self.joined or self.detached:
                 raise AssertionError("invalid thread detach")
             self.detached = True
-            sig = self.exc
-            self.exc = None
-        if sig is not None:
-            raise ThrowSignal(sig.value, sig.frames, sig.total_frames)
+            return self.exc
 
     def cancel(self):
         with self.cv:
@@ -12668,6 +13125,7 @@ class Evaluator:
         self.funcs = funcs
         self.structs = {decl.typ: decl for decl in structs.values()}
         self.sema = sema
+        self.drop_types = {}
         self.globals = {}
         self.global_init_order = []
         source = sema.globals if sema is not None else globals_
@@ -12727,16 +13185,35 @@ class Evaluator:
         return self.globals[name]
 
     def type_needs_drop(self, t):
-        if not is_struct_type(t):
+        if not (is_struct_type(t) or is_enum_type(t)):
             return False
-        sd = self.structs.get(t)
-        return sd is not None and getattr(sd, "drop_fn", None) is not None
+        known = self.drop_types.get(t)
+        if known is None:
+            known = self.sema is not None and self.sema.type_needs_drop(t)
+            self.drop_types[t] = known
+        return known
 
     def call_drop(self, value, t, depth):
-        sd = self.structs.get(t) if is_struct_type(t) else None
-        if sd is None or getattr(sd, "drop_fn", None) is None:
+        """Run the type's own destructor, then destroy what the value still
+        owns: struct fields or the active payload, last first."""
+        if not self.type_needs_drop(t):
             return
-        self.invoke_function(sd.drop_fn, [value], depth)
+        if is_struct_type(t):
+            sd = self.structs[t]
+            if sd.drop_fn is not None:
+                self.invoke_function(sd.drop_fn, [value], depth)
+            elif depth >= MAX_CALL_DEPTH:
+                self.trap("R0003", "call depth limit exceeded")
+            parts = [(fv, fd.type_ref.resolved)
+                     for fv, fd in zip(value.fields, sd.fields)]
+        else:
+            if depth >= MAX_CALL_DEPTH:
+                self.trap("R0003", "call depth limit exceeded")
+            vd = self.sema.enums[t[1]].variants[value.tag]
+            parts = [(pv, ptr.resolved)
+                     for pv, ptr in zip(value.payload, vd.payload)]
+        for part, part_ty in reversed(parts):
+            self.call_drop(part, part_ty, depth + 1)
 
     def push_drop_scope(self):
         self._init_tls()
@@ -12929,6 +13406,12 @@ class Evaluator:
     def emit_out(self, data):
         with self.out_lock:
             self.out.extend(data)
+
+    def detached_trap(self, sig):
+        self.flush_out()
+        self.write_trap(Trap("R0015", "uncaught exception",
+                             sig.frames, sig.total_frames))
+        os._exit(101)
 
     def worker_trap(self, t):
         self.flush_out()
@@ -13252,11 +13735,8 @@ class Evaluator:
             raise ContinueSignal(
                 stmt.label_tok.text if stmt.label_tok is not None else None)
         elif isinstance(stmt, MatchStmt):
-            v = self.eval_expr(stmt.scrutinee, env, depth)
-            if isinstance(v, Ref):
-                v = v.cell.value
-            arm = self.eval_match_select(v, stmt.arms, env, depth)
-            self.exec_stmt(arm.body, env, depth)
+            self.run_match(stmt, env, depth, lambda arm: self.exec_stmt(
+                arm.body, env, depth))
         else:
             raise AssertionError("unknown statement in evaluator")
 
@@ -13376,6 +13856,15 @@ class Evaluator:
                 rhs = self.apply_compound(
                     stmt.op, root.fields[target.field_index], rhs,
                     target.typ, stmt.op_tok)
+            if self.type_needs_drop(target.typ):
+                gname = (target.base.name
+                         if getattr(target.base, "is_global", False) else None)
+                if gname is not None:
+                    root = self.deref_value(self._global_obj(gname).cell.value)
+                self.call_drop(root.fields[target.field_index], target.typ,
+                               depth)
+                if gname is not None:
+                    root = self.deref_value(self._global_obj(gname).cell.value)
             root.fields[target.field_index] = rhs
         elif isinstance(target, Index):
             if getattr(target.base, "is_global", False):
@@ -13447,6 +13936,10 @@ class Evaluator:
                         rhs = self.apply_compound(
                             stmt.op, holder.cell.value, rhs,
                             target.typ, stmt.op_tok)
+                    if (self.type_needs_drop(target.typ) and
+                            getattr(holder.cell, "live", True)):
+                        holder.cell.live = False
+                        self.call_drop(holder.cell.value, target.typ, depth)
                     holder.cell.value = rhs
                     holder.cell.live = True
                 else:
@@ -13471,6 +13964,32 @@ class Evaluator:
             want = -pat.int_value if pat.int_neg else pat.int_value
             return v == want
         return isinstance(v, EnumVal) and v.tag == pat.variant_index
+
+    def run_match(self, node, env, depth, use):
+        v = self.eval_expr(node.scrutinee, env, depth)
+        if isinstance(v, Ref):
+            v = v.cell.value
+        owner = node.owned_sym
+        if owner is None:
+            return use(self.eval_match_select(v, node.arms, env, depth))
+        # The match owns its scrutinee until an arm takes the payloads.
+        env[owner.id] = Cell(v)
+        self.push_drop_scope()
+        try:
+            self.register_drop(owner.id, owner.typ)
+            arm = self.eval_match_select(v, node.arms, env, depth)
+            self.push_drop_scope()
+            try:
+                if arm.pattern.kind == "enum":
+                    for sym in arm.pattern.bind_syms:
+                        if self.type_needs_drop(sym.typ):
+                            env[owner.id].live = False
+                            self.register_drop(sym.id, sym.typ)
+                return use(arm)
+            finally:
+                self.pop_drop_scope(env, depth)
+        finally:
+            self.pop_drop_scope(env, depth)
 
     def eval_match_select(self, v, arms, env, depth):
         for arm in arms:
@@ -13532,11 +14051,8 @@ class Evaluator:
                     for sym, _tok in e.captures]
             return FnVal(e.fn_decl, caps)
         if isinstance(e, MatchExpr):
-            v = self.eval_expr(e.scrutinee, env, depth)
-            if isinstance(v, Ref):
-                v = v.cell.value
-            arm = self.eval_match_select(v, e.arms, env, depth)
-            return self.eval_expr(arm.value, env, depth)
+            return self.run_match(e, env, depth, lambda arm: self.eval_expr(
+                arm.value, env, depth))
         if isinstance(e, Group):
             return self.eval_expr(e.inner, env, depth)
         if isinstance(e, Field):
@@ -13872,10 +14388,7 @@ class Evaluator:
                     self.worker_trap(t)
                 except ThrowSignal as sig:
                     if handle is not None and handle.store_exception(sig):
-                        self.flush_out()
-                        self.write_trap(Trap("R0015", "uncaught exception",
-                                             sig.frames, sig.total_frames))
-                        os._exit(101)
+                        self.detached_trap(sig)
                 finally:
                     self.tls.current_task = None
 
@@ -14006,7 +14519,10 @@ class Evaluator:
             vals[0].join()
             return None
         if name == "detach":
-            vals[0].detach()
+            sig = vals[0].detach()
+            if sig is not None:
+                # The child already ended with an uncaught exception.
+                self.detached_trap(sig)
             return None
         if name == "task_cancel":
             ref = vals[0]
@@ -14330,7 +14846,7 @@ def render_diagnostic(path, data, err):
 
 def usage_error(message):
     sys.stderr.buffer.write(
-        f"lang: error: {message}\n{USAGE_LINE}\n".encode("utf-8", "replace")
+        f"aegir: error: {message}\n{USAGE_LINE}\n".encode("utf-8", "replace")
     )
     sys.stderr.buffer.flush()
     return 2
@@ -14530,7 +15046,7 @@ if __name__ == "__main__":
         raise
     except Exception as e:  # pragma: no cover - defensive internal error path
         sys.stderr.buffer.write(
-            f"lang: internal error[E0000]: {e}\n".encode("utf-8", "replace")
+            f"aegir: internal error[E0000]: {e}\n".encode("utf-8", "replace")
         )
         sys.stderr.buffer.flush()
         code = 1

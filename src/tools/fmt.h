@@ -24,7 +24,7 @@ bool aegir_fmt_resolve_width(const char *file_path,
                              int cli_width, int *out_width, char *errbuf,
                              size_t errcap);
 
-/* CLI entry point: lang fmt [files...] [--check] [--stdin] [--json]
+/* CLI entry point: aegir fmt [files...] [--check] [--stdin] [--json]
  * [--line-width=N] [--config <path>] [--no-config]. Returns 0/1/2. */
 int cmd_fmt(int argc, char **argv);
 

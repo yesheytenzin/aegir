@@ -457,7 +457,7 @@ saturating float-to-integer conversions are defined values. `R0001`/`R0002`
 apply only to integer arithmetic and shift counts.
 
 Compile-time errors never produce a trap, and runtime traps never produce a
-compile-time diagnostic. `lang check` never executes code and therefore never
+compile-time diagnostic. `aegir check` never executes code and therefore never
 traps.
 
 ## §04.12 Cast semantics

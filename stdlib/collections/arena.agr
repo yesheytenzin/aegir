@@ -1,0 +1,227 @@
+// @module collections::arena
+// Growable RAII region allocator `Arena` storing `i64` values in an explicit
+// runtime slot buffer.
+//
+// Allocation: `arena_new(0)` allocates no slots; `arena_alloc_i64` grows
+// geometrically (4, 8, 16, ... slots) via `buf_reserve`. Dropping the `Arena`
+// (at scope exit, early return, or via `arena_free`) releases the backing
+// buffer deterministically. No global state; not thread-safe.
+//
+// Stability: stable.
+
+// Growable RAII arena of `i64` slots. Fields are public; prefer the
+// functions below.
+//
+// Stability: stable.
+// @example
+// ```agr
+// i32 main() {
+//     Arena a = arena_new(0);
+//     print_i64(arena_used(&a)); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
+pub struct Arena {
+    buf storage;
+    i64 used;
+    i64 cap;
+}
+
+// Release the arena's backing buffer when the arena is dropped.
+//
+// Stability: stable.
+pub drop Arena {
+    unchecked "invariant: Arena exclusively owns its backing buffer and frees it once on drop" {
+        buf_free(self.storage);
+    }
+}
+
+// Create a new arena with capacity for at least `initial_cap` `i64` slots.
+//
+// Stability: stable.
+// @param initial_cap initial slot capacity (negative is treated as 0)
+// @returns a new empty Arena
+// @panics traps R0013 if allocation fails
+// @cost allocates `max(initial_cap, 0) * 16` bytes when positive; none for 0
+// @example
+// ```agr
+// i32 main() {
+//     Arena a = arena_new(8);
+//     print_i64(arena_cap(&a)); print_nl(); // expect: 8
+//     return 0;
+// }
+// ```
+pub Arena arena_new(i64 initial_cap) {
+    if (initial_cap < 0) {
+        initial_cap = 0;
+    }
+    Arena out = Arena {
+        storage: buf_new(),
+        used: 0,
+        cap: 0
+    };
+    if (initial_cap > 0) {
+        buf_reserve(out.storage, initial_cap);
+        out.cap = initial_cap;
+    }
+    return out;
+}
+
+// Append `value` into the arena, growing if needed, and return its slot index.
+//
+// Stability: stable.
+// @param a arena to allocate from
+// @param value `i64` value to store in the new slot
+// @returns zero-based index of the allocated slot
+// @panics traps R0012 if capacity growth would exceed 2^30 slots;
+//         traps R0013 if allocation fails
+// @cost amortized O(1); may allocate and copy on growth
+// @example
+// ```agr
+// i32 main() {
+//     Arena a = arena_new(0);
+//     i64 idx = arena_alloc_i64(&mut a, 42);
+//     print_i64(idx); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
+pub i64 arena_alloc_i64(&mut Arena a, i64 value) {
+    if (a.used == a.cap) {
+        if (a.cap > 1073741824) {
+            assert(false);
+        }
+        i64 next_cap = a.cap * 2;
+        if (next_cap < 4) {
+            next_cap = 4;
+        }
+        buf_reserve(a.storage, next_cap);
+        a.cap = next_cap;
+    }
+    i64 idx = a.used;
+    slot_store[i64](a.storage, idx, value);
+    a.used = idx + 1;
+    return idx;
+}
+
+// Return the `i64` value stored at slot `idx`.
+//
+// Stability: stable.
+// @param a arena to read
+// @param idx zero-based slot index (must satisfy `0 <= idx < arena_used(a)`)
+// @returns the stored `i64` value
+// @panics traps R0012 if `idx` is negative or `>= arena_used(a)`
+// @cost O(1), no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Arena a = arena_new(0);
+//     i64 idx = arena_alloc_i64(&mut a, 99);
+//     print_i64(arena_get_i64(&a, idx)); print_nl(); // expect: 99
+//     return 0;
+// }
+// ```
+pub i64 arena_get_i64(&Arena a, i64 idx) {
+    if (idx < 0 || idx >= a.used) {
+        assert(false);
+    }
+    return slot_load[i64](a.storage, idx);
+}
+
+// Overwrite the `i64` value stored at slot `idx`.
+//
+// Stability: stable.
+// @param a arena to mutate
+// @param idx zero-based slot index (must satisfy `0 <= idx < arena_used(a)`)
+// @param value replacement `i64` value
+// @panics traps R0012 if `idx` is negative or `>= arena_used(a)`
+// @cost O(1), no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Arena a = arena_new(0);
+//     i64 idx = arena_alloc_i64(&mut a, 1);
+//     arena_set_i64(&mut a, idx, 7);
+//     print_i64(arena_get_i64(&a, idx)); print_nl(); // expect: 7
+//     return 0;
+// }
+// ```
+pub void arena_set_i64(&mut Arena a, i64 idx, i64 value) {
+    if (idx < 0 || idx >= a.used) {
+        assert(false);
+    }
+    slot_store[i64](a.storage, idx, value);
+}
+
+// Number of live allocated slots in the arena.
+//
+// Stability: stable.
+// @param a arena to inspect
+// @returns number of allocated slots
+// @cost O(1), no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Arena a = arena_new(4);
+//     arena_alloc_i64(&mut a, 10);
+//     print_i64(arena_used(&a)); print_nl(); // expect: 1
+//     return 0;
+// }
+// ```
+pub i64 arena_used(&Arena a) {
+    return a.used;
+}
+
+// Current reserved slot capacity of the arena.
+//
+// Stability: stable.
+// @param a arena to inspect
+// @returns reserved slot capacity
+// @cost O(1), no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Arena a = arena_new(4);
+//     print_i64(arena_cap(&a)); print_nl(); // expect: 4
+//     return 0;
+// }
+// ```
+pub i64 arena_cap(&Arena a) {
+    return a.cap;
+}
+
+// Reset the allocated slot count to zero without releasing the backing buffer.
+//
+// Stability: stable.
+// @param a arena to reset
+// @cost O(1), no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Arena a = arena_new(4);
+//     arena_alloc_i64(&mut a, 5);
+//     arena_reset(&mut a);
+//     print_i64(arena_used(&a)); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
+pub void arena_reset(&mut Arena a) {
+    a.used = 0;
+}
+
+// Consume `a` and immediately release its backing buffer via `drop Arena`.
+//
+// Stability: stable.
+// @param a arena to consume and free
+// @cost frees the backing buffer
+// @example
+// ```agr
+// i32 main() {
+//     Arena a = arena_new(4);
+//     arena_alloc_i64(&mut a, 1);
+//     arena_free(a);
+//     print_bool(true); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
+pub void arena_free(Arena a) {
+}

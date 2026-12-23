@@ -12,23 +12,23 @@ and the normative compatibility rules are [`spec/compatibility.md`](compatibilit
 | Aegir language version | `0.6.0-m5` |
 | Specification version (`spec/`) | `0.6.0-m5` |
 | Grammar version (`grammar/grammar.ebnf`) | `0.6.0-m5` |
-| Compiler/CLI version (`lang version`) | `aegir 0.6.0-m5` |
+| Compiler/CLI version (`aegir version`) | `aegir 0.6.0-m5` |
 | Milestone | M5 (maturity) |
 | Feature statuses in `spec/features.toml` | `accepted` (implemented in M5) or `deferred` (not in M5) |
 | Bytecode/IR version | `9` |
 | Runtime ABI version | `6` |
 
-`lang version` MUST print eyactly one line to standard output:
+`aegir version` MUST print eyactly one line to standard output:
 
 ```text
 aegir 0.6.0-m5
 ```
 
-and exit with code 0. `lang version --json` MUST print one deterministic JSON
+and exit with code 0. `aegir version --json` MUST print one deterministic JSON
 line `{"schema_version":1,"version":"0.6.0-m5","compiler":"aegir 0.6.0-m5"}`
 and exit 0. The string is the compiler version; the language and specification
 versions match it for M5. The repo root `VERSION` file is the single source for
-the compiler build (`AEGIR_VERSION`), and `lang version`, this file, the feature
+the compiler build (`AEGIR_VERSION`), and `aegir version`, this file, the feature
 matrix header, grammar header, docs, CHANGELOG, and bootstrap stage0 pin
 (`bootstrap/stage0/VERSION`) are kept in lockstep. There is no separate
 `--version` flag (unknown flags are usage errors, exit 2).
@@ -54,7 +54,7 @@ Versions use `MAJOR.MINOR.PATCH-mN` for pre-1.0 milestone builds:
   intentionally preserves all M0–M4 language syntax and semantics. It adds:
   * **Five bounded runtime builtins** (`fs_read_file`, `fs_write_file`,
     `fs_exists`, `arg_count`, `arg_at`) for the self-hosting bootstrap lane;
-    args after `--` in `lang run` are exposed through `arg_count`/`arg_at`.
+    args after `--` in `aegir run` are exposed through `arg_count`/`arg_at`.
     M5 initially added no keywords/grammar; production safety extends the
     surface, deferred declarations add module-scope and block-scope `const` declarations, the
     float slice adds `f32`/`f64` types and float literals, deferred loop
@@ -91,12 +91,12 @@ Versions use `MAJOR.MINOR.PATCH-mN` for pre-1.0 milestone builds:
   * **Diagnostics/warnings:** `E0347` ("removed or changed syntax") with a
     migration hint for M0–M3 identifiers `for`/`import` reserved in
     `0.5.0-m4`; lint warning `W0200` ("use of deprecated item") with structured
-    fixes driven by `/// @deprecated <since> <replacement>` doc markers.
+    fixes driven by `// @deprecated <since> <replacement>` doc markers.
   * **Deprecation:** the `os_channel_*` stdlib wrappers are deprecated in M5 in
     favor of the existing `chan_*` builtins; they remain accepted and tested
-    for the deprecation window (`lang lint --fix` / `lang fix --rule
+    for the deprecation window (`aegir lint --fix` / `aegir fix --rule
     deprecated-item` migrate mechanically).
-  * **Tooling:** `lang fix`, `lang version --json`, `lang run --json` result
+  * **Tooling:** `aegir fix`, `aegir version --json`, `aegir run --json` result
     envelopes, lint JSON `endLine`/`endCol`/`notes`/`help`, unknown
     command/flag suggestions, deterministic JSON/emission/cache guarantees,
     `make gate` definition-of-done, and the agent evaluation harness.
@@ -132,15 +132,15 @@ Versions use `MAJOR.MINOR.PATCH-mN` for pre-1.0 milestone builds:
   `run --json` / lint JSON field additions, as documented in
   `docs/reference/cli.md` and `spec/tooling.md` §17.
 * Pre-1.0 rule: milestone/minor releases may break with a migration guide and
-  `lang fix` when mechanical; patch releases never break. 1.0+ follows semver
-  (breaking = major, additive = minor, fix = patch). Deprecation cycle, `lang
+  `aegir fix` when mechanical; patch releases never break. 1.0+ follows semver
+  (breaking = major, additive = minor, fix = patch). Deprecation cycle, `aegir
   fix` semantics, compatibility corpus, and stability tiers are normative in
   `spec/compatibility.md` §20 and `docs/reference/stability.md`.
 
 Production-track Phase 1 (M6 safety model) is implemented on top of the
 `0.6.0-m5` language lane in this branch: it adds `?` error propagation, `drop`
 destructors/RAII, move-out of aggregate fields, annotated `unchecked` blocks
-with `lang audit`/waivers, `@repr(c)` layout attributes, exported `extern "C"`
+with `aegir audit`/waivers, `@repr(c)` layout attributes, exported `extern "C"`
 definitions with generated C headers, and `stdlib/sync` RAII guards. The
 version string remains `0.6.0-m5` until the milestone integration bumps the
 lane; diagnostics `E0348`–`E0373`, keywords `drop`/`unchecked`/`const`/`global`/
@@ -204,10 +204,10 @@ unchecked-gated futex-style `atomic_wait`/`atomic_wake_*`
 |---|---|---|
 | `0.1.0-m0` | M0 | Initial normative M0 specification, grammar, CLI reference, diagnostic registry, feature matrix, and documentation. |
 | `0.2.0-m1` | 2026-12-17 | M1: structs and enums with Copy scalar fields/payloads, exhaustive `match` statements, `as` casts, parameter-only shared/mutable references, moves and borrow checking, 17 new diagnostic codes, bytecode v2 with type table and aggregate/reference/cast ops, spec-check/simplicity budgets, updated grammar/docs. |
-| `0.3.0-m2` | 2026-12-17 | M2: verified bytecode/IR v3 with function names/flags and place-stores, native AOT C backend (`lang build`, `lang run --release`, `--emit=c|ir`, `--link`), `librt` runtime ABI, `extern "C"` value-only FFI (E0330), OS-thread concurrency (`spawn`/`Thread`/`chan`/`mutex`/`atomic`, E0331–E0332, R0004–R0005), cheap verified optimizer with identity check elision, fuzzing/property/golden/benchmark/TSan gates, 25 keywords/21 builtins/52 diagnostics/6 traps, updated grammar/spec/docs. |
-| `0.4.0-m3` | 2026-12-18 | M3: contracts (`requires`/`ensures`/`invariant`/`decreases`, E0333, R0006–R0009) with source-located trap stack frames, bytecode v4 line/col tables and `contract_check`, `lang verify` with built-in/external solver, obligation IDs/hashes, waivers, cache, counterexamples, JSON output; `#line`/DWARF debug info and gdb tooling, `-v`/JSON stage timing, JSON diagnostics, security threat model/limits/regression suite, CI/release engineering and mirrored local gates; 29 keywords/58 grammar productions/53 diagnostics/10 traps, updated grammar/spec/docs. |
+| `0.3.0-m2` | 2026-12-17 | M2: verified bytecode/IR v3 with function names/flags and place-stores, native AOT C backend (`aegir build`, `aegir run --release`, `--emit=c|ir`, `--link`), `librt` runtime ABI, `extern "C"` value-only FFI (E0330), OS-thread concurrency (`spawn`/`Thread`/`chan`/`mutex`/`atomic`, E0331–E0332, R0004–R0005), cheap verified optimizer with identity check elision, fuzzing/property/golden/benchmark/TSan gates, 25 keywords/21 builtins/52 diagnostics/6 traps, updated grammar/spec/docs. |
+| `0.4.0-m3` | 2026-12-18 | M3: contracts (`requires`/`ensures`/`invariant`/`decreases`, E0333, R0006–R0009) with source-located trap stack frames, bytecode v4 line/col tables and `contract_check`, `aegir verify` with built-in/external solver, obligation IDs/hashes, waivers, cache, counterexamples, JSON output; `#line`/DWARF debug info and gdb tooling, `-v`/JSON stage timing, JSON diagnostics, security threat model/limits/regression suite, CI/release engineering and mirrored local gates; 29 keywords/58 grammar productions/53 diagnostics/10 traps, updated grammar/spec/docs. |
 | `0.5.0-m4` | 2026-12-18 | M4: modules/imports and package loader, prelude `Option`/`Result`, arrays/indexing, `for`, string builtins, `assert`, `buf`/slot primitives, generics, nested aggregates, E0340–E0346, R0010–R0013; in-language stdlib (`core`, `io`, `math`, `os`, `testing`, `text::string`, `collections::{vec,map,set}`); tools `fmt`/`lint`/`doc`/`test`/`lsp`/`bench` and package commands (`add`/`remove`/`update`/`tree`/`fetch`/`vendor`) with manifest/lock/vendor/offline and content-addressed build cache; lint warnings W0101–W0106/W0199; tree-sitter grammar + editor configs; examples/benchmarks/docs/CI updates; 31 keywords/63 grammar productions/34 builtins/60 diagnostics/14 traps/7 warnings. |
-| `0.6.0-m5` | 2026-12-18 | M5: stability policy (`docs/reference/stability.md`, `spec/compatibility.md`), deprecation marker/`W0200`/`E0347`, `lang fix` codemods, compatibility corpus, migration 0.6.0-m5; agent ergonomics (uniform JSON diagnostics, `version`/`run --json` envelopes, determinism/suggestions/agent harness, complexity report); community/process docs/templates and tested onboarding; five file/arg builtins (39 total), bytecode v6/ABI 4; real self-hosting subset compiler `bootstrap/` with pinned stage0, stage1/stage2/stage3 fixpoint equality, dual stdlib subset, parity tests, and retirement criteria (`spec/bootstrap.md`); production-track M6 additions on the same `0.6.0-m5` lane (safety/declarations/loops/interpolation, goto/labels, static-dispatch traits/bounds, static `fn` parameters and typed exceptions, slices/pointers, module privacy, registry protocol, and the concurrency extension: generic payload handles, explicit atomic orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks with cancellation, unchecked-gated wait/wake; the error-values completion slice adds first-class function values/lambdas/closures, generic traits/`From` conversion, Option/custom `?`, cross-thread exception propagation/backtraces, `lambda_expr`, and `E0409`–`E0411`): 51 keywords, 102 grammar productions (including match expressions/guards, loop forms, interpolation/format_spec, defer_stmt, global_decl, goto/labels, trait/impl declarations, bounds, method calls, function_type, lambda_expr, throw_stmt/try_stmt, scope_stmt/select_stmt/select_arm, and in-place slice/pointer/handle type_args/spawn async forms), 82 builtins, 100 compile diagnostics (E0348–E0441 including E0409–E0411 and E0419–E0441), 16 traps, 8 warnings, 22 prelude items, 331 feature rows (328 accepted / 3 deferred), bytecode v9, runtime ABI 7; string interpolation/format specifiers are accepted (`{expr:spec}` with align/sign/zero/width/precision/radix/notation, `R0013` bounds) and uncaught `R0015` reports structured throw-site backtraces. |
+| `0.6.0-m5` | 2026-12-18 | M5: stability policy (`docs/reference/stability.md`, `spec/compatibility.md`), deprecation marker/`W0200`/`E0347`, `aegir fix` codemods, compatibility corpus, migration 0.6.0-m5; agent ergonomics (uniform JSON diagnostics, `version`/`run --json` envelopes, determinism/suggestions/agent harness, complexity report); community/process docs/templates and tested onboarding; five file/arg builtins (39 total), bytecode v6/ABI 4; real self-hosting subset compiler `bootstrap/` with pinned stage0, stage1/stage2/stage3 fixpoint equality, dual stdlib subset, parity tests, and retirement criteria (`spec/bootstrap.md`); production-track M6 additions on the same `0.6.0-m5` lane (safety/declarations/loops/interpolation, goto/labels, static-dispatch traits/bounds, static `fn` parameters and typed exceptions, slices/pointers, module privacy, registry protocol, and the concurrency extension: generic payload handles, explicit atomic orderings/fences, channel `select`, scoped threads, FIFO M:N async tasks with cancellation, unchecked-gated wait/wake; the error-values completion slice adds first-class function values/lambdas/closures, generic traits/`From` conversion, Option/custom `?`, cross-thread exception propagation/backtraces, `lambda_expr`, and `E0409`–`E0411`): 51 keywords, 102 grammar productions (including match expressions/guards, loop forms, interpolation/format_spec, defer_stmt, global_decl, goto/labels, trait/impl declarations, bounds, method calls, function_type, lambda_expr, throw_stmt/try_stmt, scope_stmt/select_stmt/select_arm, and in-place slice/pointer/handle type_args/spawn async forms), 82 builtins, 100 compile diagnostics (E0348–E0441 including E0409–E0411 and E0419–E0441), 16 traps, 8 warnings, 22 prelude items, 331 feature rows (328 accepted / 3 deferred), bytecode v9, runtime ABI 7; string interpolation/format specifiers are accepted (`{expr:spec}` with align/sign/zero/width/precision/radix/notation, `R0013` bounds) and uncaught `R0015` reports structured throw-site backtraces. |
 
 ## §V.5 Section numbering stability
 

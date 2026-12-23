@@ -455,24 +455,59 @@ static void *vm_raw_lookup(uint64_t addr, void **out_base, int64_t *out_index) {
     return found ? (void *)1 : NULL;
 }
 
-static void *vm_raw_addr_of(const Value *pv, TrapCode *trap) {
+static void *vm_raw_check_access(const Value *pv, size_t access_bytes,
+                                 bool allow_end, TrapCode *trap) {
+    VmRawRegion *r;
     uintptr_t base;
     uint64_t off;
+    void *result = NULL;
     if (pv->v.ptr.raw_base == NULL) {
+        *trap = VM_TRAP_R0014;
+        return NULL;
+    }
+    if (pv->v.ptr.index < 0) {
+        *trap = VM_TRAP_R0010;
+        return NULL;
+    }
+    if (pv->v.ptr.index > INT64_MAX / 8) {
+        *trap = VM_TRAP_R0002;
+        return NULL;
+    }
+    off = (uint64_t)pv->v.ptr.index * 8u;
+    (void)pthread_mutex_lock(&vm_raw_mu);
+    for (r = vm_raw_regions; r != NULL; r = r->next) {
+        if (r->base == pv->v.ptr.raw_base) {
+            break;
+        }
+    }
+    if (r == NULL) {
+        (void)pthread_mutex_unlock(&vm_raw_mu);
         *trap = VM_TRAP_R0000;
         return NULL;
     }
-    if (pv->v.ptr.index > INT64_MAX / 8 || pv->v.ptr.index < INT64_MIN / 8) {
-        *trap = VM_TRAP_R0002;
-        return NULL;
+    if (allow_end) {
+        if (off > (uint64_t)r->size) {
+            (void)pthread_mutex_unlock(&vm_raw_mu);
+            *trap = VM_TRAP_R0010;
+            return NULL;
+        }
+    } else {
+        if ((uint64_t)access_bytes > (uint64_t)r->size ||
+            off > (uint64_t)r->size - (uint64_t)access_bytes) {
+            (void)pthread_mutex_unlock(&vm_raw_mu);
+            *trap = VM_TRAP_R0010;
+            return NULL;
+        }
     }
-    off = (uint64_t)(pv->v.ptr.index * 8);
-    base = (uintptr_t)pv->v.ptr.raw_base;
+    base = (uintptr_t)r->base;
     if (off > (uint64_t)(UINTPTR_MAX - base)) {
+        (void)pthread_mutex_unlock(&vm_raw_mu);
         *trap = VM_TRAP_R0002;
         return NULL;
     }
-    return (void *)(base + (uintptr_t)off);
+    result = (void *)(base + (uintptr_t)off);
+    (void)pthread_mutex_unlock(&vm_raw_mu);
+    return result;
 }
 
 static Value *vm_alloc_slice_items(VmState *vm, uint64_t count,
@@ -1238,7 +1273,10 @@ static bool vm_do_builtin(VmState *vm, const Frame *fr, uint32_t bid,
                 *trap = VM_TRAP_R0000;
                 return false;
             }
-            (void)vm_raw_unregister(args[0].v.ptr.raw_base);
+            if (!vm_raw_unregister(args[0].v.ptr.raw_base)) {
+                *trap = VM_TRAP_R0000;
+                return false;
+            }
             rt_raw_free(args[0].v.ptr.raw_base);
             return true;
         }
@@ -1251,7 +1289,7 @@ static bool vm_do_builtin(VmState *vm, const Frame *fr, uint32_t bid,
     case BI_PTR_ADDR: {
         uint64_t addr = 0;
         if (args[0].v.ptr.raw_base != NULL) {
-            void *ap = vm_raw_addr_of(&args[0], trap);
+            void *ap = vm_raw_check_access(&args[0], 0u, true, trap);
             if (ap == NULL) {
                 return false;
             }
@@ -1288,7 +1326,7 @@ static bool vm_do_builtin(VmState *vm, const Frame *fr, uint32_t bid,
             }
             return false;
         }
-        ap = vm_raw_addr_of(&args[0], trap);
+        ap = vm_raw_check_access(&args[0], sizeof(int64_t), false, trap);
         if (ap == NULL) {
             return false;
         }
@@ -3596,7 +3634,8 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
                        td->kind == (uint32_t)TY_PTR_MUT) {
                 if (val.v.ptr.raw_base != NULL) {
                     int64_t rawv = 0;
-                    Value *ap = vm_raw_addr_of(&val, &trap);
+                    Value *ap = vm_raw_check_access(&val, sizeof(int64_t),
+                                                    false, &trap);
                     if (ap == NULL) {
                         goto finish;
                     }
@@ -3641,7 +3680,8 @@ static VmResult vm_exec(VmState *vmp, bool require_i32) {
                 *rv.v.ref = val;
             } else if (td->kind == (uint32_t)TY_PTR_MUT) {
                 if (rv.v.ptr.raw_base != NULL) {
-                    Value *ap = vm_raw_addr_of(&rv, &trap);
+                    Value *ap = vm_raw_check_access(&rv, sizeof(int64_t),
+                                                    false, &trap);
                     if (ap == NULL) {
                         goto finish;
                     }

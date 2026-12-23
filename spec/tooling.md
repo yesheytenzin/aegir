@@ -1,14 +1,14 @@
 # Aegir M5 — Tooling Command Contracts
 
-This section defines the `lang` subcommands added in M4. All commands use the
+This section defines the `aegir` subcommands added in M4. All commands use the
 common CLI rules in §08.4/§08.8 and `docs/reference/cli.md`: stdout carries
 success/structured output, stderr carries human diagnostics, exit codes are
 0 success, 1 compile/lint/doc/test/format-check failure, 2 usage/environment
 error, and 101 is reserved for runtime traps in executed programs.
 
-## §17.1 `lang fmt`
+## §17.1 `aegir fmt`
 
-`lang fmt [files...] [--check] [--stdin] [--json] [--line-width=N]
+`aegir fmt [files...] [--check] [--stdin] [--json] [--line-width=N]
 [--config <path>] [--no-config]` formats source files to the canonical style
 of `spec/style.md`.
 
@@ -32,7 +32,7 @@ of `spec/style.md`.
   config-file loading (`--config` with `--no-config` is exit 2). Precedence
   is defaults (100) < config `line_width` < `$LANG_FMT_LINE_WIDTH` <
   `--line-width=N`. Configuration is validated for every input before any
-  file is read or written; config errors print `lang: error: <message>` to
+  file is read or written; config errors print `aegir: error: <message>` to
   stderr (no JSON) and exit 2. The canonical style (indentation, LF, spacing,
   comments) is not configurable; only the line width may vary.
 * Parse/lex errors are reported with the normal diagnostic format (or JSON
@@ -49,11 +49,11 @@ of `spec/style.md`.
   LSP resolves `lang.fmt.toml` from the document path and returns no edits
   (logging the error) when the config is invalid.
 
-## §17.2 `lang lint`
+## §17.2 `aegir lint`
 
-`lang lint <files...> [--json] [--fix] [--allow W####] [--deny W####]`
+`aegir lint <files...> [--json] [--fix] [--allow W####] [--deny W####]`
 runs typed-AST lint rules on compiled programs (with imports/prelude checked
-and imports resolved the same way as `lang check`). A code that fails to load
+and imports resolved the same way as `aegir check`). A code that fails to load
 or check reports its compile diagnostic and exits 1; unreadable files exit 2.
 
 Rules (warning codes registered in §09.6 of `spec/diagnostics.md`):
@@ -87,13 +87,14 @@ Rules (warning codes registered in §09.6 of `spec/diagnostics.md`):
   findings for fixed files and exits 0 when fixes succeed; fixed code must
   still parse/check. Files without fixes are left unchanged.
 
-## §17.3 `lang doc`
+## §17.3 `aegir doc`
 
-`lang doc [check|build] [--check] [--build] [--json]` reads all
+`aegir doc [check|build] [--check] [--build] [--json]` reads all
 `stdlib/**/*.agr` sources, validates their doc comments, and generates
 `docs/reference/stdlib/*.md` (module ids map `::` to directory separators).
 
-* Every public declaration (function/struct/enum) must have a `///` doc block
+* Every public declaration (function/struct/enum) must have a `//` doc block
+  directly above it
   with a non-empty summary and an `@example` containing a fenced `agr` block;
   every parameter needs `@param <name> ...`; non-void functions need
   `@returns ...`; other documented tags are `@panics`, `@cost`, `@module`
@@ -105,14 +106,14 @@ Rules (warning codes registered in §09.6 of `spec/diagnostics.md`):
 * `--json` prints `{"schema_version":1,"ok":bool,"modules":N,"errors":N,
   "files":["module",...]}` on stdout; human success prints
   `doc: OK (<N> modules)`.
-* Doc examples are executable: `lang test --docs` collects fenced `agr`
+* Doc examples are executable: `aegir test --docs` collects fenced `agr`
   blocks from `docs/**/*.md` and `README.md` (and generated stdlib docs),
   including `// expect:`/`// expect-error:` directives and adjacent
   `Expected output:` fenced text blocks.
 
-## §17.4 `lang test`
+## §17.4 `aegir test`
 
-`lang test [paths...] [-run <regex>] [--docs] [--json] [--native]` runs
+`aegir test [paths...] [-run <regex>] [--docs] [--json] [--native]` runs
 self-describing `.agr` tests and doc examples.
 
 * With no paths, discovers `.agr` files recursively under `tests/conformance`,
@@ -126,12 +127,12 @@ self-describing `.agr` tests and doc examples.
   `test.agr` so relative paths are deterministic), with `// expect`,
   `// expect-exit`, `// expect-error`, `// expect-error-span`,
   `// expect-stderr`, `// expect-lint`, and `// no_run` directives parsed as
-  in §00.8. Valid tests run via `lang run` and compare stdout, stderr, exit
-  code; invalid tests run `lang check` and compare the diagnostic code/span;
-  `expect-lint` tests run `lang lint` and require exit 1 with the named
-  `W####` diagnostic. `lang test --native` also runs the native `--release`
+  in §00.8. Valid tests run via `aegir run` and compare stdout, stderr, exit
+  code; invalid tests run `aegir check` and compare the diagnostic code/span;
+  `expect-lint` tests run `aegir lint` and require exit 1 with the named
+  `W####` diagnostic. `aegir test --native` also runs the native `--release`
   path for valid tests and compares stdout/stderr/exit code.
-  `--native` additionally builds/runs `lang run --release` and compares
+  `--native` additionally builds/runs `aegir run --release` and compares
   stdout/stderr/exit.
 * Per-test timeout defaults to 20,000 ms and is overridden by
   `$LANG_TEST_TIMEOUT_MS`; timed-out tests fail deterministically. A test
@@ -142,9 +143,9 @@ self-describing `.agr` tests and doc examples.
   `{"schema_version":1,"tests":[{"name":...,"status":"pass"|"fail"|"skip",
   "reason":...}],"passed":N,"failed":M,"skipped":K,"ok":bool}`.
 
-## §17.5 `lang lsp`
+## §17.5 `aegir lsp`
 
-`lang lsp [--stdio]` implements the Language Server Protocol (JSON-RPC 2.0)
+`aegir lsp [--stdio]` implements the Language Server Protocol (JSON-RPC 2.0)
 over stdin/stdout with `Content-Length` framing. It uses the compiler's public
 in-memory front end (`aegir_compile_load_text`) and never shells out.
 
@@ -163,6 +164,8 @@ in-memory front end (`aegir_compile_load_text`) and never shells out.
   on every open/change with `textDocument/publishDiagnostics` matching the
   compiler diagnostic (code, base message + detail, severity 1) at UTF-16
   line/character ranges (0-based), using `path`/`file://` URI normalization.
+  A document without `main` is checked as a library, so a missing `main`
+  (`E0315`) is reported only by commands that need an entry point.
   Incomplete/malformed source must never crash the server; it publishes the
   compile diagnostic or an empty array.
 * Positions in all LSP requests/results are UTF-16 code-unit based (lines
@@ -183,11 +186,11 @@ in-memory front end (`aegir_compile_load_text`) and never shells out.
 * Requests/responses use deterministic compact JSON; cancellation and
   malformed requests are handled without stdout pollution.
 
-## §17.6 `lang bench`
+## §17.6 `aegir bench`
 
-`lang bench [--check] [--strict] [--compile] [--iterations N] [--json] [--out <path>]`
+`aegir bench [--check] [--strict] [--compile] [--iterations N] [--json] [--out <path>]`
 runs the repository benchmark runner (`tools/bench/run_bench.py`) with the
-invoking `lang` binary. It builds each `benchmarks/<name>/bench.agr` at `-O2`,
+invoking `aegir` binary. It builds each `benchmarks/<name>/bench.agr` at `-O2`,
 compiles the C and Rust baselines on runtime-opaque inputs, verifies expected
 stdout, and times interleaved rounds (medians plus per-run standard
 deviations). `--check` enforces
@@ -204,7 +207,7 @@ budget/tolerance/benchmark failure, 2 usage or missing tools. `make bench`
 invokes the same script plus `--lang --check --compile`; `make bench-strict`
 adds `--strict` and is run by `make gate` and CI.
 
-`lang version` and `lang --help` are defined in §12.1/`docs/reference/cli.md`;
+`aegir version` and `aegir --help` are defined in §12.1/`docs/reference/cli.md`;
 `--version` remains a usage error (exit 2). Color handling: `--color=auto|
 always|never`, `--no-color`, and `NO_COLOR` are accepted globally; `auto`
 emits ANSI only when stderr/stdout is a TTY and `NO_COLOR` is unset; current
@@ -213,10 +216,10 @@ diagnostics are already plain text and never fail under any color mode.
 single-diagnostic pipeline (must be a positive integer; usage error otherwise;
 the compiler still emits at most one diagnostic per invocation).
 
-## §17.7 `lang fix`
+## §17.7 `aegir fix`
 
-`lang fix [files...] [--rule <name>] [--check] [--json] [--write]` applies
-deterministic codemod/migration rules shared with `lang lint`'s structured
+`aegir fix [files...] [--rule <name>] [--check] [--json] [--write]` applies
+deterministic codemod/migration rules shared with `aegir lint`'s structured
 fixes (registered warnings `W0102` unreachable statement, `W0104` redundant
 cast, and `W0200` deprecated item). Rules are selected by name
 (`unreachable-statement`, `redundant-cast`, `deprecated-item`) through
@@ -243,10 +246,10 @@ deterministic order and writes are atomic (temp+rename).
   "endCol":N}],"notes":[],"help":"see docs/reference/errors.md#<code>"}`
   (byte offsets; 1-based line/column). Lint uses the same fields with
   `severity: "warning"|"error"` for `W####`, plus `fix:{start,end,text}` where
-  safe; `--fix`/`lang fix` apply those fixes atomically. `lang version
+  safe; `--fix`/`aegir fix` apply those fixes atomically. `aegir version
   --json` emits `{"schema_version":1,"version":"<version>",
   "compiler":"aegir <version>"}`.
-* `lang run --json` captures program stdout/stderr into a deterministic
+* `aegir run --json` captures program stdout/stderr into a deterministic
   envelope on stdout: `{"schema_version":1,"diagnostics":[],"exit_code":N,
   "ok":bool,"trapped":bool,"stdout":"...","stderr":"..."}` (compile errors use
   the diagnostics object). `run` without `--json` keeps raw program output.
@@ -260,9 +263,9 @@ deterministic order and writes are atomic (temp+rename).
   suggestions/emission determinism/cache equivalence/timeouts and tracks
   mistake categories from `.agents/skills/learn-from-mistakes/lessons.md`.
 
-## §17.9 `lang audit` (unchecked site report and waiver validation)
+## §17.9 `aegir audit` (unchecked site report and waiver validation)
 
-`lang audit [paths...] [--json] [--waivers <path>]` scans `.agr` files under
+`aegir audit [paths...] [--json] [--waivers <path>]` scans `.agr` files under
 each path (recursively for directories, sorted deterministically; default
 path is the current directory) using the lexer, and reports every
 `unchecked "annotation"` boundary site. It does not require a `main` function
@@ -287,12 +290,12 @@ and does not modify files.
   by `unchecked report: sites=N annotated=A waived=W invalid=I ok=bool`.
 * **JSON output:** one deterministic line on stdout:
   `{"schema_version":1,"sites":[{"path":"...","line":N,"col":N,"kind":"annotation"|"waiver"|"missing-waiver"|"invalid","annotation":"...","waiver":"<id>"|null,"ok":bool},...],"count":N,"annotated":A,"waived":W,"invalid":I,"ok":bool}`.
-  `lang audit --help` prints its usage line and exits 0; unknown options are
+  `aegir audit --help` prints its usage line and exits 0; unknown options are
   usage errors (exit 2).
 
 ## §17.10 Proof-carrying IR certificate (`--emit=proof`)
 
-`lang build <file.agr> --emit=proof [-O0..-O3] [--no-check-elision]` runs the
+`aegir build <file.agr> --emit=proof [-O0..-O3] [--no-check-elision]` runs the
 normal frontend, lowering, verified optimizer pipeline, and final `bc_verify`
 (including proof re-verification; unproven or forged check elision still fails
 with internal `E0000`), then writes one deterministic JSON value plus newline
@@ -336,7 +339,7 @@ optimized CFG/SSA after SSA constant propagation/dead-store elimination).
 
 ## §17.11 Native build cache (single-file object cache)
 
-Non-package `lang build`/`lang run --release` invocations (an `.agr` input
+Non-package `aegir build`/`aegir run --release` invocations (an `.agr` input
 with no `lang.toml`) use a content-addressed native **object** cache when
 `--emit` is unset and `--no-cache` is not given. Package builds continue to
 use the executable cache in §15.4 of `spec/packages.md`.

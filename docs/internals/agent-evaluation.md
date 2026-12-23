@@ -19,10 +19,10 @@ checkable with one command. Normative requirements are in `spec/tooling.md`
   "fix"?}` shared by check/build/run/verify/lint/fix/fmt parse errors; lint
   adds structured `fix:{start,end,text}`; fixed code compiles and is
   behavior-preserving.
-* **Safe checks:** `--check`/dry-run modes never mutate; `lang fix` preflights
+* **Safe checks:** `--check`/dry-run modes never mutate; `aegir fix` preflights
   all inputs so errors never cause partial writes; atomic temp+rename writes;
   test timeouts kill children; unknown commands/flags suggest near matches.
-* **`lang run --json`:** returns a deterministic envelope with captured
+* **`aegir run --json`:** returns a deterministic envelope with captured
   `stdout`/`stderr`, `exit_code`, `trapped`, `ok`, and empty `diagnostics` on
   success; compile errors use the diagnostics object.
 * **Bootstrap:** `make bootstrap selfhost-test` is deterministic, offline,

@@ -665,7 +665,8 @@ static void doc_analyze(Doc *d) {
                                          &d->diag, &err_no, true);
         if (rc == 0) {
             d->have_comp = true;
-            if (aegir_compile_check(&d->comp, &d->diag) != 0) {
+            /* An open file may be a library: only building needs `main`. */
+            if (aegir_compile_check_library(&d->comp, &d->diag) != 0) {
                 d->has_diag = true;
             }
         } else if (rc == 1) {
@@ -1207,12 +1208,11 @@ static void doc_comment_for_offset(const AegirCompile *c, size_t offset,
             /* previous line is [ls, le); if text[cur-1]=='\n' then cur-1 is newline, so previous line ends at cur-1 */
             p = ls;
             while (p < le && (text[p] == ' ' || text[p] == '\t')) p++;
-            if (le - p < 3 || text[p] != '/' || text[p + 1] != '/' ||
-                text[p + 2] != '/') {
+            if (le - p < 2 || text[p] != '/' || text[p + 1] != '/') {
                 break;
             }
-            lines[count] = text + p + 3;
-            lens[count] = le - (p + 3);
+            lines[count] = text + p + 2;
+            lens[count] = le - (p + 2);
             count++;
             cur = ls;
         }
@@ -3902,12 +3902,12 @@ int cmd_lsp(int argc, char **argv) {
     (void)argv;
     for (; i < argc; i++) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            printf("usage: lang lsp [--stdio] -- JSON-RPC 2.0 language server "
+            printf("usage: aegir lsp [--stdio] -- JSON-RPC 2.0 language server "
                    "over stdio\n");
             return 0;
         }
         if (strcmp(argv[i], "--stdio") == 0) continue;
-        fprintf(stderr, "lang: error: unknown lsp option '%s'\n", argv[i]);
+        fprintf(stderr, "aegir: error: unknown lsp option '%s'\n", argv[i]);
         return 2;
     }
     memset(&l, 0, sizeof(l));

@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-LANG = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "build/release/lang").resolve())
+LANG = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "build/release/aegir").resolve())
 PASS = 0
 FAIL = 0
 EXPECTED = "11\n73\n73\n"
@@ -100,6 +100,50 @@ def make_fixture(root: pathlib.Path) -> pathlib.Path:
           "    return 0;\n"
           "}\n")
     return app
+
+
+def make_drop_fixture(root: pathlib.Path) -> pathlib.Path:
+    """Destructor glue for types that live in another package or the prelude."""
+    lib = root / "lib"
+    write(lib / "lang.toml", 'name = "lib"\nversion = "0.1.0"\n')
+    write(lib / "lib.agr",
+          "pub struct Res { i32 id; }\n"
+          "drop Res {\n    print_i32(self.id);\n    print_nl();\n}\n\n"
+          "pub struct Box[T] { T v; }\n"
+          "drop[T] Box[T] {\n    print_i32(100);\n    print_nl();\n}\n\n"
+          "pub struct Pair { Res a; Res b; }\n\n"
+          "pub Pair lib_pair(i32 n) {\n"
+          "    return Pair { a: Res { id: n }, b: Res { id: n + 1 } };\n"
+          "}\n")
+    app = root / "app"
+    write(app / "lang.toml",
+          'name = "app"\nversion = "0.1.0"\nentry = "main.agr"\n\n'
+          '[dependencies]\nlib = { path = "../lib" }\n')
+    write(app / "main.agr",
+          "import lib;\n\n"
+          "i32 main() {\n"
+          "    Pair _p = lib_pair(1);\n"
+          "    Option[Box[Res]] _o = Option[Box[Res]]::Some(Box[Res] {\n"
+          "        v: Res { id: 3 }\n"
+          "    });\n"
+          "    return 0;\n"
+          "}\n")
+    return app
+
+
+def check_drop_glue(td: pathlib.Path, have_clang: bool) -> None:
+    app = make_drop_fixture(td / "drop-fixture")
+    r = run([LANG, "update"], cwd=app)
+    check("drop_glue_update", r.returncode == 0, r.stderr)
+    modes = [("default", []), ("lto", ["--lto"])]
+    if have_clang:
+        modes.append(("llvm_lto", ["--lto", "--backend=llvm"]))
+    for name, flags in modes:
+        out = td / f"drop-{name}.bin"
+        r = run([LANG, "build", "--no-cache", *flags, "-o", str(out)], cwd=app)
+        rr = run([str(out)]) if r.returncode == 0 else r
+        check(f"drop_glue_{name}", rr.returncode == 0
+              and rr.stdout == "100\n3\n2\n1\n", repr(rr.stdout) + rr.stderr)
 
 
 def main() -> int:
@@ -261,6 +305,7 @@ def main() -> int:
                   and len(list(llvm_cache.glob("*.bin"))) == 1, r2.stderr)
         else:
             print("SKIP pkglto/llvm_lto (clang unavailable)")
+        check_drop_glue(td, real_clang is not None)
 
     print(f"pkglto: {PASS} passed, {FAIL} failed")
     return 0 if FAIL == 0 else 1

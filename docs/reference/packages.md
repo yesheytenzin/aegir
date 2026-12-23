@@ -6,7 +6,7 @@ Normative details are in [`spec/packages.md`](../../spec/packages.md) §15 and
 A package is a directory containing `lang.toml`; single-file programs need no
 manifest. M5 supports path dependencies, optional features, a `compiler`
 version constraint (`>=0.6.0` etc.), deterministic `lang.lock`, `--locked`,
-`--offline`, `lang add/remove/update/tree/fetch/vendor`, vendored dependency
+`--offline`, `aegir add/remove/update/tree/fetch/vendor`, vendored dependency
 checksums, and a content-addressed native build cache (`LANG_CACHE`,
 `--no-cache`). No build scripts, git/registry fetching, or network access exist
 in M5.

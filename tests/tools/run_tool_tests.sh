@@ -5,7 +5,7 @@
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
-LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/lang}}
+LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/aegir}}
 PYTHON=${PYTHON:-python3}
 cd "$ROOT"
 LANG_BIN=$(CDPATH= cd -- "$(dirname -- "$LANG_BIN")" && pwd)/$(basename "$LANG_BIN")
@@ -39,11 +39,11 @@ for sub in fmt lint doc test bench lsp; do
 done
 for sub in fmt lint doc test; do
     "$LANG_BIN" "$sub" --help > "$TMP/out" 2>/dev/null
-    if grep -q "usage: lang $sub" "$TMP/out"; then :; else fail "help-usage-$sub" "$(cat "$TMP/out")"; fi
+    if grep -q "usage: aegir $sub" "$TMP/out"; then :; else fail "help-usage-$sub" "$(cat "$TMP/out")"; fi
 done
 
 check_rc audit-help 0 "$LANG_BIN" audit --help
-if grep -q "usage: lang audit" "$TMP/out"; then pass audit-help-usage; else fail audit-help-usage "$(cat "$TMP/out")"; fi
+if grep -q "usage: aegir audit" "$TMP/out"; then pass audit-help-usage; else fail audit-help-usage "$(cat "$TMP/out")"; fi
 check_rc audit-stdlib 0 "$LANG_BIN" audit stdlib/collections/vec.agr --json
 "$PYTHON" - "$TMP/out" <<'PY' && pass audit-stdlib-json || fail audit-stdlib-json "$(cat "$TMP/out")"
 import json,sys
@@ -109,15 +109,16 @@ check_rc audit-stdlib-all 0 "$LANG_BIN" audit stdlib --json
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["schema_version"] == 1 and d["ok"] is True
-assert d["count"] == 11 and d["annotated"] == 10 and d["waived"] == 1 and d["invalid"] == 0
+assert d["count"] == 12 and d["annotated"] == 11 and d["waived"] == 1 and d["invalid"] == 0
 sites = {(s["path"].split("stdlib/")[-1], s["kind"], s["waiver"]) for s in d["sites"]}
+assert ("collections/arena.agr", "annotation", None) in sites
 assert ("collections/vec.agr", "waiver", "stdlib-vec-free-001") in sites
 assert ("collections/map.agr", "annotation", None) in sites
 assert ("collections/set.agr", "annotation", None) in sites
 assert ("collections/lockfree.agr", "annotation", None) in sites
 PY
 check_rc audit-stdlib-text 0 "$LANG_BIN" audit stdlib
-if grep -q "unchecked report: sites=11 annotated=10 waived=1 invalid=0 ok=true" "$TMP/out"; then pass audit-stdlib-text-report; else fail audit-stdlib-text-report "$(cat "$TMP/out")"; fi
+if grep -q "unchecked report: sites=12 annotated=11 waived=1 invalid=0 ok=true" "$TMP/out"; then pass audit-stdlib-text-report; else fail audit-stdlib-text-report "$(cat "$TMP/out")"; fi
 "$LANG_BIN" audit stdlib --json > "$TMP/audit1.json"
 "$LANG_BIN" audit stdlib --json > "$TMP/audit2.json"
 if cmp -s "$TMP/audit1.json" "$TMP/audit2.json"; then pass audit-stdlib-deterministic; else fail audit-stdlib-deterministic; fi
@@ -1258,14 +1259,14 @@ check_rc doc-json 0 "$LANG_BIN" doc --check --json
 "$PYTHON" - "$TMP/out" <<'PY' && pass doc-json-schema || fail doc-json-schema
 import json,sys
 d=json.load(open(sys.argv[1]))
-assert d["schema_version"]==1 and d["ok"] is True and d["modules"]==12
+assert d["schema_version"]==1 and d["ok"] is True and d["modules"]==13
 PY
 check_rc doc-build-tmp 0 env AEGIR_DOCS_DIR="$TMP/docs" "$LANG_BIN" doc build
 if diff -r "$TMP/docs" docs/reference/stdlib >/dev/null 2>&1; then pass doc-no-drift; else fail doc-no-drift; fi
 mkdir -p "$TMP/badstdlib/foo"
 cat > "$TMP/badstdlib/foo/mod.agr" <<'AGR'
-/// @module foo
-/// Missing example function.
+// @module foo
+// Missing example function.
 i32 foo_value() {
     return 1;
 }
@@ -1653,6 +1654,80 @@ if cmp -s "$TMP/ffi1.h" "$TMP/ffi2.h" && \
     pass ffi-header-deterministic
 else
     fail ffi-header-deterministic "$(head -5 "$TMP/ffi1.h")"
+fi
+
+# ---------------- proof-certificate verifier and Lean 4 exporters ----------------
+check_rc proof-emit-o2 0 "$LANG_BIN" build --emit=proof -O2 tests/golden/inputs/optimizer_checks.agr
+cp "$TMP/out" "$TMP/proof_cert.json"
+check_rc proof-check-ok 0 "$LANG_BIN" build --check-proof "$TMP/proof_cert.json" -O2 tests/golden/inputs/optimizer_checks.agr
+if grep -q "proof-certificate: OK" "$TMP/out"; then pass proof-check-text; else fail proof-check-text "$(cat "$TMP/out")"; fi
+check_rc proof-check-json-ok 0 "$LANG_BIN" build --check-proof "$TMP/proof_cert.json" -O2 --json tests/golden/inputs/optimizer_checks.agr
+"$PYTHON" - "$TMP/out" <<'PY' && pass proof-check-json || fail proof-check-json "$(cat "$TMP/out")"
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d["schema_version"] == 1 and d["ok"] is True and d["proof_verified"] is True
+PY
+"$PYTHON" - "$TMP/proof_cert.json" "$TMP/proof_cert_bad.json" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+assert '"ir_sha256":"' in s
+idx = s.index('"ir_sha256":"') + len('"ir_sha256":"')
+rep = '1' if s[idx] == '0' else '0'
+open(sys.argv[2], "w").write(s[:idx] + rep + s[idx+1:])
+PY
+check_rc proof-check-tampered 1 "$LANG_BIN" build --check-proof "$TMP/proof_cert_bad.json" -O2 tests/golden/inputs/optimizer_checks.agr
+check_rc proof-check-bad-opt 1 "$LANG_BIN" build --check-proof "$TMP/proof_cert.json" -O0 tests/golden/inputs/optimizer_checks.agr
+check_rc proof-check-emit-conflict 2 "$LANG_BIN" build --check-proof "$TMP/proof_cert.json" --emit=ir tests/golden/inputs/optimizer_checks.agr
+check_rc proof-lean-emit-1 0 env CC=/bin/false "$LANG_BIN" build --emit=proof-lean -O2 tests/golden/inputs/optimizer_checks.agr
+cp "$TMP/out" "$TMP/proof1.lean"
+check_rc proof-lean-emit-2 0 env CC=/bin/false "$LANG_BIN" build --emit=proof-lean -O2 tests/golden/inputs/optimizer_checks.agr
+if cmp -s "$TMP/proof1.lean" "$TMP/out" && \
+   grep -q "namespace Aegir.Generated.ProofCert" "$TMP/proof1.lean" && \
+   grep -q "theorem summary_total_ok" "$TMP/proof1.lean" && \
+   ! grep -Eq '\b(sorry|admit|axiom)\b' "$TMP/proof1.lean"; then
+    pass proof-lean-deterministic
+else
+    fail proof-lean-deterministic
+fi
+check_rc verify-lean-emit-1 0 "$LANG_BIN" verify --emit-lean examples/tour/m3_tour.agr
+cp "$TMP/out" "$TMP/verify1.lean"
+check_rc verify-lean-emit-2 0 "$LANG_BIN" verify --emit-lean examples/tour/m3_tour.agr
+if cmp -s "$TMP/verify1.lean" "$TMP/out" && \
+   grep -q "namespace Aegir.Generated.VerifyObligations" "$TMP/verify1.lean" && \
+   grep -q "theorem obligations_length_ok" "$TMP/verify1.lean" && \
+   ! grep -Eq '\b(sorry|admit|axiom)\b' "$TMP/verify1.lean"; then
+    pass verify-lean-deterministic
+else
+    fail verify-lean-deterministic
+fi
+check_rc verify-lean-json-conflict 2 "$LANG_BIN" verify --emit-lean --json examples/tour/m3_tour.agr
+
+# ---------------- native backend DWARF .debug_line check ----------------
+check_rc native-dwarf-obj-1 0 "$LANG_BIN" build --emit=obj examples/tour/hello.agr
+cp "$TMP/out" "$TMP/dwarf1.o"
+check_rc native-dwarf-obj-2 0 "$LANG_BIN" build --emit=obj examples/tour/hello.agr
+if cmp -s "$TMP/dwarf1.o" "$TMP/out" && \
+   "$PYTHON" - "$TMP/dwarf1.o" <<'PY'
+import struct, sys
+data = open(sys.argv[1], "rb").read()
+assert data[:4] == b"\x7fELF" and data[4] == 2
+e_shoff = struct.unpack_from("<Q", data, 40)[0]
+e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
+def sh(i):
+    return struct.unpack_from("<IIQQQQIIQQ", data, e_shoff + i * e_shentsize)
+shstr_off = sh(e_shstrndx)[4]
+names = set()
+for i in range(e_shnum):
+    no = sh(i)[0]
+    end = data.index(b"\0", shstr_off + no)
+    names.add(data[shstr_off + no:end].decode())
+assert ".debug_line" in names, names
+assert ".rela.debug_line" in names, names
+PY
+then
+    pass native-dwarf-debug-line
+else
+    fail native-dwarf-debug-line
 fi
 
 # ---------------- package/cache, native cache, stdlib DAG, docs ----------------

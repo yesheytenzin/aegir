@@ -516,8 +516,8 @@ verifier checks, and are exercised by cross-engine/differential tests:
 * Verification/tooling: `tests/run-tests.sh --ref --native` runs all
   conformance programs on VM, reference interpreter, and native;
   `tests/tools/run_tool_tests.sh`, `tests/lsp/run_lsp_tests.py`,
-  grammar/tree-sitter corpus (`check_corpus.py`), `lang doc --check`/
-  `lang test --docs`, `lang fmt`, `lang lint`, and `spec-check --docs` cover
+  grammar/tree-sitter corpus (`check_corpus.py`), `aegir doc --check`/
+  `aegir test --docs`, `aegir fmt`, `aegir lint`, and `spec-check --docs` cover
   formatting/LSP/tooling/docs/grammar. `tests/verify/run_verify_tests.py`
   includes a `?` early-return path fragment in its mutation corpus.
 * Cost: `?` adds a tag test, optional `From` call, and early-return branch;

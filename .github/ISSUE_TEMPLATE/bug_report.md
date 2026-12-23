@@ -6,7 +6,7 @@ labels: bug
 
 ## Environment
 
-- Aegir version (`lang version --json`):
+- Aegir version (`aegir version --json`):
 - OS/architecture:
 - Commit/checkout:
 
@@ -19,7 +19,7 @@ labels: bug
 Command line:
 
 ```sh
-lang ...
+aegir ...
 ```
 
 ## Expected behavior

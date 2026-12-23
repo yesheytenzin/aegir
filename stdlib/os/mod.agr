@@ -1,229 +1,229 @@
-/// @module os
-/// Portable OS-facing wrappers over runtime concurrency handles and static
-/// platform information.
-///
-/// Process spawning, clocks, and full filesystem/environment access are deferred
-/// beyond M5 (bounded `fs_*` primitives live in core; see spec/features.toml).
-/// No global mutable state is introduced.
-///
-/// Stability: stable.
+// @module os
+// Portable OS-facing wrappers over runtime concurrency handles and static
+// platform information.
+//
+// Process spawning, clocks, and full filesystem/environment access are deferred
+// beyond M5 (bounded `fs_*` primitives live in core; see spec/features.toml).
+// No global mutable state is introduced.
+//
+// Stability: stable.
 
-/// Return the target platform name for this build ("linux" on Linux targets).
-///
-/// Stability: stable.
-/// @returns platform identifier string
-/// @cost O(1), returns a static string literal
-/// @example
-/// ```agr
-/// i32 main() {
-///     print_str(os_platform()); print_nl(); // expect: linux
-///     return 0;
-/// }
-/// ```
+// Return the target platform name for this build ("linux" on Linux targets).
+//
+// Stability: stable.
+// @returns platform identifier string
+// @cost O(1), returns a static string literal
+// @example
+// ```agr
+// i32 main() {
+//     print_str(os_platform()); print_nl(); // expect: linux
+//     return 0;
+// }
+// ```
 pub str os_platform() {
     return "linux";
 }
 
-/// Return the platform path separator as a one-character string.
-///
-/// Stability: stable.
-/// @returns "/" on this target
-/// @cost O(1), returns a static string literal
-/// @example
-/// ```agr
-/// i32 main() {
-///     print_str(os_path_separator()); print_nl(); // expect: /
-///     return 0;
-/// }
-/// ```
+// Return the platform path separator as a one-character string.
+//
+// Stability: stable.
+// @returns "/" on this target
+// @cost O(1), returns a static string literal
+// @example
+// ```agr
+// i32 main() {
+//     print_str(os_path_separator()); print_nl(); // expect: /
+//     return 0;
+// }
+// ```
 pub str os_path_separator() {
     return "/";
 }
 
-/// Create a channel handle wrapping the runtime channel primitive.
-///
-/// Stability: stable.
-/// @deprecated 0.6.0-m5 chan_create (use the chan_create builtin instead)
-/// @param capacity bounded capacity (> 0) or <= 0 for unbounded
-/// @returns new channel handle
-/// @cost allocates runtime channel state
-/// @example
-/// ```agr
-/// i32 main() {
-///     chan c = os_channel_create(1);
-///     print_bool(os_channel_send(c, 5)); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// Create a channel handle wrapping the runtime channel primitive.
+//
+// Stability: stable.
+// @deprecated 0.6.0-m5 chan_create (use the chan_create builtin instead)
+// @param capacity bounded capacity (> 0) or <= 0 for unbounded
+// @returns new channel handle
+// @cost allocates runtime channel state
+// @example
+// ```agr
+// i32 main() {
+//     chan c = os_channel_create(1);
+//     print_bool(os_channel_send(c, 5)); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub chan os_channel_create(i32 capacity) {
     return chan_create(capacity);
 }
 
-/// Send an i64 message on a channel.
-///
-/// Stability: stable.
-/// @deprecated 0.6.0-m5 chan_send (use the chan_send builtin instead)
-/// @param c channel handle
-/// @param value message to send
-/// @returns true when sent, false when the channel is closed
-/// @cost may block while a bounded channel is full
-/// @example
-/// ```agr
-/// i32 main() {
-///     chan c = chan_create(1);
-///     print_bool(os_channel_send(c, 3)); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// Send an i64 message on a channel.
+//
+// Stability: stable.
+// @deprecated 0.6.0-m5 chan_send (use the chan_send builtin instead)
+// @param c channel handle
+// @param value message to send
+// @returns true when sent, false when the channel is closed
+// @cost may block while a bounded channel is full
+// @example
+// ```agr
+// i32 main() {
+//     chan c = chan_create(1);
+//     print_bool(os_channel_send(c, 3)); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub bool os_channel_send(chan c, i64 value) {
     return chan_send(c, value);
 }
 
-/// Receive an i64 message into `out`, returning false when closed/drained.
-///
-/// Stability: stable.
-/// @deprecated 0.6.0-m5 chan_recv (use the chan_recv builtin instead)
-/// @param c channel handle
-/// @param out destination reference
-/// @returns true when a message was received
-/// @cost may block while the channel is open and empty
-/// @example
-/// ```agr
-/// i32 main() {
-///     chan c = chan_create(1);
-///     os_channel_send(c, 3);
-///     i64 v = 0;
-///     print_bool(os_channel_recv(c, &mut v)); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// Receive an i64 message into `out`, returning false when closed/drained.
+//
+// Stability: stable.
+// @deprecated 0.6.0-m5 chan_recv (use the chan_recv builtin instead)
+// @param c channel handle
+// @param out destination reference
+// @returns true when a message was received
+// @cost may block while the channel is open and empty
+// @example
+// ```agr
+// i32 main() {
+//     chan c = chan_create(1);
+//     os_channel_send(c, 3);
+//     i64 v = 0;
+//     print_bool(os_channel_recv(c, &mut v)); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub bool os_channel_recv(chan c, &mut i64 out) {
     return chan_recv(c, out);
 }
 
-/// Close a channel handle.
-///
-/// Stability: stable.
-/// @deprecated 0.6.0-m5 chan_close (use the chan_close builtin instead)
-/// @param c channel handle
-/// @cost O(1)
-/// @example
-/// ```agr
-/// i32 main() {
-///     chan c = chan_create(1);
-///     os_channel_close(c);
-///     return 0;
-/// }
-/// ```
+// Close a channel handle.
+//
+// Stability: stable.
+// @deprecated 0.6.0-m5 chan_close (use the chan_close builtin instead)
+// @param c channel handle
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     chan c = chan_create(1);
+//     os_channel_close(c);
+//     return 0;
+// }
+// ```
 pub void os_channel_close(chan c) {
     chan_close(c);
 }
 
-/// Create a mutex handle.
-///
-/// Stability: stable.
-/// @returns new mutex handle
-/// @cost allocates runtime mutex state
-/// @example
-/// ```agr
-/// i32 main() {
-///     mutex m = os_mutex_create();
-///     os_mutex_lock(m);
-///     os_mutex_unlock(m);
-///     return 0;
-/// }
-/// ```
+// Create a mutex handle.
+//
+// Stability: stable.
+// @returns new mutex handle
+// @cost allocates runtime mutex state
+// @example
+// ```agr
+// i32 main() {
+//     mutex m = os_mutex_create();
+//     os_mutex_lock(m);
+//     os_mutex_unlock(m);
+//     return 0;
+// }
+// ```
 pub mutex os_mutex_create() {
     return mutex_create();
 }
 
-/// Lock a mutex handle.
-///
-/// Stability: stable.
-/// @param m mutex handle
-/// @cost may block
-/// @example
-/// ```agr
-/// i32 main() {
-///     mutex m = mutex_create();
-///     os_mutex_lock(m);
-///     os_mutex_unlock(m);
-///     return 0;
-/// }
-/// ```
+// Lock a mutex handle.
+//
+// Stability: stable.
+// @param m mutex handle
+// @cost may block
+// @example
+// ```agr
+// i32 main() {
+//     mutex m = mutex_create();
+//     os_mutex_lock(m);
+//     os_mutex_unlock(m);
+//     return 0;
+// }
+// ```
 pub void os_mutex_lock(mutex m) {
     mutex_lock(m);
 }
 
-/// Unlock a mutex handle.
-///
-/// Stability: stable.
-/// @param m mutex handle
-/// @cost O(1)
-/// @example
-/// ```agr
-/// i32 main() {
-///     mutex m = mutex_create();
-///     mutex_lock(m);
-///     os_mutex_unlock(m);
-///     return 0;
-/// }
-/// ```
+// Unlock a mutex handle.
+//
+// Stability: stable.
+// @param m mutex handle
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     mutex m = mutex_create();
+//     mutex_lock(m);
+//     os_mutex_unlock(m);
+//     return 0;
+// }
+// ```
 pub void os_mutex_unlock(mutex m) {
     mutex_unlock(m);
 }
 
-/// Create a sequential-consistency i64 atomic initialized to `initial`.
-///
-/// Stability: stable.
-/// @param initial initial value
-/// @returns new atomic handle
-/// @cost allocates runtime atomic state
-/// @example
-/// ```agr
-/// i32 main() {
-///     atomic a = os_atomic_create(4);
-///     print_i64(os_atomic_load(a)); print_nl(); // expect: 4
-///     return 0;
-/// }
-/// ```
+// Create a sequential-consistency i64 atomic initialized to `initial`.
+//
+// Stability: stable.
+// @param initial initial value
+// @returns new atomic handle
+// @cost allocates runtime atomic state
+// @example
+// ```agr
+// i32 main() {
+//     atomic a = os_atomic_create(4);
+//     print_i64(os_atomic_load(a)); print_nl(); // expect: 4
+//     return 0;
+// }
+// ```
 pub atomic os_atomic_create(i64 initial) {
     return atomic_create(initial);
 }
 
-/// Load an atomic i64 with sequential consistency.
-///
-/// Stability: stable.
-/// @param a atomic handle
-/// @returns current value
-/// @cost O(1)
-/// @example
-/// ```agr
-/// i32 main() {
-///     atomic a = atomic_create(8);
-///     print_i64(os_atomic_load(a)); print_nl(); // expect: 8
-///     return 0;
-/// }
-/// ```
+// Load an atomic i64 with sequential consistency.
+//
+// Stability: stable.
+// @param a atomic handle
+// @returns current value
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     atomic a = atomic_create(8);
+//     print_i64(os_atomic_load(a)); print_nl(); // expect: 8
+//     return 0;
+// }
+// ```
 pub i64 os_atomic_load(atomic a) {
     return atomic_load(a);
 }
 
-/// Store a value to an atomic i64 with sequential consistency.
-///
-/// Stability: stable.
-/// @param a atomic handle
-/// @param value value to store
-/// @cost O(1)
-/// @example
-/// ```agr
-/// i32 main() {
-///     atomic a = atomic_create(0);
-///     os_atomic_store(a, 5);
-///     print_i64(os_atomic_load(a)); print_nl(); // expect: 5
-///     return 0;
-/// }
-/// ```
+// Store a value to an atomic i64 with sequential consistency.
+//
+// Stability: stable.
+// @param a atomic handle
+// @param value value to store
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     atomic a = atomic_create(0);
+//     os_atomic_store(a, 5);
+//     print_i64(os_atomic_load(a)); print_nl(); // expect: 5
+//     return 0;
+// }
+// ```
 pub void os_atomic_store(atomic a, i64 value) {
     atomic_store(a, value);
 }

@@ -1,9 +1,9 @@
 #!/bin/sh
-# Regenerate deterministic IR/C golden snapshots. Usage: update-goldens.sh [lang]
+# Regenerate deterministic IR/C golden snapshots. Usage: update-goldens.sh [aegir]
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
-LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/lang}}
+LANG_BIN=${1:-${LANG_BIN:-$ROOT/build/release/aegir}}
 cd "$ROOT"
 "$LANG_BIN" build --emit=ir examples/tour/hello.agr > tests/golden/ir/hello.ir
 "$LANG_BIN" build --emit=c examples/tour/hello.agr > tests/golden/c/hello.c

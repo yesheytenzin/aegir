@@ -7,7 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "codegen/native_x64.h"
+#include "codegen/emit_native_arm64.h"
+#include "codegen/native_mc.h"
 #include "common/util.h"
 #include "ir/builtins.h"
 #include "ir/layout.h"
@@ -874,7 +875,7 @@ static bool module_has_throw(const BcModule *mod) {
 }
 
 /* ------------------------------------------------------------------ */
-/* SysV AMD64 type classification                                       */
+/* Argument/return classification (SysV AMD64, AAPCS64)                 */
 /* ------------------------------------------------------------------ */
 
 typedef enum AClass {
@@ -883,12 +884,16 @@ typedef enum AClass {
     AC_SSE = 2
 } AClass;
 
+/* A value is passed as nclass register chunks of stride bytes each. When
+ * memory is set it is returned through the hidden pointer, and passed on the
+ * stack (SysV) or by pointer to a caller-owned copy (AAPCS64). */
 typedef struct TypeSig {
     bool memory;
     uint32_t size;
     uint32_t align;
+    uint32_t stride;
     int nclass;
-    AClass cls[2];
+    AClass cls[SIG_MAX_CHUNKS];
 } TypeSig;
 
 static void merge_class(AClass *slot, AClass c) {
@@ -1099,9 +1104,51 @@ static bool classify_aggregate(const BcModule *mod, TypeId id, uint32_t base,
     return true;
 }
 
+#ifdef AEGIR_NATIVE_ARM64
+/* Count the leaves of a homogeneous floating-point aggregate. Returns false
+ * when id contains anything but one kind of float. */
+static bool hfa_scan(const BcModule *mod, TypeId id, TypeKind *elem,
+                     uint32_t *count) {
+    const BcTypeDef *td;
+    TypeKind k;
+    uint32_t i;
+    if ((size_t)id >= mod->ntypes) {
+        return false;
+    }
+    td = &mod->types[id];
+    k = (TypeKind)td->kind;
+    if (k == TY_F32 || k == TY_F64) {
+        if (*count > 0u && *elem != k) {
+            return false;
+        }
+        *elem = k;
+        (*count)++;
+        return *count <= SIG_MAX_CHUNKS;
+    }
+    if (k == TY_ARRAY) {
+        for (i = 0; i < td->array_len; i++) {
+            if (!hfa_scan(mod, td->base, elem, count)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (k != TY_STRUCT || layout_type_is_recursive(mod, id)) {
+        return false;
+    }
+    for (i = 0; i < td->nfields; i++) {
+        if (!hfa_scan(mod, td->field_types[i], elem, count)) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 static bool type_sig(const BcModule *mod, TypeId id, TypeSig *out) {
     TypeLayout tl;
     memset(out, 0, sizeof(*out));
+    out->stride = 8u;
     if (id == TID_VOID || (size_t)id >= mod->ntypes) {
         out->size = 0;
         out->align = 1;
@@ -1123,15 +1170,32 @@ static bool type_sig(const BcModule *mod, TypeId id, TypeSig *out) {
             out->cls[0] = AC_INT;
             return true;
         }
+#ifdef AEGIR_NATIVE_ARM64
+        {
+            TypeKind elem = TY_F64;
+            uint32_t count = 0;
+            if (hfa_scan(mod, id, &elem, &count) && count > 0u) {
+                out->stride = elem == TY_F32 ? 4u : 8u;
+                out->nclass = (int)count;
+                while (count > 0u) {
+                    out->cls[--count] = AC_SSE;
+                }
+                return true;
+            }
+        }
+#endif
         if (tl.size > 16u) {
             out->memory = true;
             out->nclass = 0;
             return true;
         }
         out->nclass = (int)((tl.size + 7u) / 8u);
+#ifndef AEGIR_NATIVE_ARM64
+        /* AAPCS64 passes every other small composite in integer registers. */
         if (!classify_aggregate(mod, id, 0, out)) {
             return false;
         }
+#endif
         {
             int k;
             for (k = 0; k < out->nclass; k++) {
@@ -1176,13 +1240,96 @@ static uint32_t sig_stack_size(const TypeSig *sig) {
     return align_up_u32(sig->size, 8u);
 }
 
+static uint32_t sig_chunk_off(const TypeSig *sig, int idx) {
+    return (uint32_t)idx * sig->stride;
+}
+
 static uint32_t sig_chunk_size(const TypeSig *sig, int idx) {
+    uint32_t off = sig_chunk_off(sig, idx);
     uint32_t rem;
-    if ((uint32_t)idx * 8u >= sig->size) {
+    if (off >= sig->size) {
         return 0;
     }
-    rem = sig->size - (uint32_t)idx * 8u;
-    return rem < 8u ? rem : 8u;
+    rem = sig->size - off;
+    return rem < sig->stride ? rem : sig->stride;
+}
+
+/* Where one argument travels. Offsets are relative to the outgoing (caller)
+ * or incoming (callee) stack argument area. */
+typedef struct ArgPlace {
+    bool is_stack;
+    bool by_ref;       /* a pointer to a caller-owned copy is passed */
+    uint32_t stack_off;
+    uint32_t copy_off; /* by_ref: copy offset after the stack arguments */
+    uint8_t regs[SIG_MAX_CHUNKS]; /* GPR number or FP register index */
+} ArgPlace;
+
+typedef struct ArgCursor {
+    int int_used;
+    int sse_used;
+    uint32_t stack_bytes;
+    uint32_t copy_bytes;
+} ArgCursor;
+
+static const XReg int_arg_regs[ARG_GPRS] = ARG_GPR_LIST;
+
+/* Assign the next argument. The caller, the callee, and frame sizing all go
+ * through here, so they cannot disagree. */
+static ArgPlace place_arg(ArgCursor *cur, const TypeSig *sig) {
+    ArgPlace pl;
+    int need_int = 0;
+    int need_sse = 0;
+    int k;
+    uint32_t stack_size = sig_stack_size(sig);
+    memset(&pl, 0, sizeof(pl));
+    for (k = 0; k < sig->nclass; k++) {
+        if (sig->cls[k] == AC_SSE) {
+            need_sse++;
+        } else {
+            need_int++;
+        }
+    }
+    pl.is_stack = sig->memory;
+#ifdef AEGIR_NATIVE_ARM64
+    if (sig->memory) {
+        pl.by_ref = true;
+        pl.is_stack = false;
+        pl.copy_off = cur->copy_bytes;
+        cur->copy_bytes += align_up_u32(sig->size, 8u);
+        need_int = 1;
+        stack_size = 8u;
+    }
+#endif
+    if (cur->int_used + need_int > ARG_GPRS ||
+        cur->sse_used + need_sse > ARG_FPRS) {
+        pl.is_stack = true;
+#ifdef AEGIR_NATIVE_ARM64
+        /* Once an argument overflows, its register class is closed. */
+        if (need_sse > 0) {
+            cur->sse_used = ARG_FPRS;
+        } else {
+            cur->int_used = ARG_GPRS;
+        }
+#endif
+    }
+    if (pl.is_stack) {
+        cur->stack_bytes = align_up_u32(cur->stack_bytes, 8u);
+        pl.stack_off = cur->stack_bytes;
+        cur->stack_bytes += stack_size;
+        return pl;
+    }
+    if (pl.by_ref) {
+        pl.regs[0] = (uint8_t)int_arg_regs[cur->int_used++];
+        return pl;
+    }
+    for (k = 0; k < sig->nclass; k++) {
+        if (sig->cls[k] == AC_SSE) {
+            pl.regs[k] = (uint8_t)cur->sse_used++;
+        } else {
+            pl.regs[k] = (uint8_t)int_arg_regs[cur->int_used++];
+        }
+    }
+    return pl;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1225,12 +1372,18 @@ typedef struct NCtx {
 #define TMP_STR_PTR 32u
 #define TMP_STR_LEN 40u
 
+static const XReg callee_saved_regs[MAX_CALLEE_SAVED] = CALLEE_SAVED_LIST;
+
 typedef struct FnCode {
     NCtx *c;
     const BcFunction *fn;
     uint32_t fn_index;
     FnAnalysis an;
     uint32_t *local_disp; /* [local_count] */
+    int8_t *local_reg;    /* [local_count], -1 if spilled, else callee_saved_regs index */
+    uint32_t *local_size; /* [local_count], byte size */
+    uint32_t save_disp[MAX_CALLEE_SAVED];
+    uint32_t ncallee_saved;
     uint32_t *stack_disp; /* [an.max_depth] */
     uint32_t *stack_size;
     uint32_t *pc_labels;
@@ -1285,75 +1438,110 @@ static uint32_t get_tramp_label(NCtx *c, uint32_t target) {
 }
 
 static void emit_trap(NCtx *c, uint32_t trap) {
-    x64_mov_ri32(&c->a, XRDI, trap);
-    x64_call_sym(&c->a, rt_sym(c, "rt_trap"));
+    mc_mov_ri32(&c->a, R_ARG0, trap);
+    mc_call_sym(&c->a, rt_sym(c, "rt_trap"));
 }
 
 /* Copy fixed bytes between [dst_base+dst_disp] and [src_base+src_disp].
- * Scratch clobbers RAX (and RDI/RSI/RCX for non-power sizes); base registers
- * must be RBP/R10/R11/RSP (never RAX/RDI/RSI/RCX). */
+ * Clobbers R_AX, R_CX, R_DX, R_ARG0, and R_ARG1 on x86-64, so base registers
+ * must be R_FP, R_SP, R_T10, or R_T11 there. AArch64 clobbers only the encoder
+ * scratch registers. */
 static void emit_copy_fixed(NCtx *c, XReg dst_base, int32_t dst_disp,
                             XReg src_base, int32_t src_disp, uint32_t size) {
     X64Asm *a = &c->a;
+#ifdef AEGIR_NATIVE_ARM64
+    a64_copy(a, dst_base, dst_disp, src_base, src_disp, size, false);
+#else
     if (size == 0) {
         return;
     }
     if (size == 1u) {
-        x64_movzx_r32_m8(a, XRAX, src_base, src_disp);
-        x64_mov_m8_r8(a, dst_base, dst_disp, XRAX);
+        mc_movzx_r32_m8(a, R_AX, src_base, src_disp);
+        mc_mov_m8_r8(a, dst_base, dst_disp, R_AX);
         return;
     }
     if (size == 4u) {
-        x64_mov_rm(a, false, XRAX, src_base, src_disp);
-        x64_mov_mr(a, false, dst_base, dst_disp, XRAX);
+        mc_mov_rm(a, false, R_AX, src_base, src_disp);
+        mc_mov_mr(a, false, dst_base, dst_disp, R_AX);
         return;
     }
     if (size == 8u) {
-        x64_mov_rm(a, true, XRAX, src_base, src_disp);
-        x64_mov_mr(a, true, dst_base, dst_disp, XRAX);
+        mc_mov_rm(a, true, R_AX, src_base, src_disp);
+        mc_mov_mr(a, true, dst_base, dst_disp, R_AX);
         return;
     }
     if (size == 16u) {
-        x64_mov_rm(a, true, XRAX, src_base, src_disp);
-        x64_mov_rm(a, true, XRDX, src_base, src_disp + 8);
-        x64_mov_mr(a, true, dst_base, dst_disp, XRAX);
-        x64_mov_mr(a, true, dst_base, dst_disp + 8, XRDX);
+        mc_mov_rm(a, true, R_AX, src_base, src_disp);
+        mc_mov_rm(a, true, R_DX, src_base, src_disp + 8);
+        mc_mov_mr(a, true, dst_base, dst_disp, R_AX);
+        mc_mov_mr(a, true, dst_base, dst_disp + 8, R_DX);
         return;
     }
-    x64_lea(a, XRDI, dst_base, dst_disp);
-    x64_lea(a, XRSI, src_base, src_disp);
-    x64_mov_ri32(a, XRCX, size);
+    mc_lea(a, R_ARG0, dst_base, dst_disp);
+    mc_lea(a, R_ARG1, src_base, src_disp);
+    mc_mov_ri32(a, R_CX, size);
     x64_cld(a);
     x64_rep_movsb(a);
+#endif
 }
 
 static void emit_zero_mem(NCtx *c, XReg base, int32_t disp, uint32_t size) {
     X64Asm *a = &c->a;
+#ifdef AEGIR_NATIVE_ARM64
+    a64_zero(a, base, disp, size);
+#else
     if (size == 0) {
         return;
     }
     if (size == 1u) {
-        x64_mov_m8_ri8(a, base, disp, 0);
+        mc_mov_m8_ri8(a, base, disp, 0);
         return;
     }
     if (size == 4u) {
-        x64_mov_m32_ri32(a, base, disp, 0);
+        mc_mov_m32_ri32(a, base, disp, 0);
         return;
     }
     if (size == 8u) {
-        x64_mov_m64_ri32(a, base, disp, 0);
+        mc_mov_m64_ri32(a, base, disp, 0);
         return;
     }
     if (size == 16u) {
-        x64_mov_m64_ri32(a, base, disp, 0);
-        x64_mov_m64_ri32(a, base, disp + 8, 0);
+        mc_mov_m64_ri32(a, base, disp, 0);
+        mc_mov_m64_ri32(a, base, disp + 8, 0);
         return;
     }
-    x64_lea(a, XRDI, base, disp);
-    x64_mov_ri32(a, XRCX, size);
-    x64_alu_rr(a, 0x31u, false, XRAX, XRAX);
+    mc_lea(a, R_ARG0, base, disp);
+    mc_mov_ri32(a, R_CX, size);
+    mc_alu_rr(a, 0x31u, false, R_AX, R_AX);
     x64_cld(a);
     x64_rep_stosb(a);
+#endif
+}
+
+/* Sequentially consistent load/store of a 1-, 4-, or 8-byte integer. */
+static void emit_load_sc(NCtx *c, XReg dst, XReg base, uint32_t size) {
+#ifdef AEGIR_NATIVE_ARM64
+    a64_load_sc(&c->a, dst, base, size);
+#else
+    if (size == 1u) {
+        mc_movzx_r32_m8(&c->a, dst, base, 0);
+    } else {
+        mc_mov_rm(&c->a, size == 8u, dst, base, 0);
+    }
+#endif
+}
+
+static void emit_store_sc(NCtx *c, XReg base, XReg src, uint32_t size) {
+#ifdef AEGIR_NATIVE_ARM64
+    a64_store_sc(&c->a, base, src, size);
+#else
+    if (size == 1u) {
+        mc_mov_m8_r8(&c->a, base, 0, src);
+    } else {
+        mc_mov_mr(&c->a, size == 8u, base, 0, src);
+    }
+    x64_mfence(&c->a);
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -1379,10 +1567,7 @@ typedef struct CallVal {
 typedef struct ResolvedArg {
     CallVal v;
     TypeSig sig;
-    bool is_stack;
-    uint32_t stack_off;
-    uint8_t cls[2];
-    uint8_t regs[2]; /* GPR index or XMM index by class */
+    ArgPlace place;
 } ResolvedArg;
 
 static CallVal cv_mem(int32_t disp, int32_t off, TypeId ty) {
@@ -1432,149 +1617,94 @@ static CallVal cv_sym(uint32_t sym) {
     return v;
 }
 
-static const XReg int_arg_regs[6] = {
-    XRDI, XRSI, XRDX, XRCX, XR8, XR9
-};
-
 static void emit_store_gpr_chunk(NCtx *c, XReg src, XReg base, int32_t disp,
                                  uint32_t chunk) {
     if (chunk == 1u) {
-        x64_mov_m8_r8(&c->a, base, disp, src);
+        mc_mov_m8_r8(&c->a, base, disp, src);
     } else if (chunk <= 4u) {
-        x64_mov_mr(&c->a, false, base, disp, src);
+        mc_mov_mr(&c->a, false, base, disp, src);
     } else {
-        x64_mov_mr(&c->a, true, base, disp, src);
+        mc_mov_mr(&c->a, true, base, disp, src);
     }
 }
 
 static void emit_store_xmm_chunk(NCtx *c, uint8_t xmm, XReg base,
                                  int32_t disp, uint32_t chunk, TypeId ty) {
     if (chunk <= 4u) {
-        x64_movss_store(&c->a, base, disp, xmm);
+        mc_movss_store(&c->a, base, disp, xmm);
     } else if (ty == TID_F64) {
-        x64_movsd_store(&c->a, base, disp, xmm);
+        mc_movsd_store(&c->a, base, disp, xmm);
     } else {
-        x64_movq_store(&c->a, base, disp, xmm);
+        mc_movq_store(&c->a, base, disp, xmm);
     }
 }
 
 static void emit_load_xmm_chunk(NCtx *c, uint8_t xmm, XReg base, int32_t disp,
                                 uint32_t chunk, TypeId ty) {
     if (chunk <= 4u) {
-        x64_movss_load(&c->a, xmm, base, disp);
+        mc_movss_load(&c->a, xmm, base, disp);
     } else if (ty == TID_F64) {
-        x64_movsd_load(&c->a, xmm, base, disp);
+        mc_movsd_load(&c->a, xmm, base, disp);
     } else {
-        x64_movq_load(&c->a, xmm, base, disp);
+        mc_movq_load(&c->a, xmm, base, disp);
     }
 }
 
 static ResolvedArg *resolve_call_args(NCtx *c, uint32_t out_area,
                                       TypeId ret_ty, const CallVal *args,
                                       uint32_t nargs, uint32_t dest_disp,
-                                      int32_t dest_off, uint32_t *out_n,
-                                      uint32_t *out_stack_bytes) {
+                                      int32_t dest_off, uint32_t *out_n) {
     TypeSig rsig;
-    uint32_t total = nargs;
+    ArgCursor cur;
     ResolvedArg *ra;
-    int int_used = 0;
-    int sse_used = 0;
-    uint32_t stack_bytes = 0;
+    uint32_t total = 0;
     uint32_t i;
-    bool add_sret = false;
+    memset(&cur, 0, sizeof(cur));
     if (!type_sig(c->mod, ret_ty, &rsig)) {
         nc_set_err(c, "invalid call return type");
         return NULL;
     }
-    add_sret = rsig.memory;
-    ra = (ResolvedArg *)calloc((size_t)(total + (add_sret ? 1u : 0u) + 1u),
-                               sizeof(ResolvedArg));
+    ra = (ResolvedArg *)calloc((size_t)nargs + 2u, sizeof(ResolvedArg));
     if (ra == NULL) {
         nc_set_err(c, "out of memory resolving native call");
         return NULL;
     }
-    {
-        uint32_t ai = 0;
-        uint32_t src_i = 0;
-        if (add_sret) {
-            memset(&ra[ai], 0, sizeof(ResolvedArg));
-            ra[ai].v = cv_addr((int32_t)dest_disp, dest_off);
-            if (!type_sig(c->mod, TID_U64, &ra[ai].sig)) {
-                nc_set_err(c, "invalid sret arg");
-                free(ra);
-                return NULL;
-            }
-            ai++;
+    if (rsig.memory) {
+        ra[0].v = cv_addr((int32_t)dest_disp, dest_off);
+        if (!type_sig(c->mod, TID_U64, &ra[0].sig)) {
+            nc_set_err(c, "invalid sret arg");
+            free(ra);
+            return NULL;
         }
-        for (src_i = 0; src_i < nargs; src_i++) {
-            ra[ai].v = args[src_i];
-            if (!type_sig(c->mod, args[src_i].ty, &ra[ai].sig)) {
-                nc_set_err(c, "invalid call argument type");
-                free(ra);
-                return NULL;
-            }
-            ai++;
+        ra[0].place.regs[0] = (uint8_t)R_SRET;
+        cur.int_used = SRET_ARG_GPRS;
+        total = 1u;
+    }
+    for (i = 0; i < nargs; i++) {
+        ResolvedArg *r = &ra[total++];
+        r->v = args[i];
+        if (!type_sig(c->mod, args[i].ty, &r->sig)) {
+            nc_set_err(c, "invalid call argument type");
+            free(ra);
+            return NULL;
         }
-        total = ai;
+        r->place = place_arg(&cur, &r->sig);
     }
     for (i = 0; i < total; i++) {
-        ResolvedArg *r = &ra[i];
-        int need_int = 0;
-        int need_sse = 0;
-        int k;
-        if (r->sig.memory) {
-            r->is_stack = true;
-        } else {
-            for (k = 0; k < r->sig.nclass; k++) {
-                if (r->sig.cls[k] == AC_SSE) {
-                    need_sse++;
-                } else {
-                    need_int++;
-                }
-            }
-            if (int_used + need_int <= 6 && sse_used + need_sse <= 8) {
-                r->is_stack = false;
-            } else {
-                r->is_stack = true;
-            }
-        }
-        if (r->is_stack) {
-            stack_bytes = align_up_u32(stack_bytes, 8u);
-            r->stack_off = stack_bytes;
-            stack_bytes += sig_stack_size(&r->sig);
-        } else {
-            int ij = 0;
-            int sj = 0;
-            for (k = 0; k < r->sig.nclass; k++) {
-                if (r->sig.cls[k] == AC_SSE) {
-                    r->cls[k] = (uint8_t)AC_SSE;
-                    r->regs[k] = (uint8_t)sse_used;
-                    sse_used++;
-                    sj++;
-                } else {
-                    r->cls[k] = (uint8_t)AC_INT;
-                    r->regs[k] = (uint8_t)int_arg_regs[int_used];
-                    int_used++;
-                    ij++;
-                }
-            }
-            (void)ij;
-            (void)sj;
-        }
+        ra[i].place.copy_off += cur.stack_bytes;
     }
-    if (stack_bytes > out_area) {
+    if (cur.stack_bytes + cur.copy_bytes > out_area) {
         nc_set_err(c, "native call stack argument area overflow");
         free(ra);
         return NULL;
     }
     *out_n = total;
-    *out_stack_bytes = stack_bytes;
     return ra;
 }
 
 static void emit_store_ret(NCtx *c, const TypeSig *sig, uint32_t dest_disp,
                            int32_t dest_off) {
-    static const XReg int_ret[2] = { XRAX, XRDX };
+    static const XReg int_ret[2] = { R_AX, R_RET1 };
     int int_idx = 0;
     int sse_idx = 0;
     int j;
@@ -1586,19 +1716,20 @@ static void emit_store_ret(NCtx *c, const TypeSig *sig, uint32_t dest_disp,
     }
     for (j = 0; j < sig->nclass; j++) {
         uint32_t chunk = sig_chunk_size(sig, j);
-        int32_t d = mem_disp(dest_disp, dest_off + j * 8);
+        int32_t d = mem_disp(dest_disp,
+                             dest_off + (int32_t)sig_chunk_off(sig, j));
         if (sig->cls[j] == AC_SSE) {
             uint8_t xmm = (uint8_t)sse_idx;
             sse_idx++;
             if (chunk <= 4u) {
-                x64_movss_store(&c->a, XRBP, d, xmm);
+                mc_movss_store(&c->a, R_FP, d, xmm);
             } else {
-                x64_movq_store(&c->a, XRBP, d, xmm);
+                mc_movq_store(&c->a, R_FP, d, xmm);
             }
         } else {
             XReg reg = int_ret[int_idx];
             int_idx++;
-            emit_store_gpr_chunk(c, reg, XRBP, d, chunk);
+            emit_store_gpr_chunk(c, reg, R_FP, d, chunk);
         }
     }
 }
@@ -1609,42 +1740,56 @@ static void emit_call_kind(NCtx *c, uint32_t out_area, bool use_sym,
                            uint32_t dest_disp, int32_t dest_off,
                            bool indirect, XReg target_reg) {
     uint32_t total = 0;
-    uint32_t stack_bytes = 0;
     ResolvedArg *ra = resolve_call_args(c, out_area, ret_ty, args, nargs,
-                                        dest_disp, dest_off, &total,
-                                        &stack_bytes);
+                                        dest_disp, dest_off, &total);
     uint32_t i;
+#ifndef AEGIR_NATIVE_ARM64
     int sse_count = 0;
+#endif
     TypeSig ret_sig;
-    (void)stack_bytes;
     if (ra == NULL) {
         return;
     }
-    /* Stack arguments first (uses RDI/RSI/RCX/RAX before register args are
-     * loaded). */
+    /* Stack arguments and by-reference copies first: they use argument
+     * registers as scratch. */
     for (i = 0; i < total; i++) {
         ResolvedArg *r = &ra[i];
-        int32_t sd = (int32_t)r->stack_off;
-        if (!r->is_stack) {
+        int32_t sd = (int32_t)r->place.stack_off;
+        if (r->place.by_ref) {
+            if (r->v.kind != CV_MEM) {
+                nc_set_err(c, "unsupported non-memory aggregate argument");
+                free(ra);
+                return;
+            }
+            emit_copy_fixed(c, R_SP, (int32_t)r->place.copy_off, R_FP,
+                            mem_disp((uint32_t)r->v.disp, r->v.off),
+                            r->sig.size);
+            if (r->place.is_stack) {
+                mc_lea(&c->a, R_AX, R_SP, (int32_t)r->place.copy_off);
+                mc_mov_mr(&c->a, true, R_SP, sd, R_AX);
+            }
+            continue;
+        }
+        if (!r->place.is_stack) {
             continue;
         }
         switch (r->v.kind) {
         case CV_MEM:
-            emit_copy_fixed(c, XRSP, sd, XRBP, mem_disp((uint32_t)r->v.disp, r->v.off),
+            emit_copy_fixed(c, R_SP, sd, R_FP, mem_disp((uint32_t)r->v.disp, r->v.off),
                             r->sig.size);
             break;
         case CV_ADDR:
-            x64_lea(&c->a, XRAX, XRBP,
+            mc_lea(&c->a, R_AX, R_FP,
                     mem_disp((uint32_t)r->v.disp, r->v.off));
-            x64_mov_mr(&c->a, true, XRSP, sd, XRAX);
+            mc_mov_mr(&c->a, true, R_SP, sd, R_AX);
             break;
         case CV_SYM:
-            x64_lea_sym(&c->a, XRAX, r->v.sym);
-            x64_mov_mr(&c->a, true, XRSP, sd, XRAX);
+            mc_lea_sym(&c->a, R_AX, r->v.sym);
+            mc_mov_mr(&c->a, true, R_SP, sd, R_AX);
             break;
         case CV_IMM:
-            x64_mov_ri64(&c->a, XRAX, r->v.imm);
-            x64_mov_mr(&c->a, true, XRSP, sd, XRAX);
+            mc_mov_ri64(&c->a, R_AX, r->v.imm);
+            mc_mov_mr(&c->a, true, R_SP, sd, R_AX);
             break;
         }
     }
@@ -1652,63 +1797,71 @@ static void emit_call_kind(NCtx *c, uint32_t out_area, bool use_sym,
     for (i = 0; i < total; i++) {
         ResolvedArg *r = &ra[i];
         int j;
-        if (r->is_stack) {
+        if (r->place.is_stack) {
+            continue;
+        }
+        if (r->place.by_ref) {
+            mc_lea(&c->a, (XReg)r->place.regs[0], R_SP,
+                   (int32_t)r->place.copy_off);
             continue;
         }
         for (j = 0; j < r->sig.nclass; j++) {
             uint32_t chunk = sig_chunk_size(&r->sig, j);
-            if (r->cls[j] == AC_SSE) {
-                uint8_t xmm = r->regs[j];
+            int32_t coff = r->v.off + (int32_t)sig_chunk_off(&r->sig, j);
+            if (r->sig.cls[j] == AC_SSE) {
+                uint8_t xmm = r->place.regs[j];
                 if (r->v.kind != CV_MEM) {
                     nc_set_err(c, "unsupported non-memory SSE argument");
                     free(ra);
                     return;
                 }
-                emit_load_xmm_chunk(c, xmm, XRBP,
-                                    mem_disp((uint32_t)r->v.disp,
-                                             r->v.off + j * 8),
+                emit_load_xmm_chunk(c, xmm, R_FP,
+                                    mem_disp((uint32_t)r->v.disp, coff),
                                     chunk, r->v.ty);
+#ifndef AEGIR_NATIVE_ARM64
                 sse_count++;
+#endif
             } else {
-                XReg reg = (XReg)r->regs[j];
+                XReg reg = (XReg)r->place.regs[j];
                 switch (r->v.kind) {
                 case CV_MEM: {
-                    int32_t d = mem_disp((uint32_t)r->v.disp,
-                                         r->v.off + j * 8);
+                    int32_t d = mem_disp((uint32_t)r->v.disp, coff);
                     if (chunk == 1u) {
-                        x64_movzx_r32_m8(&c->a, reg, XRBP, d);
+                        mc_movzx_r32_m8(&c->a, reg, R_FP, d);
                     } else if (chunk == 4u) {
-                        x64_mov_rm(&c->a, false, reg, XRBP, d);
+                        mc_mov_rm(&c->a, false, reg, R_FP, d);
                     } else {
-                        x64_mov_rm(&c->a, true, reg, XRBP, d);
+                        mc_mov_rm(&c->a, true, reg, R_FP, d);
                     }
                     break;
                 }
                 case CV_IMM:
                     if (r->sig.size <= 4u) {
-                        x64_mov_ri32(&c->a, reg, (uint32_t)r->v.imm);
+                        mc_mov_ri32(&c->a, reg, (uint32_t)r->v.imm);
                     } else {
-                        x64_mov_ri64(&c->a, reg, r->v.imm);
+                        mc_mov_ri64(&c->a, reg, r->v.imm);
                     }
                     break;
                 case CV_ADDR:
-                    x64_lea(&c->a, reg, XRBP,
+                    mc_lea(&c->a, reg, R_FP,
                             mem_disp((uint32_t)r->v.disp, r->v.off));
                     break;
                 case CV_SYM:
-                    x64_lea_sym(&c->a, reg, r->v.sym);
+                    mc_lea_sym(&c->a, reg, r->v.sym);
                     break;
                 }
             }
         }
     }
-    x64_mov_ri32(&c->a, XRAX, (uint32_t)sse_count);
+#ifndef AEGIR_NATIVE_ARM64
+    mc_mov_ri32(&c->a, R_AX, (uint32_t)sse_count);
+#endif
     if (indirect) {
-        x64_call_reg(&c->a, target_reg);
+        mc_call_reg(&c->a, target_reg);
     } else if (use_sym) {
-        x64_call_sym(&c->a, target);
+        mc_call_sym(&c->a, target);
     } else {
-        x64_call_label(&c->a, target);
+        mc_call_label(&c->a, target);
     }
     if (!type_sig(c->mod, ret_ty, &ret_sig)) {
         nc_set_err(c, "invalid call return type");
@@ -1724,13 +1877,13 @@ static void emit_call_generic(NCtx *c, uint32_t out_area, bool use_sym,
                               const CallVal *args, uint32_t nargs,
                               uint32_t dest_disp, int32_t dest_off) {
     emit_call_kind(c, out_area, use_sym, target, ret_ty, args, nargs,
-                   dest_disp, dest_off, false, XR11);
+                   dest_disp, dest_off, false, R_T11);
 }
 
 static void emit_assign_bits(NCtx *c, uint32_t dst_disp, int32_t dst_off,
                              TypeId ty, uint32_t src_disp, int32_t src_off) {
     TypeKind k;
-    x64_mov_rm(&c->a, true, XRAX, XRBP, mem_disp(src_disp, src_off));
+    mc_mov_rm(&c->a, true, R_AX, R_FP, mem_disp(src_disp, src_off));
     if ((size_t)ty >= c->mod->ntypes) {
         nc_set_err(c, "invalid bits destination type");
         return;
@@ -1738,15 +1891,15 @@ static void emit_assign_bits(NCtx *c, uint32_t dst_disp, int32_t dst_off,
     k = (TypeKind)c->mod->types[ty].kind;
     switch (k) {
     case TY_BOOL:
-        x64_test_rr(&c->a, true, XRAX, XRAX);
-        x64_setcc(&c->a, XCC_JNE, XRAX);
-        x64_mov_m8_r8(&c->a, XRBP, mem_disp(dst_disp, dst_off), XRAX);
+        mc_test_rr(&c->a, true, R_AX, R_AX);
+        mc_setcc(&c->a, XCC_JNE, R_AX);
+        mc_mov_m8_r8(&c->a, R_FP, mem_disp(dst_disp, dst_off), R_AX);
         break;
     case TY_I32: case TY_U32:
-        x64_mov_mr(&c->a, false, XRBP, mem_disp(dst_disp, dst_off), XRAX);
+        mc_mov_mr(&c->a, false, R_FP, mem_disp(dst_disp, dst_off), R_AX);
         break;
     case TY_I64: case TY_U64:
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(dst_disp, dst_off), XRAX);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(dst_disp, dst_off), R_AX);
         break;
     default:
         nc_set_err(c, "invalid bits destination type kind");
@@ -1782,10 +1935,71 @@ static unsigned atomic_width_of(const BcModule *mod, TypeId t) {
 /* Incoming parameter / return handling                                 */
 /* ------------------------------------------------------------------ */
 
+static bool is_callee_saved_eligible_type(const BcModule *mod, TypeId tid) {
+    if ((size_t)tid >= (size_t)mod->ntypes) {
+        return false;
+    }
+    switch ((TypeKind)mod->types[tid].kind) {
+    case TY_BOOL:
+    case TY_I32:
+    case TY_U32:
+    case TY_I64:
+    case TY_U64:
+    case TY_REF_SHARED:
+    case TY_REF_MUT:
+    case TY_PTR:
+    case TY_PTR_MUT:
+    case TY_CHAN:
+    case TY_MUTEX:
+    case TY_ATOMIC:
+    case TY_THREAD:
+    case TY_BUF:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void emit_load_reg_from_gpr(NCtx *c, XReg dst, XReg src,
+                                   uint32_t size) {
+    if (size == 1u) {
+        mc_mov_rr(&c->a, false, dst, src);
+        mc_alu_ri32(&c->a, 4u, false, dst, 0xFF);
+    } else if (size <= 4u) {
+        mc_mov_rr(&c->a, false, dst, src);
+    } else {
+        mc_mov_rr(&c->a, true, dst, src);
+    }
+}
+
+static void emit_load_reg_from_mem(NCtx *c, XReg dst, XReg base, int32_t disp,
+                                   uint32_t size) {
+    if (size == 1u) {
+        mc_movzx_r32_m8(&c->a, dst, base, disp);
+    } else if (size <= 4u) {
+        mc_mov_rm(&c->a, false, dst, base, disp);
+    } else {
+        mc_mov_rm(&c->a, true, dst, base, disp);
+    }
+}
+
+static void emit_store_mem_from_reg(NCtx *c, XReg base, int32_t disp,
+                                    XReg src, uint32_t size) {
+    if (size == 1u) {
+        mc_mov_m8_r8(&c->a, base, disp, src);
+    } else if (size <= 4u) {
+        mc_mov_mr(&c->a, false, base, disp, src);
+    } else {
+        mc_mov_mr(&c->a, true, base, disp, src);
+    }
+}
+
 typedef struct IncomingStack {
     uint32_t local_disp;
     uint32_t stack_off;
     uint32_t size;
+    bool by_ref;
+    int8_t local_reg;
 } IncomingStack;
 
 static bool emit_incoming_params(FnCode *fc) {
@@ -1794,10 +2008,9 @@ static bool emit_incoming_params(FnCode *fc) {
     const BcFunction *fn = fc->fn;
     IncomingStack *stk;
     uint32_t nstk = 0;
-    int int_used = 0;
-    int sse_used = 0;
-    uint32_t stack_bytes = 0;
+    ArgCursor cur;
     uint32_t k;
+    memset(&cur, 0, sizeof(cur));
     stk = (IncomingStack *)calloc(fn->nparams == 0 ? 1u : fn->nparams,
                                   sizeof(IncomingStack));
     if (stk == NULL) {
@@ -1805,119 +2018,137 @@ static bool emit_incoming_params(FnCode *fc) {
         return false;
     }
     if (fc->has_sret) {
-        x64_mov_mr(&c->a, true, XRBP,
-                   mem_disp(fc->sret_ptr_disp, 0), XRDI);
-        int_used = 1;
+        mc_mov_mr(&c->a, true, R_FP,
+                   mem_disp(fc->sret_ptr_disp, 0), R_SRET);
+        cur.int_used = SRET_ARG_GPRS;
     }
     for (k = 0; k < fn->nparams; k++) {
         TypeId pt = fn->local_types[k];
         TypeSig sig;
-        int need_int = 0;
-        int need_sse = 0;
+        ArgPlace pl;
         int j;
         if (!type_sig(mod, pt, &sig)) {
             nc_set_err(c, "invalid parameter type");
             free(stk);
             return false;
         }
-        if (!sig.memory) {
-            for (j = 0; j < sig.nclass; j++) {
-                if (sig.cls[j] == AC_SSE) {
-                    need_sse++;
-                } else {
-                    need_int++;
-                }
-            }
-        }
-        if (sig.memory || int_used + need_int > 6 ||
-            sse_used + need_sse > 8) {
-            stack_bytes = align_up_u32(stack_bytes, 8u);
+        pl = place_arg(&cur, &sig);
+        if (pl.is_stack) {
             stk[nstk].local_disp = fc->local_disp[k];
-            stk[nstk].stack_off = stack_bytes;
+            stk[nstk].stack_off = pl.stack_off;
             stk[nstk].size = sig.size;
+            stk[nstk].by_ref = pl.by_ref;
+            stk[nstk].local_reg = fc->local_reg[k];
             nstk++;
-            stack_bytes += sig_stack_size(&sig);
+            continue;
+        }
+        if (pl.by_ref) {
+            emit_copy_fixed(c, R_FP, mem_disp(fc->local_disp[k], 0),
+                            (XReg)pl.regs[0], 0, sig.size);
             continue;
         }
         for (j = 0; j < sig.nclass; j++) {
             uint32_t chunk = sig_chunk_size(&sig, j);
-            int32_t d = mem_disp(fc->local_disp[k], j * 8);
+            int32_t d = mem_disp(fc->local_disp[k],
+                                 (int32_t)sig_chunk_off(&sig, j));
             if (sig.cls[j] == AC_SSE) {
-                uint8_t xmm = (uint8_t)sse_used;
-                sse_used++;
-                emit_store_xmm_chunk(c, xmm, XRBP, d, chunk, pt);
+                emit_store_xmm_chunk(c, pl.regs[j], R_FP, d, chunk, pt);
             } else {
-                XReg reg = int_arg_regs[int_used];
-                int_used++;
-                emit_store_gpr_chunk(c, reg, XRBP, d, chunk);
+                XReg reg = (XReg)pl.regs[j];
+                if (fc->local_reg[k] >= 0) {
+                    emit_load_reg_from_gpr(
+                        c, callee_saved_regs[(uint32_t)fc->local_reg[k]],
+                        reg, chunk);
+                } else {
+                    emit_store_gpr_chunk(c, reg, R_FP, d, chunk);
+                }
             }
         }
     }
     for (k = 0; k < nstk; k++) {
-        emit_copy_fixed(c, XRBP, mem_disp(stk[k].local_disp, 0),
-                        XRBP, (int32_t)(16u + stk[k].stack_off),
-                        stk[k].size);
+        if (stk[k].local_reg >= 0) {
+            emit_load_reg_from_mem(
+                c, callee_saved_regs[(uint32_t)stk[k].local_reg],
+                R_FP, (int32_t)(16u + stk[k].stack_off), stk[k].size);
+        } else if (stk[k].by_ref) {
+            mc_mov_rm(&c->a, true, R_T10, R_FP,
+                      (int32_t)(16u + stk[k].stack_off));
+            emit_copy_fixed(c, R_FP, mem_disp(stk[k].local_disp, 0), R_T10, 0,
+                            stk[k].size);
+        } else {
+            emit_copy_fixed(c, R_FP, mem_disp(stk[k].local_disp, 0),
+                            R_FP, (int32_t)(16u + stk[k].stack_off),
+                            stk[k].size);
+        }
     }
     free(stk);
     return true;
 }
 
-static void emit_epilogue(NCtx *c) {
-    x64_leave(&c->a);
-    x64_ret(&c->a);
+static void emit_epilogue(const FnCode *fc) {
+    NCtx *c = fc->c;
+    uint32_t k;
+    for (k = fc->ncallee_saved; k > 0u; k--) {
+        mc_mov_rm(&c->a, true, callee_saved_regs[k - 1u], R_FP,
+                   mem_disp(fc->save_disp[k - 1u], 0));
+    }
+    mc_leave(&c->a);
+    mc_ret(&c->a);
 }
 
 static void emit_return_value(FnCode *fc, uint32_t slot_disp) {
     NCtx *c = fc->c;
     const TypeSig *sig = &fc->ret_sig;
-    static const XReg int_ret[2] = { XRAX, XRDX };
+    static const XReg int_ret[2] = { R_AX, R_RET1 };
     int int_idx = 0;
     int sse_idx = 0;
     int j;
     if (c->track_frames) {
-        x64_call_sym(&c->a, rt_sym(c, "rt_native_frame_leave"));
+        mc_call_sym(&c->a, rt_sym(c, "rt_native_frame_leave"));
     }
     if (sig->memory) {
-        x64_mov_rm(&c->a, true, XR10, XRBP,
+        mc_mov_rm(&c->a, true, R_T10, R_FP,
                    mem_disp(fc->sret_ptr_disp, 0));
-        emit_copy_fixed(c, XR10, 0, XRBP, mem_disp(slot_disp, 0), sig->size);
-        x64_mov_rr(&c->a, true, XRAX, XR10);
+        emit_copy_fixed(c, R_T10, 0, R_FP, mem_disp(slot_disp, 0), sig->size);
+#ifndef AEGIR_NATIVE_ARM64
+        mc_mov_rr(&c->a, true, R_AX, R_T10); /* AAPCS64 does not return it */
+#endif
     } else {
         for (j = 0; j < sig->nclass; j++) {
             uint32_t chunk = sig_chunk_size(sig, j);
-            int32_t d = mem_disp(slot_disp, j * 8);
+            int32_t d = mem_disp(slot_disp, (int32_t)sig_chunk_off(sig, j));
             if (sig->cls[j] == AC_SSE) {
                 uint8_t xmm = (uint8_t)sse_idx;
                 sse_idx++;
                 if (chunk <= 4u) {
-                    x64_movss_load(&c->a, xmm, XRBP, d);
+                    mc_movss_load(&c->a, xmm, R_FP, d);
                 } else if (fc->fn->ret_type == TID_F64) {
-                    x64_movsd_load(&c->a, xmm, XRBP, d);
+                    mc_movsd_load(&c->a, xmm, R_FP, d);
                 } else {
-                    x64_movq_load(&c->a, xmm, XRBP, d);
+                    mc_movq_load(&c->a, xmm, R_FP, d);
                 }
             } else {
                 XReg reg = int_ret[int_idx];
                 int_idx++;
                 if (chunk == 1u) {
-                    x64_movzx_r32_m8(&c->a, reg, XRBP, d);
+                    mc_movzx_r32_m8(&c->a, reg, R_FP, d);
                 } else if (chunk == 4u) {
-                    x64_mov_rm(&c->a, false, reg, XRBP, d);
+                    mc_mov_rm(&c->a, false, reg, R_FP, d);
                 } else {
-                    x64_mov_rm(&c->a, true, reg, XRBP, d);
+                    mc_mov_rm(&c->a, true, reg, R_FP, d);
                 }
             }
         }
     }
-    emit_epilogue(c);
+    emit_epilogue(fc);
 }
 
 static void emit_return_void(FnCode *fc) {
     NCtx *c = fc->c;
     if (c->track_frames) {
-        x64_call_sym(&c->a, rt_sym(c, "rt_native_frame_leave"));
+        mc_call_sym(&c->a, rt_sym(c, "rt_native_frame_leave"));
     }
-    emit_epilogue(c);
+    emit_epilogue(fc);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1948,49 +2179,31 @@ static bool call_stack_bytes_for(const BcModule *mod, TypeId ret_ty,
                                  const TypeId *param_types, uint32_t nparams,
                                  uint32_t *out_bytes) {
     TypeSig rs;
-    int int_used = 0;
-    int sse_used = 0;
-    uint32_t bytes = 0;
+    ArgCursor cur;
     uint32_t i;
+    memset(&cur, 0, sizeof(cur));
     if (!type_sig(mod, ret_ty, &rs)) {
         return false;
     }
     if (rs.memory) {
-        int_used = 1;
+        cur.int_used = SRET_ARG_GPRS;
     }
     for (i = 0; i < nparams; i++) {
         TypeSig sig;
-        int need_int = 0;
-        int need_sse = 0;
-        int k;
         if (!type_sig(mod, param_types[i], &sig)) {
             return false;
         }
-        if (!sig.memory) {
-            for (k = 0; k < sig.nclass; k++) {
-                if (sig.cls[k] == AC_SSE) {
-                    need_sse++;
-                } else {
-                    need_int++;
-                }
-            }
-        }
-        if (sig.memory || int_used + need_int > 6 ||
-            sse_used + need_sse > 8) {
-            bytes = align_up_u32(bytes, 8u);
-            bytes += sig_stack_size(&sig);
-        } else {
-            int_used += need_int;
-            sse_used += need_sse;
-        }
+        (void)place_arg(&cur, &sig);
     }
-    *out_bytes = bytes;
+    *out_bytes = cur.stack_bytes + cur.copy_bytes;
     return true;
 }
 
 static void fn_clear(FnCode *fc) {
     analysis_free(&fc->an);
     free(fc->local_disp);
+    free(fc->local_reg);
+    free(fc->local_size);
     free(fc->stack_disp);
     free(fc->stack_size);
     free(fc->pc_labels);
@@ -2015,6 +2228,12 @@ static bool fn_setup(NCtx *c, FnCode *fc, const BcFunction *fn,
     fc->local_disp = (uint32_t *)calloc(fn->local_count == 0 ? 1u
                                                             : fn->local_count,
                                         sizeof(uint32_t));
+    fc->local_reg = (int8_t *)malloc((fn->local_count == 0 ? 1u
+                                                           : fn->local_count) *
+                                     sizeof(int8_t));
+    fc->local_size = (uint32_t *)calloc(fn->local_count == 0 ? 1u
+                                                            : fn->local_count,
+                                        sizeof(uint32_t));
     fc->stack_disp = (uint32_t *)calloc(fc->an.max_depth == 0 ? 1u
                                                              : fc->an.max_depth,
                                         sizeof(uint32_t));
@@ -2023,13 +2242,89 @@ static bool fn_setup(NCtx *c, FnCode *fc, const BcFunction *fn,
                                         sizeof(uint32_t));
     fc->pc_labels = (uint32_t *)malloc((size_t)fn->code_len *
                                        sizeof(uint32_t));
-    if (fc->local_disp == NULL || fc->stack_disp == NULL ||
+    if (fc->local_disp == NULL || fc->local_reg == NULL ||
+        fc->local_size == NULL || fc->stack_disp == NULL ||
         fc->stack_size == NULL || fc->pc_labels == NULL) {
         nc_set_err(c, "out of memory laying out native frame");
         return false;
     }
+    for (i = 0; i < (fn->local_count == 0 ? 1u : fn->local_count); i++) {
+        fc->local_reg[i] = -1;
+    }
     for (i = 0; i < fn->code_len; i++) {
         fc->pc_labels[i] = UINT32_MAX;
+    }
+    /* Callee-saved register allocation for hot single-word locals. */
+    if (fn->local_count > 0u && fn->code_len > 0u) {
+        bool *eligible = (bool *)calloc((size_t)fn->local_count, sizeof(bool));
+        uint64_t *uses = (uint64_t *)calloc((size_t)fn->local_count,
+                                            sizeof(uint64_t));
+        int32_t *loop_diff = (int32_t *)calloc((size_t)fn->code_len + 1u,
+                                               sizeof(int32_t));
+        if (eligible != NULL && uses != NULL && loop_diff != NULL) {
+            int32_t loop_depth = 0;
+            uint32_t slot_k;
+            for (i = 0; i < fn->local_count; i++) {
+                eligible[i] =
+                    is_callee_saved_eligible_type(mod, fn->local_types[i]);
+            }
+            for (i = 0; i < fn->code_len; i++) {
+                const BcInstr *ins = &fn->code[i];
+                BcOp op = (BcOp)ins->op;
+                if ((op == BC_JMP || op == BC_JMP_IF_FALSE ||
+                     op == BC_JMP_IF_TRUE) &&
+                    ins->operand <= i && ins->operand < fn->code_len) {
+                    loop_diff[ins->operand]++;
+                    loop_diff[i + 1u]--;
+                }
+                if (op == BC_MAKE_REF || op == BC_EXC_TAKE) {
+                    if (ins->operand < fn->local_count) {
+                        eligible[ins->operand] = false;
+                    }
+                } else if (op == BC_MAKE_SLICE || op == BC_ARRAY_SET_LOCAL ||
+                           op == BC_ARRAY_SET_LOCAL_NC) {
+                    if (ins->imm < (uint64_t)fn->local_count) {
+                        eligible[(uint32_t)ins->imm] = false;
+                    }
+                } else if (op == BC_FIELD_SET_LOCAL) {
+                    uint32_t lslot = (uint32_t)(ins->imm & UINT32_MAX);
+                    if (lslot < fn->local_count) {
+                        eligible[lslot] = false;
+                    }
+                }
+            }
+            for (i = 0; i < fn->code_len; i++) {
+                const BcInstr *ins = &fn->code[i];
+                BcOp op = (BcOp)ins->op;
+                loop_depth += loop_diff[i];
+                if (!fc->an.reachable[i]) {
+                    continue;
+                }
+                if ((op == BC_LOAD || op == BC_STORE) &&
+                    ins->operand < fn->local_count && eligible[ins->operand]) {
+                    uses[ins->operand] += (loop_depth > 0) ? 4u : 1u;
+                }
+            }
+            for (slot_k = 0; slot_k < MAX_CALLEE_SAVED; slot_k++) {
+                uint32_t best = UINT32_MAX;
+                uint64_t best_uses = 0u;
+                for (i = 0; i < fn->local_count; i++) {
+                    if (eligible[i] && fc->local_reg[i] < 0 &&
+                        uses[i] > best_uses) {
+                        best = i;
+                        best_uses = uses[i];
+                    }
+                }
+                if (best == UINT32_MAX) {
+                    break;
+                }
+                fc->local_reg[best] = (int8_t)fc->ncallee_saved;
+                fc->ncallee_saved++;
+            }
+        }
+        free(eligible);
+        free(uses);
+        free(loop_diff);
     }
     for (i = 0; i < fn->local_count; i++) {
         TypeLayout tl;
@@ -2037,8 +2332,11 @@ static bool fn_setup(NCtx *c, FnCode *fc, const BcFunction *fn,
             nc_set_err(c, "invalid local type layout");
             return false;
         }
-        fc->local_disp[i] =
-            fn_frame_alloc(&used, tl.size, tl.align);
+        fc->local_size[i] = tl.size;
+        if (fc->local_reg[i] < 0) {
+            fc->local_disp[i] =
+                fn_frame_alloc(&used, tl.size, tl.align);
+        }
     }
     for (i = 0; i < fc->an.max_depth; i++) {
         uint32_t best_size = 0;
@@ -2147,6 +2445,9 @@ static bool fn_setup(NCtx *c, FnCode *fc, const BcFunction *fn,
     fc->cl_ret_disp = fn_frame_alloc(
         &used, fc->cl_ret_size == 0 ? 1u : fc->cl_ret_size,
         fc->cl_ret_align == 0 ? 1u : fc->cl_ret_align);
+    for (i = 0; i < fc->ncallee_saved; i++) {
+        fc->save_disp[i] = fn_frame_alloc(&used, 8u, 8u);
+    }
     used = align_up_u32(used, 16u);
     fc->used_before_out = used;
     fc->out_area = align_up_u32(max_out, 16u);
@@ -2160,9 +2461,12 @@ static bool fn_setup(NCtx *c, FnCode *fc, const BcFunction *fn,
 
 static void emit_prologue(FnCode *fc) {
     NCtx *c = fc->c;
-    x64_push(&c->a, XRBP);
-    x64_mov_rr(&c->a, true, XRBP, XRSP);
-    x64_alu_ri32(&c->a, 5u, true, XRSP, (int32_t)fc->frame_size);
+    uint32_t k;
+    mc_enter_frame(&c->a, fc->frame_size);
+    for (k = 0; k < fc->ncallee_saved; k++) {
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(fc->save_disp[k], 0),
+                   callee_saved_regs[k]);
+    }
 }
 
 static void emit_frame_zero(FnCode *fc) {
@@ -2173,20 +2477,21 @@ static void emit_frame_zero(FnCode *fc) {
         return;
     }
     for (i = fc->fn->nparams; i < fc->fn->local_count; i++) {
-        TypeLayout tl;
-        if (!layout_type(mod, fc->fn->local_types[i], &tl)) {
-            nc_set_err(c, "invalid local layout");
-            return;
+        if (fc->local_reg[i] >= 0) {
+            XReg reg = callee_saved_regs[(uint32_t)fc->local_reg[i]];
+            mc_alu_rr(&c->a, 0x31u, false, reg, reg);
+        } else {
+            TypeLayout tl;
+            if (!layout_type(mod, fc->fn->local_types[i], &tl)) {
+                nc_set_err(c, "invalid local layout");
+                return;
+            }
+            emit_zero_mem(c, R_FP, mem_disp(fc->local_disp[i], 0),
+                          value_alloc_size(tl.size, tl.align));
         }
-        emit_zero_mem(c, XRBP, mem_disp(fc->local_disp[i], 0),
-                      value_alloc_size(tl.size, tl.align));
     }
-    for (i = 0; i < fc->an.max_depth; i++) {
-        emit_zero_mem(c, XRBP, mem_disp(fc->stack_disp[i], 0),
-                      fc->stack_size[i]);
-    }
-    emit_zero_mem(c, XRBP, mem_disp(fc->tmp_disp, 0), TMP_REGION_SIZE);
-    emit_zero_mem(c, XRBP, mem_disp(fc->sret_temp_disp, 0), 32u);
+    emit_zero_mem(c, R_FP, mem_disp(fc->tmp_disp, 0), TMP_REGION_SIZE);
+    emit_zero_mem(c, R_FP, mem_disp(fc->sret_temp_disp, 0), 32u);
 }
 
 static void emit_frame_enter(FnCode *fc) {
@@ -2194,9 +2499,9 @@ static void emit_frame_enter(FnCode *fc) {
     if (!c->track_frames) {
         return;
     }
-    x64_lea_sym(&c->a, XRDI, c->funcname_syms[fc->fn_index]);
-    x64_lea_sym(&c->a, XRSI, c->srcpath_sym);
-    x64_call_sym(&c->a, rt_sym(c, "rt_native_frame_enter"));
+    mc_lea_sym(&c->a, R_ARG0, c->funcname_syms[fc->fn_index]);
+    mc_lea_sym(&c->a, R_ARG1, c->srcpath_sym);
+    mc_call_sym(&c->a, rt_sym(c, "rt_native_frame_enter"));
 }
 
 /* ------------------------------------------------------------------ */
@@ -2205,7 +2510,7 @@ static void emit_frame_enter(FnCode *fc) {
 
 static void emit_cond_trap(NCtx *c, XCond ok_cond, uint32_t trap) {
     uint32_t ok = x64_new_label(&c->a);
-    x64_jcc_label(&c->a, ok_cond, ok);
+    mc_jcc_label(&c->a, ok_cond, ok);
     emit_trap(c, trap);
     x64_bind_label(&c->a, ok);
 }
@@ -2216,7 +2521,7 @@ static void emit_zero_value(NCtx *c, uint32_t disp, int32_t off, TypeId ty) {
         nc_set_err(c, "invalid zero value type");
         return;
     }
-    emit_zero_mem(c, XRBP, mem_disp(disp, off), tl.size);
+    emit_zero_mem(c, R_FP, mem_disp(disp, off), tl.size);
 }
 
 static void emit_copy_value(NCtx *c, uint32_t dst_disp, int32_t dst_off,
@@ -2226,32 +2531,32 @@ static void emit_copy_value(NCtx *c, uint32_t dst_disp, int32_t dst_off,
         nc_set_err(c, "invalid value copy type");
         return;
     }
-    emit_copy_fixed(c, XRBP, mem_disp(dst_disp, dst_off),
-                    XRBP, mem_disp(src_disp, src_off), tl.size);
+    emit_copy_fixed(c, R_FP, mem_disp(dst_disp, dst_off),
+                    R_FP, mem_disp(src_disp, src_off), tl.size);
 }
 
 static void emit_store_int_result(NCtx *c, uint32_t dst_disp, bool is64,
                                   XReg src) {
     if (is64) {
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(dst_disp, 0), src);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(dst_disp, 0), src);
     } else {
-        x64_mov_mr(&c->a, false, XRBP, mem_disp(dst_disp, 0), src);
+        mc_mov_mr(&c->a, false, R_FP, mem_disp(dst_disp, 0), src);
     }
 }
 
 static void emit_bool_store_from_flags(NCtx *c, XCond cond, uint32_t dst_disp) {
-    x64_mov_ri32(&c->a, XRAX, 0);
-    x64_setcc(&c->a, cond, XRAX);
-    x64_mov_m8_r8(&c->a, XRBP, mem_disp(dst_disp, 0), XRAX);
+    mc_mov_ri32(&c->a, R_AX, 0);
+    mc_setcc(&c->a, cond, R_AX);
+    mc_mov_m8_r8(&c->a, R_FP, mem_disp(dst_disp, 0), R_AX);
 }
 
 static void emit_neg_int(NCtx *c, bool is64, bool nocheck, uint32_t disp) {
-    x64_mov_rm(&c->a, is64, XRAX, XRBP, mem_disp(disp, 0));
-    x64_neg(&c->a, is64, XRAX);
+    mc_mov_rm(&c->a, is64, R_AX, R_FP, mem_disp(disp, 0));
+    mc_neg(&c->a, is64, R_AX);
     if (!nocheck) {
         emit_cond_trap(c, XCC_JNO, (uint32_t)RT_TRAP_R0002);
     }
-    emit_store_int_result(c, disp, is64, XRAX);
+    emit_store_int_result(c, disp, is64, R_AX);
 }
 
 static bool int_op_class(BcOp op, bool *is64, bool *is_signed, bool *is_cmp,
@@ -2281,9 +2586,9 @@ static void emit_int_binop(FnCode *fc, const BcInstr *ins, int32_t d) {
     }
     if (is_cmp) {
         XCond cond = XCC_JE;
-        x64_mov_rm(&c->a, is64, XRAX, XRBP, mem_disp(lhs_disp, 0));
-        x64_mov_rm(&c->a, is64, XRCX, XRBP, mem_disp(rhs_disp, 0));
-        x64_cmp_rr(&c->a, is64, XRAX, XRCX);
+        mc_mov_rm(&c->a, is64, R_AX, R_FP, mem_disp(lhs_disp, 0));
+        mc_mov_rm(&c->a, is64, R_CX, R_FP, mem_disp(rhs_disp, 0));
+        mc_cmp_rr(&c->a, is64, R_AX, R_CX);
         switch (op) {
         case BC_EQ_I32: case BC_EQ_I64:
         case BC_EQ_U32: case BC_EQ_U64: cond = XCC_JE; break;
@@ -2317,10 +2622,10 @@ static void emit_int_binop(FnCode *fc, const BcInstr *ins, int32_t d) {
                    op == BC_XOR_U32 || op == BC_XOR_U64) {
             opcode = 0x31u;
         }
-        x64_mov_rm(&c->a, is64, XRAX, XRBP, mem_disp(lhs_disp, 0));
-        x64_mov_rm(&c->a, is64, XRCX, XRBP, mem_disp(rhs_disp, 0));
-        x64_alu_rr(&c->a, opcode, is64, XRAX, XRCX);
-        emit_store_int_result(c, dst_disp, is64, XRAX);
+        mc_mov_rm(&c->a, is64, R_AX, R_FP, mem_disp(lhs_disp, 0));
+        mc_mov_rm(&c->a, is64, R_CX, R_FP, mem_disp(rhs_disp, 0));
+        mc_alu_rr(&c->a, opcode, is64, R_AX, R_CX);
+        emit_store_int_result(c, dst_disp, is64, R_AX);
         return;
     }
     case BC_SHL_I32: case BC_SHL_I64:
@@ -2333,12 +2638,12 @@ static void emit_int_binop(FnCode *fc, const BcInstr *ins, int32_t d) {
         if (is_shr) {
             ext = is_signed ? 7u : 5u;
         }
-        x64_mov_rm(&c->a, is64, XRAX, XRBP, mem_disp(lhs_disp, 0));
-        x64_mov_rm(&c->a, is64, XRCX, XRBP, mem_disp(rhs_disp, 0));
-        x64_cmp_ri32(&c->a, is64, XRCX, is64 ? 64 : 32);
+        mc_mov_rm(&c->a, is64, R_AX, R_FP, mem_disp(lhs_disp, 0));
+        mc_mov_rm(&c->a, is64, R_CX, R_FP, mem_disp(rhs_disp, 0));
+        mc_cmp_ri32(&c->a, is64, R_CX, is64 ? 64 : 32);
         emit_cond_trap(c, XCC_JB, (uint32_t)RT_TRAP_R0002);
-        x64_shift_cl(&c->a, ext, is64, XRAX);
-        emit_store_int_result(c, dst_disp, is64, XRAX);
+        mc_shift_cx(&c->a, ext, is64, R_AX);
+        emit_store_int_result(c, dst_disp, is64, R_AX);
         return;
     }
     default:
@@ -2362,57 +2667,71 @@ static void emit_int_binop(FnCode *fc, const BcInstr *ins, int32_t d) {
             nc_set_err(c, "invalid integer arithmetic opcode");
             return;
         }
-        x64_mov_rm(&c->a, is64, XRAX, XRBP, mem_disp(lhs_disp, 0));
-        x64_mov_rm(&c->a, is64, XRCX, XRBP, mem_disp(rhs_disp, 0));
+        mc_mov_rm(&c->a, is64, R_AX, R_FP, mem_disp(lhs_disp, 0));
+        mc_mov_rm(&c->a, is64, R_CX, R_FP, mem_disp(rhs_disp, 0));
         if (kind <= 2) {
+            XCond in_range = XCC_JNO;
             if (kind == 0) {
-                x64_alu_rr(&c->a, 0x01u, is64, XRAX, XRCX);
+                mc_alu_rr(&c->a, 0x01u, is64, R_AX, R_CX);
             } else if (kind == 1) {
-                x64_alu_rr(&c->a, 0x29u, is64, XRAX, XRCX);
+                mc_alu_rr(&c->a, 0x29u, is64, R_AX, R_CX);
+#ifdef AEGIR_NATIVE_ARM64
+            } else if (is_signed && !nocheck) {
+                a64_imul_checked(&c->a, is64, R_AX, R_CX);
+                in_range = XCC_JE;
+#endif
             } else {
-                x64_imul_rr(&c->a, is64, XRAX, XRCX);
+                mc_imul_rr(&c->a, is64, R_AX, R_CX);
             }
             if (is_signed && !nocheck) {
-                emit_cond_trap(c, XCC_JNO, (uint32_t)RT_TRAP_R0002);
+                emit_cond_trap(c, in_range, (uint32_t)RT_TRAP_R0002);
             }
-            emit_store_int_result(c, dst_disp, is64, XRAX);
+            emit_store_int_result(c, dst_disp, is64, R_AX);
             return;
         }
         /* Division / modulo. */
         if (!nocheck) {
-            x64_test_rr(&c->a, is64, XRCX, XRCX);
+            mc_test_rr(&c->a, is64, R_CX, R_CX);
             emit_cond_trap(c, XCC_JNE,
                            kind == 3 ? (uint32_t)RT_TRAP_R0001_DIV
                                      : (uint32_t)RT_TRAP_R0001_MOD);
             if (is_signed) {
                 uint32_t ok = x64_new_label(&c->a);
                 if (is64) {
-                    x64_mov_ri64(&c->a, XR10, UINT64_C(0x8000000000000000));
-                    x64_cmp_rr(&c->a, true, XRAX, XR10);
+                    mc_mov_ri64(&c->a, R_T10, UINT64_C(0x8000000000000000));
+                    mc_cmp_rr(&c->a, true, R_AX, R_T10);
                 } else {
-                    x64_cmp_ri32(&c->a, false, XRAX, INT32_MIN);
+                    mc_cmp_ri32(&c->a, false, R_AX, INT32_MIN);
                 }
-                x64_jcc_label(&c->a, XCC_JNE, ok);
-                x64_cmp_ri32(&c->a, is64, XRCX, -1);
-                x64_jcc_label(&c->a, XCC_JNE, ok);
+                mc_jcc_label(&c->a, XCC_JNE, ok);
+                mc_cmp_ri32(&c->a, is64, R_CX, -1);
+                mc_jcc_label(&c->a, XCC_JNE, ok);
                 emit_trap(c, (uint32_t)RT_TRAP_R0002);
                 x64_bind_label(&c->a, ok);
             }
         }
+#ifdef AEGIR_NATIVE_ARM64
+        if (kind == 3) {
+            a64_div(&c->a, is64, is_signed, R_AX, R_AX, R_CX);
+        } else {
+            a64_rem(&c->a, is64, is_signed, R_DX, R_AX, R_CX);
+        }
+#else
         if (is_signed) {
             if (is64) {
                 x64_cqo(&c->a);
-                x64_idiv(&c->a, true, XRCX);
+                x64_idiv(&c->a, true, R_CX);
             } else {
                 x64_cdq(&c->a);
-                x64_idiv(&c->a, false, XRCX);
+                x64_idiv(&c->a, false, R_CX);
             }
         } else {
-            x64_alu_rr(&c->a, 0x31u, false, XRDX, XRDX);
-            x64_div(&c->a, is64, XRCX);
+            mc_alu_rr(&c->a, 0x31u, false, R_DX, R_DX);
+            x64_div(&c->a, is64, R_CX);
         }
+#endif
         emit_store_int_result(c, dst_disp, is64,
-                              kind == 3 ? XRAX : XRDX);
+                              kind == 3 ? R_AX : R_DX);
     }
 }
 
@@ -2432,47 +2751,47 @@ static void emit_float_binop(FnCode *fc, const BcInstr *ins, int32_t d) {
                     op == BC_ADD_F64 || op == BC_SUB_F64 ||
                     op == BC_MUL_F64 || op == BC_DIV_F64);
     if (is32) {
-        x64_movss_load(&c->a, 0, XRBP, mem_disp(lhs_disp, 0));
-        x64_movss_load(&c->a, 1, XRBP, mem_disp(rhs_disp, 0));
+        mc_movss_load(&c->a, 0, R_FP, mem_disp(lhs_disp, 0));
+        mc_movss_load(&c->a, 1, R_FP, mem_disp(rhs_disp, 0));
     } else {
-        x64_movsd_load(&c->a, 0, XRBP, mem_disp(lhs_disp, 0));
-        x64_movsd_load(&c->a, 1, XRBP, mem_disp(rhs_disp, 0));
+        mc_movsd_load(&c->a, 0, R_FP, mem_disp(lhs_disp, 0));
+        mc_movsd_load(&c->a, 1, R_FP, mem_disp(rhs_disp, 0));
     }
     if (is_cmp) {
         XCond cond;
         if (is32) {
-            x64_ucomiss(&c->a, 0, 1);
+            mc_ucomiss(&c->a, 0, 1);
         } else {
-            x64_ucomisd(&c->a, 0, 1);
+            mc_ucomisd(&c->a, 0, 1);
         }
         switch (op) {
         case BC_EQ_F32: case BC_EQ_F64:
-            x64_mov_ri32(&c->a, XRAX, 0);
-            x64_mov_ri32(&c->a, XRDX, 0);
-            x64_setcc(&c->a, XCC_JE, XRAX);
-            x64_setcc(&c->a, XCC_JNP, XRDX);
-            x64_alu_rr(&c->a, 0x21u, false, XRAX, XRDX);
+            mc_mov_ri32(&c->a, R_AX, 0);
+            mc_mov_ri32(&c->a, R_DX, 0);
+            mc_setcc(&c->a, XCC_JE, R_AX);
+            mc_setcc(&c->a, XCC_JNP, R_DX);
+            mc_alu_rr(&c->a, 0x21u, false, R_AX, R_DX);
             break;
         case BC_NE_F32: case BC_NE_F64:
-            x64_mov_ri32(&c->a, XRAX, 0);
-            x64_mov_ri32(&c->a, XRDX, 0);
-            x64_setcc(&c->a, XCC_JNE, XRAX);
-            x64_setcc(&c->a, XCC_JP, XRDX);
-            x64_alu_rr(&c->a, 0x09u, false, XRAX, XRDX);
+            mc_mov_ri32(&c->a, R_AX, 0);
+            mc_mov_ri32(&c->a, R_DX, 0);
+            mc_setcc(&c->a, XCC_JNE, R_AX);
+            mc_setcc(&c->a, XCC_JP, R_DX);
+            mc_alu_rr(&c->a, 0x09u, false, R_AX, R_DX);
             break;
         case BC_LT_F32: case BC_LT_F64:
-            x64_mov_ri32(&c->a, XRAX, 0);
-            x64_mov_ri32(&c->a, XRDX, 0);
-            x64_setcc(&c->a, XCC_JB, XRAX);
-            x64_setcc(&c->a, XCC_JNP, XRDX);
-            x64_alu_rr(&c->a, 0x21u, false, XRAX, XRDX);
+            mc_mov_ri32(&c->a, R_AX, 0);
+            mc_mov_ri32(&c->a, R_DX, 0);
+            mc_setcc(&c->a, XCC_JB, R_AX);
+            mc_setcc(&c->a, XCC_JNP, R_DX);
+            mc_alu_rr(&c->a, 0x21u, false, R_AX, R_DX);
             break;
         case BC_LE_F32: case BC_LE_F64:
-            x64_mov_ri32(&c->a, XRAX, 0);
-            x64_mov_ri32(&c->a, XRDX, 0);
-            x64_setcc(&c->a, XCC_JBE, XRAX);
-            x64_setcc(&c->a, XCC_JNP, XRDX);
-            x64_alu_rr(&c->a, 0x21u, false, XRAX, XRDX);
+            mc_mov_ri32(&c->a, R_AX, 0);
+            mc_mov_ri32(&c->a, R_DX, 0);
+            mc_setcc(&c->a, XCC_JBE, R_AX);
+            mc_setcc(&c->a, XCC_JNP, R_DX);
+            mc_alu_rr(&c->a, 0x21u, false, R_AX, R_DX);
             break;
         case BC_GT_F32: case BC_GT_F64:
             cond = XCC_JA;
@@ -2483,7 +2802,7 @@ static void emit_float_binop(FnCode *fc, const BcInstr *ins, int32_t d) {
             emit_bool_store_from_flags(c, cond, dst_disp);
             return;
         }
-        x64_mov_m8_r8(&c->a, XRBP, mem_disp(dst_disp, 0), XRAX);
+        mc_mov_m8_r8(&c->a, R_FP, mem_disp(dst_disp, 0), R_AX);
         return;
     }
     {
@@ -2495,23 +2814,23 @@ static void emit_float_binop(FnCode *fc, const BcInstr *ins, int32_t d) {
         case BC_DIV_F32: case BC_DIV_F64: opcode = 0x5Eu; break;
         default: opcode = 0x58u; break;
         }
-        x64_sse_arith(&c->a, prefix, opcode, 0, 1);
+        mc_sse_arith(&c->a, prefix, opcode, 0, 1);
         if (is32) {
             uint32_t ok = x64_new_label(&c->a);
-            x64_ucomiss(&c->a, 0, 0);
-            x64_jcc_label(&c->a, XCC_JNP, ok);
-            x64_mov_ri32(&c->a, XRAX, UINT32_C(0x7FC00000));
-            x64_movd_xmm_gpr(&c->a, 0, XRAX);
+            mc_ucomiss(&c->a, 0, 0);
+            mc_jcc_label(&c->a, XCC_JNP, ok);
+            mc_mov_ri32(&c->a, R_AX, UINT32_C(0x7FC00000));
+            mc_movd_xmm_gpr(&c->a, 0, R_AX);
             x64_bind_label(&c->a, ok);
-            x64_movss_store(&c->a, XRBP, mem_disp(dst_disp, 0), 0);
+            mc_movss_store(&c->a, R_FP, mem_disp(dst_disp, 0), 0);
         } else {
             uint32_t ok = x64_new_label(&c->a);
-            x64_ucomisd(&c->a, 0, 0);
-            x64_jcc_label(&c->a, XCC_JNP, ok);
-            x64_mov_ri64(&c->a, XRAX, UINT64_C(0x7FF8000000000000));
-            x64_movq_xmm_gpr(&c->a, 0, XRAX);
+            mc_ucomisd(&c->a, 0, 0);
+            mc_jcc_label(&c->a, XCC_JNP, ok);
+            mc_mov_ri64(&c->a, R_AX, UINT64_C(0x7FF8000000000000));
+            mc_movq_xmm_gpr(&c->a, 0, R_AX);
             x64_bind_label(&c->a, ok);
-            x64_movsd_store(&c->a, XRBP, mem_disp(dst_disp, 0), 0);
+            mc_movsd_store(&c->a, R_FP, mem_disp(dst_disp, 0), 0);
         }
     }
 }
@@ -2520,116 +2839,116 @@ static void emit_float_to_int(NCtx *c, TypeKind dk, uint32_t disp) {
     X64Asm *as = &c->a;
     uint32_t not_nan = x64_new_label(as);
     uint32_t done = x64_new_label(as);
-    x64_ucomisd(as, 0, 0);
-    x64_jcc_label(as, XCC_JNP, not_nan);
-    x64_alu_rr(as, 0x31u, false, XRAX, XRAX);
-    x64_jmp_label(as, done);
+    mc_ucomisd(as, 0, 0);
+    mc_jcc_label(as, XCC_JNP, not_nan);
+    mc_alu_rr(as, 0x31u, false, R_AX, R_AX);
+    mc_jmp_label(as, done);
     x64_bind_label(as, not_nan);
     if (dk == TY_I32) {
         uint32_t not_lo = x64_new_label(as);
         uint32_t in_range = x64_new_label(as);
-        x64_mov_ri64(as, XRAX, UINT64_C(0xC1E0000000000000));
-        x64_movq_xmm_gpr(as, 1, XRAX);
-        x64_ucomisd(as, 0, 1);
-        x64_jcc_label(as, XCC_JAE, not_lo);
-        x64_mov_ri32(as, XRAX, UINT32_C(0x80000000));
-        x64_jmp_label(as, done);
+        mc_mov_ri64(as, R_AX, UINT64_C(0xC1E0000000000000));
+        mc_movq_xmm_gpr(as, 1, R_AX);
+        mc_ucomisd(as, 0, 1);
+        mc_jcc_label(as, XCC_JAE, not_lo);
+        mc_mov_ri32(as, R_AX, UINT32_C(0x80000000));
+        mc_jmp_label(as, done);
         x64_bind_label(as, not_lo);
-        x64_mov_ri64(as, XRAX, UINT64_C(0x41DFFFFFFFC00000));
-        x64_movq_xmm_gpr(as, 1, XRAX);
-        x64_ucomisd(as, 0, 1);
-        x64_jcc_label(as, XCC_JBE, in_range);
-        x64_mov_ri32(as, XRAX, UINT32_C(0x7FFFFFFF));
-        x64_jmp_label(as, done);
+        mc_mov_ri64(as, R_AX, UINT64_C(0x41DFFFFFFFC00000));
+        mc_movq_xmm_gpr(as, 1, R_AX);
+        mc_ucomisd(as, 0, 1);
+        mc_jcc_label(as, XCC_JBE, in_range);
+        mc_mov_ri32(as, R_AX, UINT32_C(0x7FFFFFFF));
+        mc_jmp_label(as, done);
         x64_bind_label(as, in_range);
-        x64_cvttsd2si(as, false, XRAX, 0);
+        mc_cvttsd2si(as, false, R_AX, 0);
     } else if (dk == TY_U32) {
         uint32_t pos = x64_new_label(as);
         uint32_t in_range = x64_new_label(as);
-        x64_alu_rr(as, 0x31u, false, XRAX, XRAX);
-        x64_movq_xmm_gpr(as, 1, XRAX);
-        x64_ucomisd(as, 0, 1);
-        x64_jcc_label(as, XCC_JA, pos);
-        x64_alu_rr(as, 0x31u, false, XRAX, XRAX);
-        x64_jmp_label(as, done);
+        mc_alu_rr(as, 0x31u, false, R_AX, R_AX);
+        mc_movq_xmm_gpr(as, 1, R_AX);
+        mc_ucomisd(as, 0, 1);
+        mc_jcc_label(as, XCC_JA, pos);
+        mc_alu_rr(as, 0x31u, false, R_AX, R_AX);
+        mc_jmp_label(as, done);
         x64_bind_label(as, pos);
-        x64_mov_ri64(as, XRAX, UINT64_C(0x41EFFFFFFFE00000));
-        x64_movq_xmm_gpr(as, 1, XRAX);
-        x64_ucomisd(as, 0, 1);
-        x64_jcc_label(as, XCC_JBE, in_range);
-        x64_mov_ri32(as, XRAX, UINT32_MAX);
-        x64_jmp_label(as, done);
+        mc_mov_ri64(as, R_AX, UINT64_C(0x41EFFFFFFFE00000));
+        mc_movq_xmm_gpr(as, 1, R_AX);
+        mc_ucomisd(as, 0, 1);
+        mc_jcc_label(as, XCC_JBE, in_range);
+        mc_mov_ri32(as, R_AX, UINT32_MAX);
+        mc_jmp_label(as, done);
         x64_bind_label(as, in_range);
-        x64_cvttsd2si(as, true, XRAX, 0);
+        mc_cvttsd2si(as, true, R_AX, 0);
     } else if (dk == TY_I64) {
         uint32_t not_lo = x64_new_label(as);
         uint32_t in_range = x64_new_label(as);
-        x64_mov_ri64(as, XRAX, UINT64_C(0xC3E0000000000000));
-        x64_movq_xmm_gpr(as, 1, XRAX);
-        x64_ucomisd(as, 0, 1);
-        x64_jcc_label(as, XCC_JAE, not_lo);
-        x64_mov_ri64(as, XRAX, UINT64_C(0x8000000000000000));
-        x64_jmp_label(as, done);
+        mc_mov_ri64(as, R_AX, UINT64_C(0xC3E0000000000000));
+        mc_movq_xmm_gpr(as, 1, R_AX);
+        mc_ucomisd(as, 0, 1);
+        mc_jcc_label(as, XCC_JAE, not_lo);
+        mc_mov_ri64(as, R_AX, UINT64_C(0x8000000000000000));
+        mc_jmp_label(as, done);
         x64_bind_label(as, not_lo);
-        x64_mov_ri64(as, XRAX, UINT64_C(0x43E0000000000000));
-        x64_movq_xmm_gpr(as, 1, XRAX);
-        x64_ucomisd(as, 0, 1);
-        x64_jcc_label(as, XCC_JB, in_range);
-        x64_mov_ri64(as, XRAX, UINT64_C(0x7FFFFFFFFFFFFFFF));
-        x64_jmp_label(as, done);
+        mc_mov_ri64(as, R_AX, UINT64_C(0x43E0000000000000));
+        mc_movq_xmm_gpr(as, 1, R_AX);
+        mc_ucomisd(as, 0, 1);
+        mc_jcc_label(as, XCC_JB, in_range);
+        mc_mov_ri64(as, R_AX, UINT64_C(0x7FFFFFFFFFFFFFFF));
+        mc_jmp_label(as, done);
         x64_bind_label(as, in_range);
-        x64_cvttsd2si(as, true, XRAX, 0);
+        mc_cvttsd2si(as, true, R_AX, 0);
     } else {
         uint32_t pos = x64_new_label(as);
         uint32_t not_huge = x64_new_label(as);
         uint32_t in_range = x64_new_label(as);
-        x64_alu_rr(as, 0x31u, false, XRAX, XRAX);
-        x64_movq_xmm_gpr(as, 1, XRAX);
-        x64_ucomisd(as, 0, 1);
-        x64_jcc_label(as, XCC_JA, pos);
-        x64_alu_rr(as, 0x31u, false, XRAX, XRAX);
-        x64_jmp_label(as, done);
+        mc_alu_rr(as, 0x31u, false, R_AX, R_AX);
+        mc_movq_xmm_gpr(as, 1, R_AX);
+        mc_ucomisd(as, 0, 1);
+        mc_jcc_label(as, XCC_JA, pos);
+        mc_alu_rr(as, 0x31u, false, R_AX, R_AX);
+        mc_jmp_label(as, done);
         x64_bind_label(as, pos);
-        x64_mov_ri64(as, XRAX, UINT64_C(0x43F0000000000000));
-        x64_movq_xmm_gpr(as, 1, XRAX);
-        x64_ucomisd(as, 0, 1);
-        x64_jcc_label(as, XCC_JB, not_huge);
-        x64_mov_ri64(as, XRAX, UINT64_C(0xFFFFFFFFFFFFFFFF));
-        x64_jmp_label(as, done);
+        mc_mov_ri64(as, R_AX, UINT64_C(0x43F0000000000000));
+        mc_movq_xmm_gpr(as, 1, R_AX);
+        mc_ucomisd(as, 0, 1);
+        mc_jcc_label(as, XCC_JB, not_huge);
+        mc_mov_ri64(as, R_AX, UINT64_C(0xFFFFFFFFFFFFFFFF));
+        mc_jmp_label(as, done);
         x64_bind_label(as, not_huge);
-        x64_mov_ri64(as, XRAX, UINT64_C(0x43E0000000000000));
-        x64_movq_xmm_gpr(as, 1, XRAX);
-        x64_ucomisd(as, 0, 1);
-        x64_jcc_label(as, XCC_JB, in_range);
-        x64_sse_arith(as, 0xF2u, 0x5Cu, 0, 1);
-        x64_cvttsd2si(as, true, XRAX, 0);
-        x64_mov_ri64(as, XRCX, UINT64_C(0x8000000000000000));
-        x64_alu_rr(as, 0x09u, true, XRAX, XRCX);
-        x64_jmp_label(as, done);
+        mc_mov_ri64(as, R_AX, UINT64_C(0x43E0000000000000));
+        mc_movq_xmm_gpr(as, 1, R_AX);
+        mc_ucomisd(as, 0, 1);
+        mc_jcc_label(as, XCC_JB, in_range);
+        mc_sse_arith(as, 0xF2u, 0x5Cu, 0, 1);
+        mc_cvttsd2si(as, true, R_AX, 0);
+        mc_mov_ri64(as, R_CX, UINT64_C(0x8000000000000000));
+        mc_alu_rr(as, 0x09u, true, R_AX, R_CX);
+        mc_jmp_label(as, done);
         x64_bind_label(as, in_range);
-        x64_cvttsd2si(as, true, XRAX, 0);
+        mc_cvttsd2si(as, true, R_AX, 0);
     }
     x64_bind_label(as, done);
     if (dk == TY_I32 || dk == TY_U32) {
-        x64_mov_mr(as, false, XRBP, mem_disp(disp, 0), XRAX);
+        mc_mov_mr(as, false, R_FP, mem_disp(disp, 0), R_AX);
     } else {
-        x64_mov_mr(as, true, XRBP, mem_disp(disp, 0), XRAX);
+        mc_mov_mr(as, true, R_FP, mem_disp(disp, 0), R_AX);
     }
 }
 
 static void emit_load_raw_integer(NCtx *c, TypeKind sk, uint32_t disp) {
     switch (sk) {
     case TY_BOOL:
-        x64_movzx_r32_m8(&c->a, XRAX, XRBP, mem_disp(disp, 0));
+        mc_movzx_r32_m8(&c->a, R_AX, R_FP, mem_disp(disp, 0));
         break;
     case TY_I32:
-        x64_movsxd_r64_m32(&c->a, XRAX, XRBP, mem_disp(disp, 0));
+        mc_movsxd_r64_m32(&c->a, R_AX, R_FP, mem_disp(disp, 0));
         break;
     case TY_U32:
-        x64_mov_rm(&c->a, false, XRAX, XRBP, mem_disp(disp, 0));
+        mc_mov_rm(&c->a, false, R_AX, R_FP, mem_disp(disp, 0));
         break;
     default:
-        x64_mov_rm(&c->a, true, XRAX, XRBP, mem_disp(disp, 0));
+        mc_mov_rm(&c->a, true, R_AX, R_FP, mem_disp(disp, 0));
         break;
     }
 }
@@ -2637,17 +2956,17 @@ static void emit_load_raw_integer(NCtx *c, TypeKind sk, uint32_t disp) {
 static void emit_canonical_nan_xmm0(NCtx *c, bool is32) {
     uint32_t ok = x64_new_label(&c->a);
     if (is32) {
-        x64_ucomiss(&c->a, 0, 0);
+        mc_ucomiss(&c->a, 0, 0);
     } else {
-        x64_ucomisd(&c->a, 0, 0);
+        mc_ucomisd(&c->a, 0, 0);
     }
-    x64_jcc_label(&c->a, XCC_JNP, ok);
+    mc_jcc_label(&c->a, XCC_JNP, ok);
     if (is32) {
-        x64_mov_ri32(&c->a, XRAX, UINT32_C(0x7FC00000));
-        x64_movd_xmm_gpr(&c->a, 0, XRAX);
+        mc_mov_ri32(&c->a, R_AX, UINT32_C(0x7FC00000));
+        mc_movd_xmm_gpr(&c->a, 0, R_AX);
     } else {
-        x64_mov_ri64(&c->a, XRAX, UINT64_C(0x7FF8000000000000));
-        x64_movq_xmm_gpr(&c->a, 0, XRAX);
+        mc_mov_ri64(&c->a, R_AX, UINT64_C(0x7FF8000000000000));
+        mc_movq_xmm_gpr(&c->a, 0, R_AX);
     }
     x64_bind_label(&c->a, ok);
 }
@@ -2656,26 +2975,26 @@ static void emit_unsigned64_to_float(NCtx *c, bool is32) {
     X64Asm *as = &c->a;
     uint32_t small = x64_new_label(as);
     uint32_t done = x64_new_label(as);
-    x64_test_rr(as, true, XRAX, XRAX);
-    x64_jcc_label(as, XCC_JGE, small);
-    x64_mov_rr(as, true, XRCX, XRAX);
-    x64_shift_imm8(as, 5u, true, XRCX, 1u);
-    x64_mov_rr(as, true, XRDX, XRAX);
-    x64_alu_ri32(as, 4u, true, XRDX, 1);
-    x64_alu_rr(as, 0x09u, true, XRCX, XRDX);
+    mc_test_rr(as, true, R_AX, R_AX);
+    mc_jcc_label(as, XCC_JGE, small);
+    mc_mov_rr(as, true, R_CX, R_AX);
+    mc_shift_imm8(as, 5u, true, R_CX, 1u);
+    mc_mov_rr(as, true, R_DX, R_AX);
+    mc_alu_ri32(as, 4u, true, R_DX, 1);
+    mc_alu_rr(as, 0x09u, true, R_CX, R_DX);
     if (is32) {
-        x64_cvtsi2ss(as, true, 0, XRCX);
-        x64_sse_arith(as, 0xF3u, 0x58u, 0, 0);
+        mc_cvtsi2ss(as, true, 0, R_CX);
+        mc_sse_arith(as, 0xF3u, 0x58u, 0, 0);
     } else {
-        x64_cvtsi2sd(as, true, 0, XRCX);
-        x64_sse_arith(as, 0xF2u, 0x58u, 0, 0);
+        mc_cvtsi2sd(as, true, 0, R_CX);
+        mc_sse_arith(as, 0xF2u, 0x58u, 0, 0);
     }
-    x64_jmp_label(as, done);
+    mc_jmp_label(as, done);
     x64_bind_label(as, small);
     if (is32) {
-        x64_cvtsi2ss(as, true, 0, XRAX);
+        mc_cvtsi2ss(as, true, 0, R_AX);
     } else {
-        x64_cvtsi2sd(as, true, 0, XRAX);
+        mc_cvtsi2sd(as, true, 0, R_AX);
     }
     x64_bind_label(as, done);
 }
@@ -2717,21 +3036,21 @@ static void emit_cast_at(FnCode *fc, uint32_t pc, const BcInstr *ins,
             return;
         }
         if (sk == TY_F32) {
-            x64_movss_load(&c->a, 0, XRBP, mem_disp(disp, 0));
+            mc_movss_load(&c->a, 0, R_FP, mem_disp(disp, 0));
             if (dk == TY_F64) {
-                x64_cvtss2sd(&c->a, 0, 0);
+                mc_cvtss2sd(&c->a, 0, 0);
                 emit_canonical_nan_xmm0(c, false);
-                x64_movsd_store(&c->a, XRBP, mem_disp(disp, 0), 0);
+                mc_movsd_store(&c->a, R_FP, mem_disp(disp, 0), 0);
             } else {
-                x64_cvtss2sd(&c->a, 0, 0);
+                mc_cvtss2sd(&c->a, 0, 0);
                 emit_float_to_int(c, dk, disp);
             }
         } else {
-            x64_movsd_load(&c->a, 0, XRBP, mem_disp(disp, 0));
+            mc_movsd_load(&c->a, 0, R_FP, mem_disp(disp, 0));
             if (dk == TY_F32) {
-                x64_cvtsd2ss(&c->a, 0, 0);
+                mc_cvtsd2ss(&c->a, 0, 0);
                 emit_canonical_nan_xmm0(c, true);
-                x64_movss_store(&c->a, XRBP, mem_disp(disp, 0), 0);
+                mc_movss_store(&c->a, R_FP, mem_disp(disp, 0), 0);
             } else {
                 emit_float_to_int(c, dk, disp);
             }
@@ -2749,21 +3068,21 @@ static void emit_cast_at(FnCode *fc, uint32_t pc, const BcInstr *ins,
         if (sk == TY_U64) {
             emit_unsigned64_to_float(c, is32);
         } else if (is32) {
-            x64_cvtsi2ss(&c->a, true, 0, XRAX);
+            mc_cvtsi2ss(&c->a, true, 0, R_AX);
         } else {
-            x64_cvtsi2sd(&c->a, true, 0, XRAX);
+            mc_cvtsi2sd(&c->a, true, 0, R_AX);
         }
         if (is32) {
-            x64_movss_store(&c->a, XRBP, mem_disp(disp, 0), 0);
+            mc_movss_store(&c->a, R_FP, mem_disp(disp, 0), 0);
         } else {
-            x64_movsd_store(&c->a, XRBP, mem_disp(disp, 0), 0);
+            mc_movsd_store(&c->a, R_FP, mem_disp(disp, 0), 0);
         }
         return;
     }
     if (dk == TY_I32 || dk == TY_U32) {
-        x64_mov_mr(&c->a, false, XRBP, mem_disp(disp, 0), XRAX);
+        mc_mov_mr(&c->a, false, R_FP, mem_disp(disp, 0), R_AX);
     } else {
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(disp, 0), XRAX);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(disp, 0), R_AX);
     }
 }
 
@@ -2779,9 +3098,9 @@ static void emit_str_eq_ne(FnCode *fc, const BcInstr *ins, int32_t d) {
     emit_call_generic(c, fc->out_area, true, rt_sym(c, "rt_str_eq"),
                       TID_BOOL, args, 4u, bdisp, 0);
     if ((BcOp)ins->op == BC_NE_STR) {
-        x64_movzx_r32_m8(&c->a, XRAX, XRBP, mem_disp(bdisp, 0));
-        x64_alu_ri32(&c->a, 6u, false, XRAX, 1);
-        x64_mov_m8_r8(&c->a, XRBP, mem_disp(bdisp, 0), XRAX);
+        mc_movzx_r32_m8(&c->a, R_AX, R_FP, mem_disp(bdisp, 0));
+        mc_alu_ri32(&c->a, 6u, false, R_AX, 1);
+        mc_mov_m8_r8(&c->a, R_FP, mem_disp(bdisp, 0), R_AX);
     }
 }
 
@@ -2797,8 +3116,8 @@ static void emit_str_cmp(FnCode *fc, const BcInstr *ins, int32_t d) {
     args[3] = cv_slot_off(fc, base + 1u, 8, TID_U32);
     emit_call_generic(c, fc->out_area, true, rt_sym(c, "rt_str_cmp"),
                       TID_I32, args, 4u, bdisp, 0);
-    x64_mov_rm(&c->a, false, XRAX, XRBP, mem_disp(bdisp, 0));
-    x64_cmp_ri32(&c->a, false, XRAX, 0);
+    mc_mov_rm(&c->a, false, R_AX, R_FP, mem_disp(bdisp, 0));
+    mc_cmp_ri32(&c->a, false, R_AX, 0);
     switch ((BcOp)ins->op) {
     case BC_LT_STR: cond = XCC_JL; break;
     case BC_LE_STR: cond = XCC_JLE; break;
@@ -2810,12 +3129,12 @@ static void emit_str_cmp(FnCode *fc, const BcInstr *ins, int32_t d) {
 
 static void emit_str_result_to_slot(NCtx *c, FnCode *fc, uint32_t slot) {
     uint32_t sdisp = fc->stack_disp[slot];
-    x64_mov_rm(&c->a, true, XRAX, XRBP,
+    mc_mov_rm(&c->a, true, R_AX, R_FP,
                mem_disp(fc->tmp_disp, TMP_STR_PTR));
-    x64_mov_mr(&c->a, true, XRBP, mem_disp(sdisp, 0), XRAX);
-    x64_mov_rm(&c->a, false, XRAX, XRBP,
+    mc_mov_mr(&c->a, true, R_FP, mem_disp(sdisp, 0), R_AX);
+    mc_mov_rm(&c->a, false, R_AX, R_FP,
                mem_disp(fc->tmp_disp, TMP_STR_LEN));
-    x64_mov_mr(&c->a, false, XRBP, mem_disp(sdisp, 8), XRAX);
+    mc_mov_mr(&c->a, false, R_FP, mem_disp(sdisp, 8), R_AX);
 }
 
 static const char *str_from_fn_name(TypeId src, bool fmt) {
@@ -3156,10 +3475,10 @@ static void emit_builtin_call(FnCode *fc, const BcInstr *ins, int32_t d) {
                           args, 1u, UINT32_MAX, 0);
         break;
     case BI_TASK_CANCEL:
-        x64_mov_rm(&c->a, true, XRAX, XRBP, mem_disp(bdisp, 0));
-        x64_mov_rm(&c->a, true, XRAX, XRAX, 0);
-        x64_mov_mr(&c->a, true, XRBP,
-                   mem_disp(fc->tmp_disp, (int32_t)TMP_QWORD0), XRAX);
+        mc_mov_rm(&c->a, true, R_AX, R_FP, mem_disp(bdisp, 0));
+        mc_mov_rm(&c->a, true, R_AX, R_AX, 0);
+        mc_mov_mr(&c->a, true, R_FP,
+                   mem_disp(fc->tmp_disp, (int32_t)TMP_QWORD0), R_AX);
         args[0] = cv_mem((int32_t)fc->tmp_disp, (int32_t)TMP_QWORD0,
                          TID_U64);
         emit_call_generic(c, fc->out_area, true,
@@ -3218,10 +3537,10 @@ static void emit_builtin_call(FnCode *fc, const BcInstr *ins, int32_t d) {
                           args, 1u, bdisp, 0);
         break;
     case BI_TASK_AWAIT_TIMEOUT:
-        x64_mov_rm(&c->a, true, XRAX, XRBP, mem_disp(bdisp, 0));
-        x64_mov_rm(&c->a, true, XRAX, XRAX, 0);
-        x64_mov_mr(&c->a, true, XRBP,
-                   mem_disp(fc->tmp_disp, (int32_t)TMP_QWORD0), XRAX);
+        mc_mov_rm(&c->a, true, R_AX, R_FP, mem_disp(bdisp, 0));
+        mc_mov_rm(&c->a, true, R_AX, R_AX, 0);
+        mc_mov_mr(&c->a, true, R_FP,
+                   mem_disp(fc->tmp_disp, (int32_t)TMP_QWORD0), R_AX);
         args[0] = cv_mem((int32_t)fc->tmp_disp, (int32_t)TMP_QWORD0,
                          TID_U64);
         args[1] = cv_slot(fc, base + 1u, TID_I64);
@@ -3307,12 +3626,12 @@ static void emit_builtin_call(FnCode *fc, const BcInstr *ins, int32_t d) {
                           NULL, 0u, bdisp, 0);
         break;
     case BI_STR_LEN:
-        x64_mov_rm(&c->a, false, XRAX, XRBP, mem_disp(bdisp, 8));
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(bdisp, 0), XRAX);
+        mc_mov_rm(&c->a, false, R_AX, R_FP, mem_disp(bdisp, 8));
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(bdisp, 0), R_AX);
         break;
     case BI_SLICE_LEN:
-        x64_mov_rm(&c->a, true, XRAX, XRBP, mem_disp(bdisp, 8));
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(bdisp, 0), XRAX);
+        mc_mov_rm(&c->a, true, R_AX, R_FP, mem_disp(bdisp, 8));
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(bdisp, 0), R_AX);
         break;
     case BI_STR_BYTE:
         args[0] = cv_slot_off(fc, base, 0, TID_U64);
@@ -3378,7 +3697,7 @@ static void emit_builtin_call(FnCode *fc, const BcInstr *ins, int32_t d) {
         emit_call_generic(c, fc->out_area, true,
                           rt_sym(c, "rt_buf_free"), TID_VOID,
                           args, 1u, UINT32_MAX, 0);
-        x64_mov_m64_ri32(&c->a, XRBP, mem_disp(bdisp, 0), 0);
+        mc_mov_m64_ri32(&c->a, R_FP, mem_disp(bdisp, 0), 0);
         break;
     case BI_SLOT_LOAD:
     case BI_SLOT_STORE:
@@ -3409,17 +3728,17 @@ static void emit_builtin_call(FnCode *fc, const BcInstr *ins, int32_t d) {
         emit_call_generic(c, fc->out_area, true,
                           rt_sym(c, "rt_fs_read_file"), TID_BOOL,
                           args, 4u, bdisp, 0);
-        x64_movzx_r32_m8(&c->a, XRAX, XRBP, mem_disp(bdisp, 0));
-        x64_test_rr(&c->a, false, XRAX, XRAX);
-        x64_jcc_label(&c->a, XCC_JE, skip);
-        x64_mov_rm(&c->a, true, XR10, XRBP,
+        mc_movzx_r32_m8(&c->a, R_AX, R_FP, mem_disp(bdisp, 0));
+        mc_test_rr(&c->a, false, R_AX, R_AX);
+        mc_jcc_label(&c->a, XCC_JE, skip);
+        mc_mov_rm(&c->a, true, R_T10, R_FP,
                    mem_disp(fc->stack_disp[base + 1u], 0));
-        x64_mov_rm(&c->a, true, XRAX, XRBP,
+        mc_mov_rm(&c->a, true, R_AX, R_FP,
                    mem_disp(fc->tmp_disp, (int32_t)TMP_STR_PTR));
-        x64_mov_mr(&c->a, true, XR10, 0, XRAX);
-        x64_mov_rm(&c->a, false, XRAX, XRBP,
+        mc_mov_mr(&c->a, true, R_T10, 0, R_AX);
+        mc_mov_rm(&c->a, false, R_AX, R_FP,
                    mem_disp(fc->tmp_disp, (int32_t)TMP_STR_LEN));
-        x64_mov_mr(&c->a, false, XR10, 8, XRAX);
+        mc_mov_mr(&c->a, false, R_T10, 8, R_AX);
         x64_bind_label(&c->a, skip);
         break;
     }
@@ -3462,11 +3781,11 @@ static void emit_builtin_call(FnCode *fc, const BcInstr *ins, int32_t d) {
 
 static void emit_index_bounds_imm(NCtx *c, XReg idx, uint32_t len) {
     uint32_t nonneg = x64_new_label(&c->a);
-    x64_test_rr(&c->a, true, idx, idx);
-    x64_jcc_label(&c->a, XCC_JGE, nonneg);
+    mc_test_rr(&c->a, true, idx, idx);
+    mc_jcc_label(&c->a, XCC_JGE, nonneg);
     emit_trap(c, (uint32_t)RT_TRAP_R0010);
     x64_bind_label(&c->a, nonneg);
-    x64_cmp_ri32(&c->a, true, idx, (int32_t)len);
+    mc_cmp_ri32(&c->a, true, idx, (int32_t)len);
     emit_cond_trap(c, XCC_JB, (uint32_t)RT_TRAP_R0010);
 }
 
@@ -3537,18 +3856,18 @@ static void emit_throw_op(FnCode *fc, const BcInstr *ins, int32_t d) {
         nc_set_err(c, "invalid exception enum type");
         return;
     }
-    x64_mov_rm(&c->a, false, XRAX, XRBP, mem_disp(sdisp, 0));
-    x64_cmp_ri32(&c->a, false, XRAX, 0);
+    mc_mov_rm(&c->a, false, R_AX, R_FP, mem_disp(sdisp, 0));
+    mc_cmp_ri32(&c->a, false, R_AX, 0);
     else_lab = x64_new_label(&c->a);
     done_lab = x64_new_label(&c->a);
-    x64_jcc_label(&c->a, XCC_JNE, else_lab);
+    mc_jcc_label(&c->a, XCC_JNE, else_lab);
     args[0] = cv_imm(0u, TID_U32);
     args[1] = cv_slot_off(fc, (uint32_t)(d - 1), (int32_t)poff0, TID_U64);
     args[2] = cv_slot_off(fc, (uint32_t)(d - 1), (int32_t)(poff0 + 8u),
                           TID_U32);
     emit_call_generic(c, fc->out_area, true, rt_sym(c, "rt_exc_throw_str"),
                       TID_VOID, args, 3u, UINT32_MAX, 0);
-    x64_jmp_label(&c->a, done_lab);
+    mc_jmp_label(&c->a, done_lab);
     x64_bind_label(&c->a, else_lab);
     args[0] = cv_slot_off(fc, (uint32_t)(d - 1), 0, TID_U32);
     args[1] = cv_slot_off(fc, (uint32_t)(d - 1), (int32_t)poff1, TID_I64);
@@ -3574,31 +3893,31 @@ static void emit_exc_take_op(FnCode *fc, const BcInstr *ins) {
         return;
     }
     ldisp = fc->local_disp[lslot];
-    x64_lea(&c->a, XRDI, XRBP, mem_disp(fc->sret_temp_disp, 0));
-    x64_call_sym(&c->a, rt_sym(c, "rt_exc_take"));
+    mc_lea(&c->a, R_SRET, R_FP, mem_disp(fc->sret_temp_disp, 0));
+    mc_call_sym(&c->a, rt_sym(c, "rt_exc_take"));
     /* tag at temp+0 */
-    x64_mov_rm(&c->a, false, XRAX, XRBP,
+    mc_mov_rm(&c->a, false, R_AX, R_FP,
                mem_disp(fc->sret_temp_disp, 0));
-    x64_mov_mr(&c->a, false, XRBP, mem_disp(ldisp, 0), XRAX);
-    x64_test_rr(&c->a, false, XRAX, XRAX);
+    mc_mov_mr(&c->a, false, R_FP, mem_disp(ldisp, 0), R_AX);
+    mc_test_rr(&c->a, false, R_AX, R_AX);
     else_lab = x64_new_label(&c->a);
     done_lab = x64_new_label(&c->a);
-    x64_jcc_label(&c->a, XCC_JNE, else_lab);
+    mc_jcc_label(&c->a, XCC_JNE, else_lab);
     /* variant 0: str at temp+8 (ptr), temp+16 (len u32) */
-    x64_mov_rm(&c->a, true, XRAX, XRBP,
+    mc_mov_rm(&c->a, true, R_AX, R_FP,
                mem_disp(fc->sret_temp_disp, 8));
-    x64_mov_mr(&c->a, true, XRBP,
-               mem_disp(ldisp, (int32_t)poff0), XRAX);
-    x64_mov_rm(&c->a, false, XRAX, XRBP,
+    mc_mov_mr(&c->a, true, R_FP,
+               mem_disp(ldisp, (int32_t)poff0), R_AX);
+    mc_mov_rm(&c->a, false, R_AX, R_FP,
                mem_disp(fc->sret_temp_disp, 16));
-    x64_mov_mr(&c->a, false, XRBP,
-               mem_disp(ldisp, (int32_t)(poff0 + 8u)), XRAX);
-    x64_jmp_label(&c->a, done_lab);
+    mc_mov_mr(&c->a, false, R_FP,
+               mem_disp(ldisp, (int32_t)(poff0 + 8u)), R_AX);
+    mc_jmp_label(&c->a, done_lab);
     x64_bind_label(&c->a, else_lab);
-    x64_mov_rm(&c->a, true, XRAX, XRBP,
+    mc_mov_rm(&c->a, true, R_AX, R_FP,
                mem_disp(fc->sret_temp_disp, 24));
-    x64_mov_mr(&c->a, true, XRBP,
-               mem_disp(ldisp, (int32_t)poff1), XRAX);
+    mc_mov_mr(&c->a, true, R_FP,
+               mem_disp(ldisp, (int32_t)poff1), R_AX);
     x64_bind_label(&c->a, done_lab);
 }
 
@@ -3608,19 +3927,24 @@ static void emit_copy_slot_base_to_offset(NCtx *c, uint32_t slot_disp,
         return;
     }
     if ((uint32_t)dst_off >= size) {
-        emit_copy_fixed(c, XRBP, mem_disp(slot_disp, dst_off),
-                        XRBP, mem_disp(slot_disp, 0), size);
+        emit_copy_fixed(c, R_FP, mem_disp(slot_disp, dst_off),
+                        R_FP, mem_disp(slot_disp, 0), size);
         return;
     }
-    /* dst > src and overlapping: copy backward with DF=1. */
-    x64_lea(&c->a, XRDI, XRBP,
+    /* dst > src and overlapping: copy backward. */
+#ifdef AEGIR_NATIVE_ARM64
+    a64_copy(&c->a, R_FP, mem_disp(slot_disp, dst_off), R_FP,
+             mem_disp(slot_disp, 0), size, true);
+#else
+    mc_lea(&c->a, R_ARG0, R_FP,
             mem_disp(slot_disp, dst_off + (int32_t)size - 1));
-    x64_lea(&c->a, XRSI, XRBP,
+    mc_lea(&c->a, R_ARG1, R_FP,
             mem_disp(slot_disp, (int32_t)size - 1));
-    x64_mov_ri32(&c->a, XRCX, size);
+    mc_mov_ri32(&c->a, R_CX, size);
     x64_std(&c->a);
     x64_rep_movsb(&c->a);
     x64_cld(&c->a);
+#endif
 }
 
 static uint32_t extern_func_sym(NCtx *c, uint32_t func_idx) {
@@ -3650,26 +3974,26 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
         break;
     case BC_PUSH_I32:
     case BC_PUSH_U32:
-        x64_mov_m32_ri32(&c->a, XRBP, mem_disp(fc->stack_disp[(uint32_t)d], 0),
+        mc_mov_m32_ri32(&c->a, R_FP, mem_disp(fc->stack_disp[(uint32_t)d], 0),
                          (uint32_t)ins->imm);
         break;
     case BC_PUSH_I64:
     case BC_PUSH_U64:
-        x64_mov_ri64(&c->a, XRAX, ins->imm);
-        x64_mov_mr(&c->a, true, XRBP,
-                   mem_disp(fc->stack_disp[(uint32_t)d], 0), XRAX);
+        mc_mov_ri64(&c->a, R_AX, ins->imm);
+        mc_mov_mr(&c->a, true, R_FP,
+                   mem_disp(fc->stack_disp[(uint32_t)d], 0), R_AX);
         break;
     case BC_PUSH_F32:
-        x64_mov_m32_ri32(&c->a, XRBP, mem_disp(fc->stack_disp[(uint32_t)d], 0),
+        mc_mov_m32_ri32(&c->a, R_FP, mem_disp(fc->stack_disp[(uint32_t)d], 0),
                          (uint32_t)ins->imm);
         break;
     case BC_PUSH_F64:
-        x64_mov_ri64(&c->a, XRAX, ins->imm);
-        x64_mov_mr(&c->a, true, XRBP,
-                   mem_disp(fc->stack_disp[(uint32_t)d], 0), XRAX);
+        mc_mov_ri64(&c->a, R_AX, ins->imm);
+        mc_mov_mr(&c->a, true, R_FP,
+                   mem_disp(fc->stack_disp[(uint32_t)d], 0), R_AX);
         break;
     case BC_PUSH_BOOL:
-        x64_mov_m8_ri8(&c->a, XRBP,
+        mc_mov_m8_ri8(&c->a, R_FP,
                        mem_disp(fc->stack_disp[(uint32_t)d], 0),
                        ins->imm != 0 ? 1u : 0u);
         break;
@@ -3680,22 +4004,36 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             nc_set_err(c, "invalid string operand");
             return;
         }
-        x64_lea_sym(&c->a, XRAX, c->str_syms[ins->operand]);
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(sdisp, 0), XRAX);
-        x64_mov_m32_ri32(&c->a, XRBP, mem_disp(sdisp, 8),
+        mc_lea_sym(&c->a, R_AX, c->str_syms[ins->operand]);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(sdisp, 0), R_AX);
+        mc_mov_m32_ri32(&c->a, R_FP, mem_disp(sdisp, 8),
                          mod->strings[ins->operand].len);
         break;
     }
     case BC_LOAD: {
-        TypeId lt = fc->fn->local_types[ins->operand];
-        emit_copy_value(c, fc->stack_disp[(uint32_t)d], 0,
-                        fc->local_disp[ins->operand], 0, lt);
+        if (fc->local_reg[ins->operand] >= 0) {
+            emit_store_mem_from_reg(
+                c, R_FP, mem_disp(fc->stack_disp[(uint32_t)d], 0),
+                callee_saved_regs[(uint32_t)fc->local_reg[ins->operand]],
+                fc->local_size[ins->operand]);
+        } else {
+            TypeId lt = fc->fn->local_types[ins->operand];
+            emit_copy_value(c, fc->stack_disp[(uint32_t)d], 0,
+                            fc->local_disp[ins->operand], 0, lt);
+        }
         break;
     }
     case BC_STORE: {
-        TypeId lt = fc->fn->local_types[ins->operand];
-        emit_copy_value(c, fc->local_disp[ins->operand], 0,
-                        fc->stack_disp[(uint32_t)(d - 1)], 0, lt);
+        if (fc->local_reg[ins->operand] >= 0) {
+            emit_load_reg_from_mem(
+                c, callee_saved_regs[(uint32_t)fc->local_reg[ins->operand]],
+                R_FP, mem_disp(fc->stack_disp[(uint32_t)(d - 1)], 0),
+                fc->local_size[ins->operand]);
+        } else {
+            TypeId lt = fc->fn->local_types[ins->operand];
+            emit_copy_value(c, fc->local_disp[ins->operand], 0,
+                            fc->stack_disp[(uint32_t)(d - 1)], 0, lt);
+        }
         break;
     }
     case BC_POP:
@@ -3710,8 +4048,8 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                 nc_set_err(c, "invalid thread-local global layout");
                 return;
             }
-            x64_tls_addr(&c->a, XR10, c->global_syms[ins->operand]);
-            emit_copy_fixed(c, XRBP, mem_disp(gdisp, 0), XR10, 0, tl.size);
+            mc_tls_addr(&c->a, R_T10, c->global_syms[ins->operand]);
+            emit_copy_fixed(c, R_FP, mem_disp(gdisp, 0), R_T10, 0, tl.size);
         } else if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
             if (gk == TY_F32 || gk == TY_F64) {
                 CallVal args[1];
@@ -3722,16 +4060,16 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                                                 : "rt_atomic_load_f64"),
                                   g->type, args, 1u, gdisp, 0);
             } else {
-                x64_lea_sym(&c->a, XR10, c->global_syms[ins->operand]);
+                mc_lea_sym(&c->a, R_T10, c->global_syms[ins->operand]);
                 if (gk == TY_BOOL) {
-                    x64_movzx_r32_m8(&c->a, XRAX, XR10, 0);
-                    x64_mov_m8_r8(&c->a, XRBP, mem_disp(gdisp, 0), XRAX);
+                    emit_load_sc(c, R_AX, R_T10, 1u);
+                    mc_mov_m8_r8(&c->a, R_FP, mem_disp(gdisp, 0), R_AX);
                 } else if (gk == TY_I32 || gk == TY_U32) {
-                    x64_mov_rm(&c->a, false, XRAX, XR10, 0);
-                    x64_mov_mr(&c->a, false, XRBP, mem_disp(gdisp, 0), XRAX);
+                    emit_load_sc(c, R_AX, R_T10, 4u);
+                    mc_mov_mr(&c->a, false, R_FP, mem_disp(gdisp, 0), R_AX);
                 } else if (gk == TY_I64 || gk == TY_U64) {
-                    x64_mov_rm(&c->a, true, XRAX, XR10, 0);
-                    x64_mov_mr(&c->a, true, XRBP, mem_disp(gdisp, 0), XRAX);
+                    emit_load_sc(c, R_AX, R_T10, 8u);
+                    mc_mov_mr(&c->a, true, R_FP, mem_disp(gdisp, 0), R_AX);
                 } else {
                     nc_set_err(c, "invalid atomic global type");
                 }
@@ -3745,8 +4083,8 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             emit_call_generic(c, fc->out_area, true,
                               rt_sym(c, "rt_global_lock"), TID_VOID,
                               NULL, 0u, UINT32_MAX, 0);
-            x64_lea_sym(&c->a, XR10, c->global_syms[ins->operand]);
-            emit_copy_fixed(c, XRBP, mem_disp(gdisp, 0), XR10, 0, tl.size);
+            mc_lea_sym(&c->a, R_T10, c->global_syms[ins->operand]);
+            emit_copy_fixed(c, R_FP, mem_disp(gdisp, 0), R_T10, 0, tl.size);
             emit_call_generic(c, fc->out_area, true,
                               rt_sym(c, "rt_global_unlock"), TID_VOID,
                               NULL, 0u, UINT32_MAX, 0);
@@ -3763,8 +4101,8 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                 nc_set_err(c, "invalid thread-local global layout");
                 return;
             }
-            x64_tls_addr(&c->a, XR10, c->global_syms[ins->operand]);
-            emit_copy_fixed(c, XR10, 0, XRBP, mem_disp(sdisp, 0), tl.size);
+            mc_tls_addr(&c->a, R_T10, c->global_syms[ins->operand]);
+            emit_copy_fixed(c, R_T10, 0, R_FP, mem_disp(sdisp, 0), tl.size);
         } else if ((g->flags & BC_GLOBAL_ATOMIC) != 0) {
             if (gk == TY_F32 || gk == TY_F64) {
                 CallVal args[2];
@@ -3776,21 +4114,20 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                                                 : "rt_atomic_store_f64"),
                                   TID_VOID, args, 2u, UINT32_MAX, 0);
             } else {
-                x64_lea_sym(&c->a, XR10, c->global_syms[ins->operand]);
+                mc_lea_sym(&c->a, R_T10, c->global_syms[ins->operand]);
                 if (gk == TY_BOOL) {
-                    x64_movzx_r32_m8(&c->a, XRAX, XRBP, mem_disp(sdisp, 0));
-                    x64_mov_m8_r8(&c->a, XR10, 0, XRAX);
+                    mc_movzx_r32_m8(&c->a, R_AX, R_FP, mem_disp(sdisp, 0));
+                    emit_store_sc(c, R_T10, R_AX, 1u);
                 } else if (gk == TY_I32 || gk == TY_U32) {
-                    x64_mov_rm(&c->a, false, XRAX, XRBP, mem_disp(sdisp, 0));
-                    x64_mov_mr(&c->a, false, XR10, 0, XRAX);
+                    mc_mov_rm(&c->a, false, R_AX, R_FP, mem_disp(sdisp, 0));
+                    emit_store_sc(c, R_T10, R_AX, 4u);
                 } else if (gk == TY_I64 || gk == TY_U64) {
-                    x64_mov_rm(&c->a, true, XRAX, XRBP, mem_disp(sdisp, 0));
-                    x64_mov_mr(&c->a, true, XR10, 0, XRAX);
+                    mc_mov_rm(&c->a, true, R_AX, R_FP, mem_disp(sdisp, 0));
+                    emit_store_sc(c, R_T10, R_AX, 8u);
                 } else {
                     nc_set_err(c, "invalid atomic global type");
                     return;
                 }
-                x64_mfence(&c->a);
             }
         } else {
             TypeLayout tl;
@@ -3801,8 +4138,8 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             emit_call_generic(c, fc->out_area, true,
                               rt_sym(c, "rt_global_lock"), TID_VOID,
                               NULL, 0u, UINT32_MAX, 0);
-            x64_lea_sym(&c->a, XR10, c->global_syms[ins->operand]);
-            emit_copy_fixed(c, XR10, 0, XRBP, mem_disp(sdisp, 0), tl.size);
+            mc_lea_sym(&c->a, R_T10, c->global_syms[ins->operand]);
+            emit_copy_fixed(c, R_T10, 0, R_FP, mem_disp(sdisp, 0), tl.size);
             emit_call_generic(c, fc->out_area, true,
                               rt_sym(c, "rt_global_unlock"), TID_VOID,
                               NULL, 0u, UINT32_MAX, 0);
@@ -3816,12 +4153,12 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             return;
         }
         if ((mod->globals[ins->operand].flags & BC_GLOBAL_TLS) != 0) {
-            x64_tls_addr(&c->a, XRAX, c->global_syms[ins->operand]);
+            mc_tls_addr(&c->a, R_AX, c->global_syms[ins->operand]);
         } else {
-            x64_lea_sym(&c->a, XRAX, c->global_syms[ins->operand]);
+            mc_lea_sym(&c->a, R_AX, c->global_syms[ins->operand]);
         }
-        x64_mov_mr(&c->a, true, XRBP,
-                   mem_disp(fc->stack_disp[slot], 0), XRAX);
+        mc_mov_mr(&c->a, true, R_FP,
+                   mem_disp(fc->stack_disp[slot], 0), R_AX);
         break;
     }
     case BC_NEG_I32:
@@ -3834,49 +4171,49 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
         break;
     case BC_NEG_F32: {
         uint32_t sdisp = fc->stack_disp[(uint32_t)(d - 1)];
-        x64_mov_rm(&c->a, false, XRAX, XRBP, mem_disp(sdisp, 0));
-        x64_alu_ri32(&c->a, 6u, false, XRAX, (int32_t)UINT32_C(0x80000000));
-        x64_mov_mr(&c->a, false, XRBP, mem_disp(sdisp, 0), XRAX);
+        mc_mov_rm(&c->a, false, R_AX, R_FP, mem_disp(sdisp, 0));
+        mc_alu_ri32(&c->a, 6u, false, R_AX, (int32_t)UINT32_C(0x80000000));
+        mc_mov_mr(&c->a, false, R_FP, mem_disp(sdisp, 0), R_AX);
         break;
     }
     case BC_NEG_F64: {
         uint32_t sdisp = fc->stack_disp[(uint32_t)(d - 1)];
-        x64_mov_rm(&c->a, true, XRAX, XRBP, mem_disp(sdisp, 0));
-        x64_mov_ri64(&c->a, XR10, UINT64_C(0x8000000000000000));
-        x64_alu_rr(&c->a, 0x31u, true, XRAX, XR10);
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(sdisp, 0), XRAX);
+        mc_mov_rm(&c->a, true, R_AX, R_FP, mem_disp(sdisp, 0));
+        mc_mov_ri64(&c->a, R_T10, UINT64_C(0x8000000000000000));
+        mc_alu_rr(&c->a, 0x31u, true, R_AX, R_T10);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(sdisp, 0), R_AX);
         break;
     }
     case BC_NOT_BOOL: {
         uint32_t sdisp = fc->stack_disp[(uint32_t)(d - 1)];
-        x64_movzx_r32_m8(&c->a, XRAX, XRBP, mem_disp(sdisp, 0));
-        x64_alu_ri32(&c->a, 6u, false, XRAX, 1);
-        x64_mov_m8_r8(&c->a, XRBP, mem_disp(sdisp, 0), XRAX);
+        mc_movzx_r32_m8(&c->a, R_AX, R_FP, mem_disp(sdisp, 0));
+        mc_alu_ri32(&c->a, 6u, false, R_AX, 1);
+        mc_mov_m8_r8(&c->a, R_FP, mem_disp(sdisp, 0), R_AX);
         break;
     }
     case BC_BITNOT_I32:
     case BC_BITNOT_U32: {
         uint32_t sdisp = fc->stack_disp[(uint32_t)(d - 1)];
-        x64_mov_rm(&c->a, false, XRAX, XRBP, mem_disp(sdisp, 0));
-        x64_not(&c->a, false, XRAX);
-        x64_mov_mr(&c->a, false, XRBP, mem_disp(sdisp, 0), XRAX);
+        mc_mov_rm(&c->a, false, R_AX, R_FP, mem_disp(sdisp, 0));
+        mc_not(&c->a, false, R_AX);
+        mc_mov_mr(&c->a, false, R_FP, mem_disp(sdisp, 0), R_AX);
         break;
     }
     case BC_BITNOT_I64:
     case BC_BITNOT_U64: {
         uint32_t sdisp = fc->stack_disp[(uint32_t)(d - 1)];
-        x64_mov_rm(&c->a, true, XRAX, XRBP, mem_disp(sdisp, 0));
-        x64_not(&c->a, true, XRAX);
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(sdisp, 0), XRAX);
+        mc_mov_rm(&c->a, true, R_AX, R_FP, mem_disp(sdisp, 0));
+        mc_not(&c->a, true, R_AX);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(sdisp, 0), R_AX);
         break;
     }
     case BC_EQ_BOOL:
     case BC_NE_BOOL: {
         uint32_t ldisp = fc->stack_disp[(uint32_t)(d - 2)];
         uint32_t rdisp = fc->stack_disp[(uint32_t)(d - 1)];
-        x64_movzx_r32_m8(&c->a, XRAX, XRBP, mem_disp(ldisp, 0));
-        x64_movzx_r32_m8(&c->a, XRCX, XRBP, mem_disp(rdisp, 0));
-        x64_cmp_rr(&c->a, false, XRAX, XRCX);
+        mc_movzx_r32_m8(&c->a, R_AX, R_FP, mem_disp(ldisp, 0));
+        mc_movzx_r32_m8(&c->a, R_CX, R_FP, mem_disp(rdisp, 0));
+        mc_cmp_rr(&c->a, false, R_AX, R_CX);
         emit_bool_store_from_flags(c, op == BC_EQ_BOOL ? XCC_JE : XCC_JNE,
                                    ldisp);
         break;
@@ -3916,14 +4253,14 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
         emit_float_binop(fc, ins, d);
         break;
     case BC_JMP:
-        x64_jmp_label(&c->a, pc_label(fc, ins->operand));
+        mc_jmp_label(&c->a, pc_label(fc, ins->operand));
         break;
     case BC_JMP_IF_FALSE:
     case BC_JMP_IF_TRUE: {
         uint32_t sdisp = fc->stack_disp[(uint32_t)(d - 1)];
-        x64_movzx_r32_m8(&c->a, XRAX, XRBP, mem_disp(sdisp, 0));
-        x64_test_rr(&c->a, false, XRAX, XRAX);
-        x64_jcc_label(&c->a, op == BC_JMP_IF_FALSE ? XCC_JE : XCC_JNE,
+        mc_movzx_r32_m8(&c->a, R_AX, R_FP, mem_disp(sdisp, 0));
+        mc_test_rr(&c->a, false, R_AX, R_AX);
+        mc_jcc_label(&c->a, op == BC_JMP_IF_FALSE ? XCC_JE : XCC_JNE,
                       pc_label(fc, ins->operand));
         break;
     }
@@ -3973,11 +4310,11 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             return;
         }
         if ((mod->funcs[target].flags & BC_FUNC_EXTERN) != 0) {
-            x64_lea_sym(&c->a, XRAX, extern_func_sym(c, target));
+            mc_lea_sym(&c->a, R_AX, extern_func_sym(c, target));
         } else {
-            x64_lea_label(&c->a, XRAX, c->func_labels[target]);
+            mc_lea_label(&c->a, R_AX, c->func_labels[target]);
         }
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(sdisp, 0), XRAX);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(sdisp, 0), R_AX);
         break;
     }
     case BC_CALL_INDIRECT: {
@@ -3999,10 +4336,10 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
         np = ftd->nfields;
         base = (uint32_t)(d - 1 - (int32_t)np);
         fn_disp = fc->stack_disp[base];
-        x64_mov_rm(&c->a, true, XR11, XRBP, mem_disp(fn_disp, 0));
+        mc_mov_rm(&c->a, true, R_T11, R_FP, mem_disp(fn_disp, 0));
         ok = x64_new_label(&c->a);
-        x64_test_rr(&c->a, true, XR11, XR11);
-        x64_jcc_label(&c->a, XCC_JNE, ok);
+        mc_test_rr(&c->a, true, R_T11, R_T11);
+        mc_jcc_label(&c->a, XCC_JNE, ok);
         emit_trap(c, (uint32_t)RT_TRAP_R0014);
         x64_bind_label(&c->a, ok);
         if (np > 0) {
@@ -4018,7 +4355,7 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
         dest = ftd->base != (TypeId)TID_VOID ? fc->stack_disp[base]
                                              : UINT32_MAX;
         emit_call_kind(c, fc->out_area, false, 0, (TypeId)ftd->base, args,
-                       np, dest, 0, true, XR11);
+                       np, dest, 0, true, R_T11);
         free(args);
         break;
     }
@@ -4063,7 +4400,7 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                                   alloc_args, 1u, fc->tmp_disp,
                                   (int32_t)TMP_QWORD0);
             }
-            x64_mov_rm(&c->a, true, XR10, XRBP,
+            mc_mov_rm(&c->a, true, R_T10, R_FP,
                        mem_disp(fc->tmp_disp, (int32_t)TMP_QWORD0));
             for (j = 0; j < ncap; j++) {
                 TypeLayout tl;
@@ -4072,18 +4409,18 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                     nc_set_err(c, "invalid closure capture layout");
                     return;
                 }
-                emit_copy_fixed(c, XR10, (int32_t)offs[j], XRBP,
+                emit_copy_fixed(c, R_T10, (int32_t)offs[j], R_FP,
                                 mem_disp(fc->stack_disp[base + j], 0),
                                 tl.size);
             }
             free(offs);
-            x64_mov_mr(&c->a, true, XRBP, mem_disp(rdisp, 8), XR10);
-            x64_lea_label(&c->a, XRAX, c->closure_labels[target]);
-            x64_mov_mr(&c->a, true, XRBP, mem_disp(rdisp, 0), XRAX);
+            mc_mov_mr(&c->a, true, R_FP, mem_disp(rdisp, 8), R_T10);
+            mc_lea_label(&c->a, R_AX, c->closure_labels[target]);
+            mc_mov_mr(&c->a, true, R_FP, mem_disp(rdisp, 0), R_AX);
         } else {
-            x64_lea_label(&c->a, XRAX, c->closure_labels[target]);
-            x64_mov_mr(&c->a, true, XRBP, mem_disp(rdisp, 0), XRAX);
-            x64_mov_m64_ri32(&c->a, XRBP, mem_disp(rdisp, 8), 0);
+            mc_lea_label(&c->a, R_AX, c->closure_labels[target]);
+            mc_mov_mr(&c->a, true, R_FP, mem_disp(rdisp, 0), R_AX);
+            mc_mov_m64_ri32(&c->a, R_FP, mem_disp(rdisp, 8), 0);
         }
         (void)env_align;
         break;
@@ -4114,32 +4451,32 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             return;
         }
         for (k = 0; k < np; k++) {
-            x64_lea(&c->a, XRAX, XRBP,
+            mc_lea(&c->a, R_AX, R_FP,
                     mem_disp(fc->stack_disp[base + k], 0));
-            x64_mov_mr(&c->a, true, XRBP,
-                       mem_disp(fc->cl_args_disp, (int32_t)(k * 8u)), XRAX);
+            mc_mov_mr(&c->a, true, R_FP,
+                       mem_disp(fc->cl_args_disp, (int32_t)(k * 8u)), R_AX);
         }
-        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(fn_disp, 8));
-        x64_mov_rm(&c->a, true, XR11, XRBP, mem_disp(fn_disp, 0));
+        mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(fn_disp, 8));
+        mc_mov_rm(&c->a, true, R_T11, R_FP, mem_disp(fn_disp, 0));
         ok = x64_new_label(&c->a);
-        x64_test_rr(&c->a, true, XR11, XR11);
-        x64_jcc_label(&c->a, XCC_JNE, ok);
+        mc_test_rr(&c->a, true, R_T11, R_T11);
+        mc_jcc_label(&c->a, XCC_JNE, ok);
         emit_trap(c, (uint32_t)RT_TRAP_R0014);
         x64_bind_label(&c->a, ok);
-        x64_mov_rr(&c->a, true, XRDI, XR10);
+        mc_mov_rr(&c->a, true, R_ARG0, R_T10);
         if (np > 0) {
-            x64_lea(&c->a, XRSI, XRBP,
+            mc_lea(&c->a, R_ARG1, R_FP,
                     mem_disp(fc->cl_args_disp, 0));
         } else {
-            x64_mov_ri32(&c->a, XRSI, 0);
+            mc_mov_ri32(&c->a, R_ARG1, 0);
         }
         if (rt != TID_VOID) {
-            x64_lea(&c->a, XRDX, XRBP,
+            mc_lea(&c->a, R_DX, R_FP,
                     mem_disp(fc->cl_ret_disp, 0));
         } else {
-            x64_mov_ri32(&c->a, XRDX, 0);
+            mc_mov_ri32(&c->a, R_DX, 0);
         }
-        x64_call_reg(&c->a, XR11);
+        mc_call_reg(&c->a, R_T11);
         if (rt != TID_VOID) {
             emit_copy_value(c, fc->stack_disp[base], 0, fc->cl_ret_disp, 0,
                             rt);
@@ -4168,9 +4505,9 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             nc_set_err(c, "invalid contract kind");
             return;
         }
-        x64_movzx_r32_m8(&c->a, XRAX, XRBP, mem_disp(sdisp, 0));
-        x64_test_rr(&c->a, false, XRAX, XRAX);
-        x64_jcc_label(&c->a, XCC_JNE, ok);
+        mc_movzx_r32_m8(&c->a, R_AX, R_FP, mem_disp(sdisp, 0));
+        mc_test_rr(&c->a, false, R_AX, R_AX);
+        mc_jcc_label(&c->a, XCC_JNE, ok);
         emit_trap(c, trap);
         x64_bind_label(&c->a, ok);
         break;
@@ -4193,7 +4530,7 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                               rt_sym(c, "rt_box_alloc"), TID_U64,
                               alloc_args, 1u, fc->tmp_disp,
                               (int32_t)TMP_QWORD0);
-            x64_mov_rm(&c->a, true, XR10, XRBP,
+            mc_mov_rm(&c->a, true, R_T10, R_FP,
                        mem_disp(fc->tmp_disp, (int32_t)TMP_QWORD0));
             for (f = 0; f < td->nfields; f++) {
                 uint32_t foff = 0;
@@ -4203,11 +4540,11 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                     nc_set_err(c, "invalid struct field layout");
                     return;
                 }
-                emit_copy_fixed(c, XR10, (int32_t)foff, XRBP,
+                emit_copy_fixed(c, R_T10, (int32_t)foff, R_FP,
                                 mem_disp(fc->stack_disp[base + f], 0),
                                 fl.size);
             }
-            x64_mov_mr(&c->a, true, XRBP, mem_disp(bdisp, 0), XR10);
+            mc_mov_mr(&c->a, true, R_FP, mem_disp(bdisp, 0), R_T10);
         } else {
             for (f = 1; f < td->nfields; f++) {
                 uint32_t foff = 0;
@@ -4217,8 +4554,8 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                     nc_set_err(c, "invalid struct field layout");
                     return;
                 }
-                emit_copy_fixed(c, XRBP, mem_disp(bdisp, (int32_t)foff),
-                                XRBP,
+                emit_copy_fixed(c, R_FP, mem_disp(bdisp, (int32_t)foff),
+                                R_FP,
                                 mem_disp(fc->stack_disp[base + f], 0),
                                 fl.size);
             }
@@ -4251,10 +4588,10 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                               rt_sym(c, "rt_box_alloc"), TID_U64,
                               alloc_args, 1u, fc->tmp_disp,
                               (int32_t)TMP_QWORD0);
-            x64_mov_rm(&c->a, true, XR10, XRBP,
+            mc_mov_rm(&c->a, true, R_T10, R_FP,
                        mem_disp(fc->tmp_disp, (int32_t)TMP_QWORD0));
-            x64_mov_ri32(&c->a, XRAX, variant);
-            x64_mov_mr(&c->a, false, XR10, 0, XRAX);
+            mc_mov_ri32(&c->a, R_AX, variant);
+            mc_mov_mr(&c->a, false, R_T10, 0, R_AX);
             for (f = 0; f < nargs; f++) {
                 uint32_t foff = 0;
                 TypeLayout fl;
@@ -4263,11 +4600,11 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                     nc_set_err(c, "invalid enum field layout");
                     return;
                 }
-                emit_copy_fixed(c, XR10, (int32_t)foff, XRBP,
+                emit_copy_fixed(c, R_T10, (int32_t)foff, R_FP,
                                 mem_disp(fc->stack_disp[base + f], 0),
                                 fl.size);
             }
-            x64_mov_mr(&c->a, true, XRBP, mem_disp(bdisp, 0), XR10);
+            mc_mov_mr(&c->a, true, R_FP, mem_disp(bdisp, 0), R_T10);
         } else {
             for (f = 0; f < nargs; f++) {
                 uint32_t foff = 0;
@@ -4281,14 +4618,14 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                     emit_copy_slot_base_to_offset(c, bdisp, (int32_t)foff,
                                                   fl.size);
                 } else {
-                    emit_copy_fixed(c, XRBP, mem_disp(bdisp, (int32_t)foff),
-                                    XRBP,
+                    emit_copy_fixed(c, R_FP, mem_disp(bdisp, (int32_t)foff),
+                                    R_FP,
                                     mem_disp(fc->stack_disp[base + f], 0),
                                     fl.size);
                 }
             }
-            x64_mov_ri32(&c->a, XRAX, variant);
-            x64_mov_mr(&c->a, false, XRBP, mem_disp(bdisp, 0), XRAX);
+            mc_mov_ri32(&c->a, R_AX, variant);
+            mc_mov_mr(&c->a, false, R_FP, mem_disp(bdisp, 0), R_AX);
             (void)vd;
         }
         break;
@@ -4306,11 +4643,11 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             return;
         }
         if (boxed) {
-            x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(sdisp, 0));
-            emit_copy_fixed(c, XRBP, mem_disp(sdisp, 0), XR10,
+            mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(sdisp, 0));
+            emit_copy_fixed(c, R_FP, mem_disp(sdisp, 0), R_T10,
                             (int32_t)foff, fl.size);
         } else if (foff != 0) {
-            emit_copy_fixed(c, XRBP, mem_disp(sdisp, 0), XRBP,
+            emit_copy_fixed(c, R_FP, mem_disp(sdisp, 0), R_FP,
                             mem_disp(sdisp, (int32_t)foff), fl.size);
         }
         break;
@@ -4327,11 +4664,11 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             return;
         }
         if (boxed) {
-            x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(sdisp2, 0));
-            emit_copy_fixed(c, XR10, (int32_t)foff, XRBP,
+            mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(sdisp2, 0));
+            emit_copy_fixed(c, R_T10, (int32_t)foff, R_FP,
                             mem_disp(sdisp1, 0), fl.size);
         } else {
-            emit_copy_fixed(c, XRBP, mem_disp(sdisp2, (int32_t)foff), XRBP,
+            emit_copy_fixed(c, R_FP, mem_disp(sdisp2, (int32_t)foff), R_FP,
                             mem_disp(sdisp1, 0), fl.size);
         }
         break;
@@ -4350,14 +4687,14 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             return;
         }
         if (boxed) {
-            x64_mov_rm(&c->a, true, XR10, XRBP,
+            mc_mov_rm(&c->a, true, R_T10, R_FP,
                        mem_disp(fc->local_disp[lslot], 0));
-            emit_copy_fixed(c, XR10, (int32_t)foff, XRBP,
+            emit_copy_fixed(c, R_T10, (int32_t)foff, R_FP,
                             mem_disp(sdisp, 0), fl.size);
         } else {
-            emit_copy_fixed(c, XRBP,
+            emit_copy_fixed(c, R_FP,
                             mem_disp(fc->local_disp[lslot], (int32_t)foff),
-                            XRBP, mem_disp(sdisp, 0), fl.size);
+                            R_FP, mem_disp(sdisp, 0), fl.size);
         }
         break;
     }
@@ -4372,23 +4709,23 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             nc_set_err(c, "invalid reference field set");
             return;
         }
-        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(rdisp, 0));
+        mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(rdisp, 0));
         if (boxed) {
-            x64_mov_rm(&c->a, true, XR10, XR10, 0);
+            mc_mov_rm(&c->a, true, R_T10, R_T10, 0);
         }
-        emit_copy_fixed(c, XR10, (int32_t)foff, XRBP,
+        emit_copy_fixed(c, R_T10, (int32_t)foff, R_FP,
                         mem_disp(vdisp, 0), fl.size);
         break;
     }
     case BC_ENUM_TAG: {
         uint32_t sdisp = fc->stack_disp[(uint32_t)(d - 1)];
         if (layout_type_is_recursive(mod, (TypeId)ins->operand)) {
-            x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(sdisp, 0));
-            x64_mov_rm(&c->a, false, XRAX, XR10, 0);
+            mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(sdisp, 0));
+            mc_mov_rm(&c->a, false, R_AX, R_T10, 0);
         } else {
-            x64_mov_rm(&c->a, false, XRAX, XRBP, mem_disp(sdisp, 0));
+            mc_mov_rm(&c->a, false, R_AX, R_FP, mem_disp(sdisp, 0));
         }
-        x64_mov_mr(&c->a, false, XRBP, mem_disp(sdisp, 0), XRAX);
+        mc_mov_mr(&c->a, false, R_FP, mem_disp(sdisp, 0), R_AX);
         break;
     }
     case BC_ENUM_PAYLOAD: {
@@ -4409,11 +4746,11 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
         pt = td->variants[variant].field_types[field];
         (void)pt;
         if (boxed) {
-            x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(sdisp, 0));
-            emit_copy_fixed(c, XRBP, mem_disp(sdisp, 0), XR10,
+            mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(sdisp, 0));
+            emit_copy_fixed(c, R_FP, mem_disp(sdisp, 0), R_T10,
                             (int32_t)poff, fl.size);
         } else {
-            emit_copy_fixed(c, XRBP, mem_disp(sdisp, 0), XRBP,
+            emit_copy_fixed(c, R_FP, mem_disp(sdisp, 0), R_FP,
                             mem_disp(sdisp, (int32_t)poff), fl.size);
         }
         break;
@@ -4452,8 +4789,8 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             return;
         }
         for (k = 1; k < td->array_len; k++) {
-            emit_copy_fixed(c, XRBP,
-                            mem_disp(bdisp, (int32_t)(k * el.size)), XRBP,
+            emit_copy_fixed(c, R_FP,
+                            mem_disp(bdisp, (int32_t)(k * el.size)), R_FP,
                             mem_disp(fc->stack_disp[base + k], 0), el.size);
         }
         break;
@@ -4468,17 +4805,17 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             nc_set_err(c, "invalid array element layout");
             return;
         }
-        x64_mov_rm(&c->a, true, XRCX, XRBP,
+        mc_mov_rm(&c->a, true, R_CX, R_FP,
                    mem_disp(fc->stack_disp[base + 1u], 0));
         if (op == BC_ARRAY_GET) {
-            emit_index_bounds_imm(c, XRCX, td->array_len);
+            emit_index_bounds_imm(c, R_CX, td->array_len);
         }
-        x64_lea(&c->a, XR10, XRBP, mem_disp(adisp, 0));
-        x64_mov_rr(&c->a, true, XRAX, XRCX);
-        x64_mov_ri32(&c->a, XRDX, el.size);
-        x64_imul_rr(&c->a, true, XRAX, XRDX);
-        x64_alu_rr(&c->a, 0x01u, true, XR10, XRAX);
-        emit_copy_fixed(c, XRBP, mem_disp(adisp, 0), XR10, 0, el.size);
+        mc_lea(&c->a, R_T10, R_FP, mem_disp(adisp, 0));
+        mc_mov_rr(&c->a, true, R_AX, R_CX);
+        mc_mov_ri32(&c->a, R_DX, el.size);
+        mc_imul_rr(&c->a, true, R_AX, R_DX);
+        mc_alu_rr(&c->a, 0x01u, true, R_T10, R_AX);
+        emit_copy_fixed(c, R_FP, mem_disp(adisp, 0), R_T10, 0, el.size);
         break;
     }
     case BC_ARRAY_SET_LOCAL:
@@ -4493,18 +4830,18 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             return;
         }
         vdisp = fc->stack_disp[(uint32_t)(d - 1)];
-        x64_mov_rm(&c->a, true, XRCX, XRBP,
+        mc_mov_rm(&c->a, true, R_CX, R_FP,
                    mem_disp(fc->stack_disp[(uint32_t)(d - 2)], 0));
         if (op == BC_ARRAY_SET_LOCAL) {
-            emit_index_bounds_imm(c, XRCX, td->array_len);
+            emit_index_bounds_imm(c, R_CX, td->array_len);
         }
-        x64_lea(&c->a, XR10, XRBP,
+        mc_lea(&c->a, R_T10, R_FP,
                 mem_disp(fc->local_disp[lslot], 0));
-        x64_mov_rr(&c->a, true, XRAX, XRCX);
-        x64_mov_ri32(&c->a, XRDX, el.size);
-        x64_imul_rr(&c->a, true, XRAX, XRDX);
-        x64_alu_rr(&c->a, 0x01u, true, XR10, XRAX);
-        emit_copy_fixed(c, XR10, 0, XRBP, mem_disp(vdisp, 0), el.size);
+        mc_mov_rr(&c->a, true, R_AX, R_CX);
+        mc_mov_ri32(&c->a, R_DX, el.size);
+        mc_imul_rr(&c->a, true, R_AX, R_DX);
+        mc_alu_rr(&c->a, 0x01u, true, R_T10, R_AX);
+        emit_copy_fixed(c, R_T10, 0, R_FP, mem_disp(vdisp, 0), el.size);
         break;
     }
     case BC_SLOT_LOAD: {
@@ -4519,23 +4856,23 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             nc_set_err(c, "invalid slot type layout");
             return;
         }
-        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(bdisp, 0));
-        x64_test_rr(&c->a, true, XR10, XR10);
-        x64_jcc_label(&c->a, XCC_JNE, ok1);
+        mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(bdisp, 0));
+        mc_test_rr(&c->a, true, R_T10, R_T10);
+        mc_jcc_label(&c->a, XCC_JNE, ok1);
         emit_trap(c, (uint32_t)RT_TRAP_R0000);
         x64_bind_label(&c->a, ok1);
-        x64_mov_rm(&c->a, true, XRCX, XRBP, mem_disp(idisp, 0));
-        x64_mov_rm(&c->a, true, XRAX, XR10, 8);
-        x64_cmp_rr(&c->a, true, XRCX, XRAX);
-        x64_jcc_label(&c->a, XCC_JB, ok2);
+        mc_mov_rm(&c->a, true, R_CX, R_FP, mem_disp(idisp, 0));
+        mc_mov_rm(&c->a, true, R_AX, R_T10, 8);
+        mc_cmp_rr(&c->a, true, R_CX, R_AX);
+        mc_jcc_label(&c->a, XCC_JB, ok2);
         emit_trap(c, (uint32_t)RT_TRAP_R0010);
         x64_bind_label(&c->a, ok2);
-        x64_mov_rm(&c->a, true, XR11, XR10, 0);
-        x64_mov_rr(&c->a, true, XRAX, XRCX);
-        x64_mov_ri32(&c->a, XRDX, tl.size);
-        x64_imul_rr(&c->a, true, XRAX, XRDX);
-        x64_alu_rr(&c->a, 0x01u, true, XR11, XRAX);
-        emit_copy_fixed(c, XRBP, mem_disp(bdisp, 0), XR11, 0, tl.size);
+        mc_mov_rm(&c->a, true, R_T11, R_T10, 0);
+        mc_mov_rr(&c->a, true, R_AX, R_CX);
+        mc_mov_ri32(&c->a, R_DX, tl.size);
+        mc_imul_rr(&c->a, true, R_AX, R_DX);
+        mc_alu_rr(&c->a, 0x01u, true, R_T11, R_AX);
+        emit_copy_fixed(c, R_FP, mem_disp(bdisp, 0), R_T11, 0, tl.size);
         break;
     }
     case BC_SLOT_STORE: {
@@ -4550,23 +4887,23 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             nc_set_err(c, "invalid slot type layout");
             return;
         }
-        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(bdisp, 0));
-        x64_test_rr(&c->a, true, XR10, XR10);
-        x64_jcc_label(&c->a, XCC_JNE, ok1);
+        mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(bdisp, 0));
+        mc_test_rr(&c->a, true, R_T10, R_T10);
+        mc_jcc_label(&c->a, XCC_JNE, ok1);
         emit_trap(c, (uint32_t)RT_TRAP_R0000);
         x64_bind_label(&c->a, ok1);
-        x64_mov_rm(&c->a, true, XRCX, XRBP, mem_disp(idisp, 0));
-        x64_mov_rm(&c->a, true, XRAX, XR10, 8);
-        x64_cmp_rr(&c->a, true, XRCX, XRAX);
-        x64_jcc_label(&c->a, XCC_JB, ok2);
+        mc_mov_rm(&c->a, true, R_CX, R_FP, mem_disp(idisp, 0));
+        mc_mov_rm(&c->a, true, R_AX, R_T10, 8);
+        mc_cmp_rr(&c->a, true, R_CX, R_AX);
+        mc_jcc_label(&c->a, XCC_JB, ok2);
         emit_trap(c, (uint32_t)RT_TRAP_R0010);
         x64_bind_label(&c->a, ok2);
-        x64_mov_rm(&c->a, true, XR11, XR10, 0);
-        x64_mov_rr(&c->a, true, XRAX, XRCX);
-        x64_mov_ri32(&c->a, XRDX, tl.size);
-        x64_imul_rr(&c->a, true, XRAX, XRDX);
-        x64_alu_rr(&c->a, 0x01u, true, XR11, XRAX);
-        emit_copy_fixed(c, XR11, 0, XRBP, mem_disp(vdisp, 0), tl.size);
+        mc_mov_rm(&c->a, true, R_T11, R_T10, 0);
+        mc_mov_rr(&c->a, true, R_AX, R_CX);
+        mc_mov_ri32(&c->a, R_DX, tl.size);
+        mc_imul_rr(&c->a, true, R_AX, R_DX);
+        mc_alu_rr(&c->a, 0x01u, true, R_T11, R_AX);
+        emit_copy_fixed(c, R_T11, 0, R_FP, mem_disp(vdisp, 0), tl.size);
         break;
     }
     case BC_SLOT_TRY_PUSH: {
@@ -4584,44 +4921,44 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             nc_set_err(c, "invalid slot type layout");
             return;
         }
-        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(bdisp, 0));
-        x64_alu_rr(&c->a, 0x31u, false, XR8, XR8);
-        x64_alu_rr(&c->a, 0x31u, true, XR11, XR11);
-        x64_test_rr(&c->a, true, XR10, XR10);
-        x64_jcc_label(&c->a, XCC_JNE, okptr);
-        x64_jmp_label(&c->a, ptrdone);
+        mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(bdisp, 0));
+        mc_alu_rr(&c->a, 0x31u, false, R_T8, R_T8);
+        mc_alu_rr(&c->a, 0x31u, true, R_T11, R_T11);
+        mc_test_rr(&c->a, true, R_T10, R_T10);
+        mc_jcc_label(&c->a, XCC_JNE, okptr);
+        mc_jmp_label(&c->a, ptrdone);
         x64_bind_label(&c->a, okptr);
-        x64_mov_rm(&c->a, true, XR11, XR10, 0);
-        x64_mov_rm(&c->a, true, XR8, XR10, 8);
+        mc_mov_rm(&c->a, true, R_T11, R_T10, 0);
+        mc_mov_rm(&c->a, true, R_T8, R_T10, 8);
         x64_bind_label(&c->a, ptrdone);
-        x64_mov_rm(&c->a, true, XR9, XRBP,
+        mc_mov_rm(&c->a, true, R_T9, R_FP,
                    mem_disp(fc->stack_disp[base + 2u], 0));
-        x64_test_rr(&c->a, true, XR9, XR9);
-        x64_jcc_label(&c->a, XCC_JG, pos);
-        x64_alu_rr(&c->a, 0x31u, false, XR9, XR9);
-        x64_jmp_label(&c->a, limdone);
+        mc_test_rr(&c->a, true, R_T9, R_T9);
+        mc_jcc_label(&c->a, XCC_JG, pos);
+        mc_alu_rr(&c->a, 0x31u, false, R_T9, R_T9);
+        mc_jmp_label(&c->a, limdone);
         x64_bind_label(&c->a, pos);
-        x64_cmp_rr(&c->a, true, XR9, XR8);
-        x64_jcc_label(&c->a, XCC_JBE, limdone);
-        x64_mov_rr(&c->a, true, XR9, XR8);
+        mc_cmp_rr(&c->a, true, R_T9, R_T8);
+        mc_jcc_label(&c->a, XCC_JBE, limdone);
+        mc_mov_rr(&c->a, true, R_T9, R_T8);
         x64_bind_label(&c->a, limdone);
-        x64_mov_rm(&c->a, true, XRCX, XRBP,
+        mc_mov_rm(&c->a, true, R_CX, R_FP,
                    mem_disp(fc->stack_disp[base + 1u], 0));
-        x64_cmp_rr(&c->a, true, XRCX, XR9);
-        x64_jcc_label(&c->a, XCC_JB, can);
-        x64_mov_ri64(&c->a, XRAX, UINT64_C(0xFFFFFFFFFFFFFFFF));
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(bdisp, 0), XRAX);
-        x64_jmp_label(&c->a, end);
+        mc_cmp_rr(&c->a, true, R_CX, R_T9);
+        mc_jcc_label(&c->a, XCC_JB, can);
+        mc_mov_ri64(&c->a, R_AX, UINT64_C(0xFFFFFFFFFFFFFFFF));
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(bdisp, 0), R_AX);
+        mc_jmp_label(&c->a, end);
         x64_bind_label(&c->a, can);
-        x64_mov_rr(&c->a, true, XR9, XRCX);
-        x64_alu_ri32(&c->a, 0u, true, XR9, 1);
-        x64_mov_rr(&c->a, true, XRAX, XRCX);
-        x64_mov_ri32(&c->a, XRDX, tl.size);
-        x64_imul_rr(&c->a, true, XRAX, XRDX);
-        x64_alu_rr(&c->a, 0x01u, true, XR11, XRAX);
-        emit_copy_fixed(c, XR11, 0, XRBP,
+        mc_mov_rr(&c->a, true, R_T9, R_CX);
+        mc_alu_ri32(&c->a, 0u, true, R_T9, 1);
+        mc_mov_rr(&c->a, true, R_AX, R_CX);
+        mc_mov_ri32(&c->a, R_DX, tl.size);
+        mc_imul_rr(&c->a, true, R_AX, R_DX);
+        mc_alu_rr(&c->a, 0x01u, true, R_T11, R_AX);
+        emit_copy_fixed(c, R_T11, 0, R_FP,
                         mem_disp(fc->stack_disp[base + 3u], 0), tl.size);
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(bdisp, 0), XR9);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(bdisp, 0), R_T9);
         x64_bind_label(&c->a, end);
         break;
     }
@@ -4645,43 +4982,43 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             nc_set_err(c, "invalid slot get_opt layout");
             return;
         }
-        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(bdisp, 0));
-        x64_alu_rr(&c->a, 0x31u, true, XR11, XR11);
-        x64_alu_rr(&c->a, 0x31u, false, XRDX, XRDX);
-        x64_test_rr(&c->a, true, XR10, XR10);
-        x64_jcc_label(&c->a, XCC_JNE, ptrlab);
-        x64_jmp_label(&c->a, ptrdone);
+        mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(bdisp, 0));
+        mc_alu_rr(&c->a, 0x31u, true, R_T11, R_T11);
+        mc_alu_rr(&c->a, 0x31u, false, R_DX, R_DX);
+        mc_test_rr(&c->a, true, R_T10, R_T10);
+        mc_jcc_label(&c->a, XCC_JNE, ptrlab);
+        mc_jmp_label(&c->a, ptrdone);
         x64_bind_label(&c->a, ptrlab);
-        x64_mov_rm(&c->a, true, XR11, XR10, 0);
-        x64_mov_rm(&c->a, true, XRDX, XR10, 8);
+        mc_mov_rm(&c->a, true, R_T11, R_T10, 0);
+        mc_mov_rm(&c->a, true, R_DX, R_T10, 8);
         x64_bind_label(&c->a, ptrdone);
-        x64_mov_rm(&c->a, true, XR8, XRBP,
+        mc_mov_rm(&c->a, true, R_T8, R_FP,
                    mem_disp(fc->stack_disp[base + 2u], 0));
-        x64_test_rr(&c->a, true, XR8, XR8);
-        x64_jcc_label(&c->a, XCC_JG, pos);
-        x64_alu_rr(&c->a, 0x31u, false, XR8, XR8);
-        x64_jmp_label(&c->a, limdone);
+        mc_test_rr(&c->a, true, R_T8, R_T8);
+        mc_jcc_label(&c->a, XCC_JG, pos);
+        mc_alu_rr(&c->a, 0x31u, false, R_T8, R_T8);
+        mc_jmp_label(&c->a, limdone);
         x64_bind_label(&c->a, pos);
-        x64_cmp_rr(&c->a, true, XR8, XRDX);
-        x64_jcc_label(&c->a, XCC_JBE, limdone);
-        x64_mov_rr(&c->a, true, XR8, XRDX);
+        mc_cmp_rr(&c->a, true, R_T8, R_DX);
+        mc_jcc_label(&c->a, XCC_JBE, limdone);
+        mc_mov_rr(&c->a, true, R_T8, R_DX);
         x64_bind_label(&c->a, limdone);
-        x64_mov_rm(&c->a, true, XR9, XRBP,
+        mc_mov_rm(&c->a, true, R_T9, R_FP,
                    mem_disp(fc->stack_disp[base + 1u], 0));
-        x64_cmp_rr(&c->a, true, XR9, XR8);
-        x64_jcc_label(&c->a, XCC_JB, some);
-        emit_zero_mem(c, XRBP, mem_disp(bdisp, 0), otl.size);
-        x64_jmp_label(&c->a, end);
+        mc_cmp_rr(&c->a, true, R_T9, R_T8);
+        mc_jcc_label(&c->a, XCC_JB, some);
+        emit_zero_mem(c, R_FP, mem_disp(bdisp, 0), otl.size);
+        mc_jmp_label(&c->a, end);
         x64_bind_label(&c->a, some);
-        x64_mov_rr(&c->a, true, XRAX, XR9);
-        x64_mov_ri32(&c->a, XRDX, tl.size);
-        x64_imul_rr(&c->a, true, XRAX, XRDX);
-        x64_alu_rr(&c->a, 0x01u, true, XR11, XRAX);
-        emit_zero_mem(c, XRBP, mem_disp(bdisp, 0), otl.size);
-        emit_copy_fixed(c, XRBP, mem_disp(bdisp, (int32_t)foff), XR11, 0,
+        mc_mov_rr(&c->a, true, R_AX, R_T9);
+        mc_mov_ri32(&c->a, R_DX, tl.size);
+        mc_imul_rr(&c->a, true, R_AX, R_DX);
+        mc_alu_rr(&c->a, 0x01u, true, R_T11, R_AX);
+        emit_zero_mem(c, R_FP, mem_disp(bdisp, 0), otl.size);
+        emit_copy_fixed(c, R_FP, mem_disp(bdisp, (int32_t)foff), R_T11, 0,
                         tl.size);
-        x64_mov_ri32(&c->a, XRAX, 1);
-        x64_mov_mr(&c->a, false, XRBP, mem_disp(bdisp, 0), XRAX);
+        mc_mov_ri32(&c->a, R_AX, 1);
+        mc_mov_mr(&c->a, false, R_FP, mem_disp(bdisp, 0), R_AX);
         x64_bind_label(&c->a, end);
         break;
     }
@@ -4691,10 +5028,10 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             nc_set_err(c, "invalid local reference");
             return;
         }
-        x64_lea(&c->a, XRAX, XRBP,
+        mc_lea(&c->a, R_AX, R_FP,
                 mem_disp(fc->local_disp[ins->operand], 0));
-        x64_mov_mr(&c->a, true, XRBP,
-                   mem_disp(fc->stack_disp[slot], 0), XRAX);
+        mc_mov_mr(&c->a, true, R_FP,
+                   mem_disp(fc->stack_disp[slot], 0), R_AX);
         break;
     }
     case BC_MAKE_SLICE: {
@@ -4712,11 +5049,11 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             nc_set_err(c, "invalid slice source array");
             return;
         }
-        x64_lea(&c->a, XRAX, XRBP,
+        mc_lea(&c->a, R_AX, R_FP,
                 mem_disp(fc->local_disp[ins->imm], 0));
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(sdisp, 0), XRAX);
-        x64_mov_ri32(&c->a, XRAX, mod->types[at].array_len);
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(sdisp, 8), XRAX);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(sdisp, 0), R_AX);
+        mc_mov_ri32(&c->a, R_AX, mod->types[at].array_len);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(sdisp, 8), R_AX);
         break;
     }
     case BC_SLICE_NEW: {
@@ -4742,15 +5079,15 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
         emit_call_generic(c, fc->out_area, true,
                           rt_sym(c, "rt_slice_alloc"), TID_U64,
                           args, 2u, fc->tmp_disp, (int32_t)TMP_QWORD0);
-        x64_mov_rm(&c->a, true, XR10, XRBP,
+        mc_mov_rm(&c->a, true, R_T10, R_FP,
                    mem_disp(fc->tmp_disp, (int32_t)TMP_QWORD0));
         for (k = 0; k < count; k++) {
-            emit_copy_fixed(c, XR10, (int32_t)(k * el.size), XRBP,
+            emit_copy_fixed(c, R_T10, (int32_t)(k * el.size), R_FP,
                             mem_disp(fc->stack_disp[base + k], 0), el.size);
         }
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(bdisp, 0), XR10);
-        x64_mov_ri32(&c->a, XRAX, count);
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(bdisp, 8), XRAX);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(bdisp, 0), R_T10);
+        mc_mov_ri32(&c->a, R_AX, count);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(bdisp, 8), R_AX);
         break;
     }
     case BC_SLICE_GET: {
@@ -4769,27 +5106,27 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
         }
         elem = mod->types[st].base;
         (void)elem;
-        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(bdisp, 0));
-        x64_mov_rm(&c->a, true, XR8, XRBP, mem_disp(bdisp, 8));
-        x64_mov_rm(&c->a, true, XRCX, XRBP,
+        mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(bdisp, 0));
+        mc_mov_rm(&c->a, true, R_T8, R_FP, mem_disp(bdisp, 8));
+        mc_mov_rm(&c->a, true, R_CX, R_FP,
                    mem_disp(fc->stack_disp[base + 1u], 0));
-        x64_test_rr(&c->a, true, XRCX, XRCX);
-        x64_jcc_label(&c->a, XCC_JGE, nonneg);
+        mc_test_rr(&c->a, true, R_CX, R_CX);
+        mc_jcc_label(&c->a, XCC_JGE, nonneg);
         emit_trap(c, (uint32_t)RT_TRAP_R0010);
         x64_bind_label(&c->a, nonneg);
-        x64_cmp_rr(&c->a, true, XRCX, XR8);
-        x64_jcc_label(&c->a, XCC_JB, inrange);
+        mc_cmp_rr(&c->a, true, R_CX, R_T8);
+        mc_jcc_label(&c->a, XCC_JB, inrange);
         emit_trap(c, (uint32_t)RT_TRAP_R0010);
         x64_bind_label(&c->a, inrange);
-        x64_test_rr(&c->a, true, XR10, XR10);
-        x64_jcc_label(&c->a, XCC_JNE, nonnull);
+        mc_test_rr(&c->a, true, R_T10, R_T10);
+        mc_jcc_label(&c->a, XCC_JNE, nonnull);
         emit_trap(c, (uint32_t)RT_TRAP_R0010);
         x64_bind_label(&c->a, nonnull);
-        x64_mov_rr(&c->a, true, XRAX, XRCX);
-        x64_mov_ri32(&c->a, XRDX, el.size);
-        x64_imul_rr(&c->a, true, XRAX, XRDX);
-        x64_alu_rr(&c->a, 0x01u, true, XR10, XRAX);
-        emit_copy_fixed(c, XRBP, mem_disp(bdisp, 0), XR10, 0, el.size);
+        mc_mov_rr(&c->a, true, R_AX, R_CX);
+        mc_mov_ri32(&c->a, R_DX, el.size);
+        mc_imul_rr(&c->a, true, R_AX, R_DX);
+        mc_alu_rr(&c->a, 0x01u, true, R_T10, R_AX);
+        emit_copy_fixed(c, R_FP, mem_disp(bdisp, 0), R_T10, 0, el.size);
         break;
     }
     case BC_SLICE_SET: {
@@ -4806,27 +5143,27 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             nc_set_err(c, "invalid slice set type");
             return;
         }
-        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(bdisp, 0));
-        x64_mov_rm(&c->a, true, XR8, XRBP, mem_disp(bdisp, 8));
-        x64_mov_rm(&c->a, true, XRCX, XRBP,
+        mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(bdisp, 0));
+        mc_mov_rm(&c->a, true, R_T8, R_FP, mem_disp(bdisp, 8));
+        mc_mov_rm(&c->a, true, R_CX, R_FP,
                    mem_disp(fc->stack_disp[base + 1u], 0));
-        x64_test_rr(&c->a, true, XRCX, XRCX);
-        x64_jcc_label(&c->a, XCC_JGE, nonneg);
+        mc_test_rr(&c->a, true, R_CX, R_CX);
+        mc_jcc_label(&c->a, XCC_JGE, nonneg);
         emit_trap(c, (uint32_t)RT_TRAP_R0010);
         x64_bind_label(&c->a, nonneg);
-        x64_cmp_rr(&c->a, true, XRCX, XR8);
-        x64_jcc_label(&c->a, XCC_JB, inrange);
+        mc_cmp_rr(&c->a, true, R_CX, R_T8);
+        mc_jcc_label(&c->a, XCC_JB, inrange);
         emit_trap(c, (uint32_t)RT_TRAP_R0010);
         x64_bind_label(&c->a, inrange);
-        x64_test_rr(&c->a, true, XR10, XR10);
-        x64_jcc_label(&c->a, XCC_JNE, nonnull);
+        mc_test_rr(&c->a, true, R_T10, R_T10);
+        mc_jcc_label(&c->a, XCC_JNE, nonnull);
         emit_trap(c, (uint32_t)RT_TRAP_R0010);
         x64_bind_label(&c->a, nonnull);
-        x64_mov_rr(&c->a, true, XRAX, XRCX);
-        x64_mov_ri32(&c->a, XRDX, el.size);
-        x64_imul_rr(&c->a, true, XRAX, XRDX);
-        x64_alu_rr(&c->a, 0x01u, true, XR10, XRAX);
-        emit_copy_fixed(c, XR10, 0, XRBP,
+        mc_mov_rr(&c->a, true, R_AX, R_CX);
+        mc_mov_ri32(&c->a, R_DX, el.size);
+        mc_imul_rr(&c->a, true, R_AX, R_DX);
+        mc_alu_rr(&c->a, 0x01u, true, R_T10, R_AX);
+        emit_copy_fixed(c, R_T10, 0, R_FP,
                         mem_disp(fc->stack_disp[base + 2u], 0), el.size);
         break;
     }
@@ -4845,48 +5182,48 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             nc_set_err(c, "invalid slice range type");
             return;
         }
-        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(bdisp, 0));
-        x64_mov_rm(&c->a, true, XR8, XRBP, mem_disp(bdisp, 8));
-        x64_mov_rm(&c->a, true, XR9, XRBP,
+        mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(bdisp, 0));
+        mc_mov_rm(&c->a, true, R_T8, R_FP, mem_disp(bdisp, 8));
+        mc_mov_rm(&c->a, true, R_T9, R_FP,
                    mem_disp(fc->stack_disp[base + 1u], 0));
-        x64_mov_rm(&c->a, true, XR11, XRBP,
+        mc_mov_rm(&c->a, true, R_T11, R_FP,
                    mem_disp(fc->stack_disp[base + 2u], 0));
-        x64_test_rr(&c->a, true, XR9, XR9);
-        x64_jcc_label(&c->a, XCC_JGE, nonneg);
+        mc_test_rr(&c->a, true, R_T9, R_T9);
+        mc_jcc_label(&c->a, XCC_JGE, nonneg);
         emit_trap(c, (uint32_t)RT_TRAP_R0010);
         x64_bind_label(&c->a, nonneg);
-        x64_cmp_rr(&c->a, true, XR11, XR9);
-        x64_jcc_label(&c->a, XCC_JGE, order);
+        mc_cmp_rr(&c->a, true, R_T11, R_T9);
+        mc_jcc_label(&c->a, XCC_JGE, order);
         emit_trap(c, (uint32_t)RT_TRAP_R0010);
         x64_bind_label(&c->a, order);
-        x64_cmp_rr(&c->a, true, XR11, XR8);
-        x64_jcc_label(&c->a, XCC_JBE, hiok);
+        mc_cmp_rr(&c->a, true, R_T11, R_T8);
+        mc_jcc_label(&c->a, XCC_JBE, hiok);
         emit_trap(c, (uint32_t)RT_TRAP_R0010);
         x64_bind_label(&c->a, hiok);
-        x64_test_rr(&c->a, true, XR10, XR10);
-        x64_jcc_label(&c->a, XCC_JE, ptrnull);
-        x64_mov_rr(&c->a, true, XRAX, XR9);
-        x64_mov_ri32(&c->a, XRDX, el.size);
-        x64_imul_rr(&c->a, true, XRAX, XRDX);
-        x64_alu_rr(&c->a, 0x01u, true, XR10, XRAX);
-        x64_jmp_label(&c->a, ptrdone);
+        mc_test_rr(&c->a, true, R_T10, R_T10);
+        mc_jcc_label(&c->a, XCC_JE, ptrnull);
+        mc_mov_rr(&c->a, true, R_AX, R_T9);
+        mc_mov_ri32(&c->a, R_DX, el.size);
+        mc_imul_rr(&c->a, true, R_AX, R_DX);
+        mc_alu_rr(&c->a, 0x01u, true, R_T10, R_AX);
+        mc_jmp_label(&c->a, ptrdone);
         x64_bind_label(&c->a, ptrnull);
-        x64_alu_rr(&c->a, 0x31u, true, XR10, XR10);
+        mc_alu_rr(&c->a, 0x31u, true, R_T10, R_T10);
         x64_bind_label(&c->a, ptrdone);
-        x64_alu_rr(&c->a, 0x29u, true, XR11, XR9);
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(bdisp, 0), XR10);
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(bdisp, 8), XR11);
+        mc_alu_rr(&c->a, 0x29u, true, R_T11, R_T9);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(bdisp, 0), R_T10);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(bdisp, 8), R_T11);
         break;
     }
     case BC_SLICE_LEN: {
         uint32_t sdisp = fc->stack_disp[(uint32_t)(d - 1)];
-        x64_mov_rm(&c->a, true, XRAX, XRBP, mem_disp(sdisp, 8));
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(sdisp, 0), XRAX);
+        mc_mov_rm(&c->a, true, R_AX, R_FP, mem_disp(sdisp, 8));
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(sdisp, 0), R_AX);
         break;
     }
     case BC_PTR_NULL: {
         uint32_t slot = (uint32_t)d;
-        x64_mov_m64_ri32(&c->a, XRBP,
+        mc_mov_m64_ri32(&c->a, R_FP,
                          mem_disp(fc->stack_disp[slot], 0), 0);
         break;
     }
@@ -4902,20 +5239,20 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
             nc_set_err(c, "invalid pointer arithmetic type");
             return;
         }
-        x64_mov_rm(&c->a, true, XRDI, XRBP, mem_disp(bdisp, 0));
-        x64_mov_rm(&c->a, true, XRSI, XRBP, mem_disp(ndisp, 0));
+        mc_mov_rm(&c->a, true, R_ARG0, R_FP, mem_disp(bdisp, 0));
+        mc_mov_rm(&c->a, true, R_ARG1, R_FP, mem_disp(ndisp, 0));
         if (op == BC_PTR_SUB) {
             uint32_t ok = x64_new_label(&c->a);
-            x64_mov_ri64(&c->a, XR10, UINT64_C(0x8000000000000000));
-            x64_cmp_rr(&c->a, true, XRSI, XR10);
-            x64_jcc_label(&c->a, XCC_JNE, ok);
+            mc_mov_ri64(&c->a, R_T10, UINT64_C(0x8000000000000000));
+            mc_cmp_rr(&c->a, true, R_ARG1, R_T10);
+            mc_jcc_label(&c->a, XCC_JNE, ok);
             emit_trap(c, (uint32_t)RT_TRAP_R0002);
             x64_bind_label(&c->a, ok);
-            x64_neg(&c->a, true, XRSI);
+            mc_neg(&c->a, true, R_ARG1);
         }
-        x64_mov_ri32(&c->a, XRDX, el.size);
-        x64_call_sym(&c->a, rt_sym(c, "rt_ptr_add"));
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(bdisp, 0), XRAX);
+        mc_mov_ri32(&c->a, R_DX, el.size);
+        mc_call_sym(&c->a, rt_sym(c, "rt_ptr_add"));
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(bdisp, 0), R_AX);
         break;
     }
     case BC_DEREF_LOAD: {
@@ -4940,8 +5277,8 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                               rt_sym(c, "rt_ptr_check"), TID_VOID,
                               args, 1u, UINT32_MAX, 0);
         }
-        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(sdisp, 0));
-        emit_copy_fixed(c, XRBP, mem_disp(sdisp, 0), XR10, 0, tl.size);
+        mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(sdisp, 0));
+        emit_copy_fixed(c, R_FP, mem_disp(sdisp, 0), R_T10, 0, tl.size);
         break;
     }
     case BC_DEREF_STORE: {
@@ -4967,8 +5304,8 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                               rt_sym(c, "rt_ptr_check"), TID_VOID,
                               args, 1u, UINT32_MAX, 0);
         }
-        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(rdisp, 0));
-        emit_copy_fixed(c, XR10, 0, XRBP, mem_disp(vdisp, 0), tl.size);
+        mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(rdisp, 0));
+        emit_copy_fixed(c, R_T10, 0, R_FP, mem_disp(vdisp, 0), tl.size);
         break;
     }
     case BC_CAST:
@@ -5007,7 +5344,7 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                           rt_sym(c, "rt_alloc_checked"), TID_U64,
                           alloc_args, 1u, fc->tmp_disp,
                           (int32_t)TMP_QWORD0);
-        x64_mov_rm(&c->a, true, XR10, XRBP,
+        mc_mov_rm(&c->a, true, R_T10, R_FP,
                    mem_disp(fc->tmp_disp, (int32_t)TMP_QWORD0));
         for (k = 0; k < nargs; k++) {
             TypeLayout tl;
@@ -5016,16 +5353,16 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
                 nc_set_err(c, "invalid spawn parameter layout");
                 return;
             }
-            emit_copy_fixed(c, XR10, (int32_t)offs[k], XRBP,
+            emit_copy_fixed(c, R_T10, (int32_t)offs[k], R_FP,
                             mem_disp(fc->stack_disp[base + k], 0), tl.size);
         }
         free(offs);
         tramp = get_tramp_label(c, ins->operand);
-        x64_lea_label(&c->a, XRDI, tramp);
-        x64_mov_rr(&c->a, true, XRSI, XR10);
-        x64_call_sym(&c->a, rt_sym(c, is_async ? "rt_task_spawn"
+        mc_lea_label(&c->a, R_ARG0, tramp);
+        mc_mov_rr(&c->a, true, R_ARG1, R_T10);
+        mc_call_sym(&c->a, rt_sym(c, is_async ? "rt_task_spawn"
                                                : "rt_thread_spawn"));
-        x64_mov_mr(&c->a, true, XRBP, mem_disp(bdisp, 0), XRAX);
+        mc_mov_mr(&c->a, true, R_FP, mem_disp(bdisp, 0), R_AX);
         break;
     }
     case BC_SCOPE_ENTER:
@@ -5089,9 +5426,9 @@ static void emit_instr(FnCode *fc, uint32_t pc, const BcInstr *ins,
         break;
     case BC_EXC_CHECK: {
         uint32_t target = pc_label(fc, ins->operand);
-        x64_call_sym(&c->a, rt_sym(c, "rt_exc_pending_any"));
-        x64_alu_ri32(&c->a, 4u, false, XRAX, 0xFF);
-        x64_jcc_label(&c->a, XCC_JNE, target);
+        mc_call_sym(&c->a, rt_sym(c, "rt_exc_pending_any"));
+        mc_alu_ri32(&c->a, 4u, false, R_AX, 0xFF);
+        mc_jcc_label(&c->a, XCC_JNE, target);
         break;
     }
     case BC_EXC_TAKE:
@@ -5120,6 +5457,14 @@ static void emit_function(NCtx *c, const BcFunction *fn, uint32_t fidx) {
         fn_clear(&fc);
         return;
     }
+#ifdef AEGIR_NATIVE_ARM64
+    /* B.cond reaches 1 MiB (262144 instructions). An operation copies at most
+     * its operands and result, each unrolled to a bounded length. */
+    a64_set_long_branches(&c->a,
+                          (uint64_t)fn->code_len *
+                                  (128u + 40u * (uint64_t)fc.an.max_depth) >
+                              200000u);
+#endif
     start = x64_text_len(&c->a);
     x64_bind_label(&c->a, c->func_labels[fidx]);
     emit_prologue(&fc);
@@ -5137,13 +5482,16 @@ static void emit_function(NCtx *c, const BcFunction *fn, uint32_t fidx) {
             x64_bind_label(&c->a, pc_label(&fc, i));
         }
         if (c->track_frames && ins->line != 0u && instr_may_trap(ins)) {
-            x64_mov_ri32(&c->a, XRDI, ins->line);
-            x64_mov_ri32(&c->a, XRSI, ins->col);
-            x64_call_sym(&c->a, rt_sym(c, "rt_native_set_loc"));
+            mc_mov_ri32(&c->a, R_ARG0, ins->line);
+            mc_mov_ri32(&c->a, R_ARG1, ins->col);
+            mc_call_sym(&c->a, rt_sym(c, "rt_native_set_loc"));
         }
         d = fc.an.depth[i];
         if (d < 0) {
             continue;
+        }
+        if (ins->line != 0u) {
+            x64_debug_line(&c->a, ins->line, ins->col);
         }
         emit_instr(&fc, i, ins, d);
     }
@@ -5236,17 +5584,15 @@ static void emit_trampoline(NCtx *c, uint32_t target_idx) {
     start = x64_text_len(&c->a);
     sym = x64_new_func_sym(&c->a, symname, XSYM_LOCAL);
     x64_bind_label(&c->a, label);
-    x64_push(&c->a, XRBP);
-    x64_mov_rr(&c->a, true, XRBP, XRSP);
-    x64_alu_ri32(&c->a, 5u, true, XRSP, (int32_t)frame_size);
-    x64_mov_mr(&c->a, true, XRBP, mem_disp(vp_disp, 0), XRDI);
-    x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(vp_disp, 0));
+    mc_enter_frame(&c->a, frame_size);
+    mc_mov_mr(&c->a, true, R_FP, mem_disp(vp_disp, 0), R_ARG0);
+    mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(vp_disp, 0));
     for (k = 0; k < nparams; k++) {
         TypeLayout tl;
         if (!layout_type(mod, target->local_types[k], &tl)) {
             break;
         }
-        emit_copy_fixed(c, XRBP, mem_disp(param_disp[k], 0), XR10,
+        emit_copy_fixed(c, R_FP, mem_disp(param_disp[k], 0), R_T10,
                         (int32_t)offs[k], tl.size);
     }
     if (nparams > 0) {
@@ -5274,10 +5620,10 @@ static void emit_trampoline(NCtx *c, uint32_t target_idx) {
     free(args);
     free(param_disp);
     free(offs);
-    x64_mov_rm(&c->a, true, XRDI, XRBP, mem_disp(vp_disp, 0));
-    x64_call_sym(&c->a, rt_sym(c, "rt_free"));
-    x64_leave(&c->a);
-    x64_ret(&c->a);
+    mc_mov_rm(&c->a, true, R_ARG0, R_FP, mem_disp(vp_disp, 0));
+    mc_call_sym(&c->a, rt_sym(c, "rt_free"));
+    mc_leave(&c->a);
+    mc_ret(&c->a);
     end = x64_text_len(&c->a);
     x64_define_func_sym(&c->a, sym, start, end - start);
 }
@@ -5375,12 +5721,10 @@ static void emit_closure_invoke(NCtx *c, uint32_t target_idx) {
     }
     label = c->closure_labels[target_idx];
     x64_bind_label(&c->a, label);
-    x64_push(&c->a, XRBP);
-    x64_mov_rr(&c->a, true, XRBP, XRSP);
-    x64_alu_ri32(&c->a, 5u, true, XRSP, (int32_t)frame_size);
-    x64_mov_mr(&c->a, true, XRBP, mem_disp(vp_disp, 0), XRDI);
-    x64_mov_mr(&c->a, true, XRBP, mem_disp(args_disp, 0), XRSI);
-    x64_mov_mr(&c->a, true, XRBP, mem_disp(retp_disp, 0), XRDX);
+    mc_enter_frame(&c->a, frame_size);
+    mc_mov_mr(&c->a, true, R_FP, mem_disp(vp_disp, 0), R_ARG0);
+    mc_mov_mr(&c->a, true, R_FP, mem_disp(args_disp, 0), R_ARG1);
+    mc_mov_mr(&c->a, true, R_FP, mem_disp(retp_disp, 0), R_DX);
     for (k = 0; k < nexp; k++) {
         TypeLayout tl;
         if (!layout_type(mod, target->local_types[k], &tl)) {
@@ -5389,9 +5733,9 @@ static void emit_closure_invoke(NCtx *c, uint32_t target_idx) {
             nc_set_err(c, "invalid closure argument layout");
             return;
         }
-        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(args_disp, 0));
-        x64_mov_rm(&c->a, true, XR11, XR10, (int32_t)(k * 8u));
-        emit_copy_fixed(c, XRBP, mem_disp(param_disp[k], 0), XR11, 0,
+        mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(args_disp, 0));
+        mc_mov_rm(&c->a, true, R_T11, R_T10, (int32_t)(k * 8u));
+        emit_copy_fixed(c, R_FP, mem_disp(param_disp[k], 0), R_T11, 0,
                         tl.size);
     }
     for (k = 0; k < ncap; k++) {
@@ -5402,8 +5746,8 @@ static void emit_closure_invoke(NCtx *c, uint32_t target_idx) {
             nc_set_err(c, "invalid closure capture layout");
             return;
         }
-        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(vp_disp, 0));
-        emit_copy_fixed(c, XRBP, mem_disp(param_disp[nexp + k], 0), XR10,
+        mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(vp_disp, 0));
+        emit_copy_fixed(c, R_FP, mem_disp(param_disp[nexp + k], 0), R_T10,
                         (int32_t)env_offs[k], tl.size);
     }
     if (nparams > 0) {
@@ -5434,14 +5778,14 @@ static void emit_closure_invoke(NCtx *c, uint32_t target_idx) {
     free(param_disp);
     free(env_offs);
     if (target->ret_type != TID_VOID) {
-        x64_mov_rm(&c->a, true, XR10, XRBP, mem_disp(retp_disp, 0));
-        emit_copy_fixed(c, XR10, 0, XRBP, mem_disp(ret_tmp_disp, 0),
+        mc_mov_rm(&c->a, true, R_T10, R_FP, mem_disp(retp_disp, 0));
+        emit_copy_fixed(c, R_T10, 0, R_FP, mem_disp(ret_tmp_disp, 0),
                         rtl.size);
     }
     (void)env_size;
     (void)env_align;
-    x64_leave(&c->a);
-    x64_ret(&c->a);
+    mc_leave(&c->a);
+    mc_ret(&c->a);
 }
 
 static void emit_main_wrapper(NCtx *c) {
@@ -5449,34 +5793,32 @@ static void emit_main_wrapper(NCtx *c) {
     size_t start = x64_text_len(&c->a);
     size_t end;
     uint32_t ok = x64_new_label(&c->a);
-    x64_push(&c->a, XRBP);
-    x64_mov_rr(&c->a, true, XRBP, XRSP);
-    x64_alu_ri32(&c->a, 5u, true, XRSP, 32);
-    x64_mov_mr(&c->a, true, XRBP, -16, XRDI);
-    x64_mov_mr(&c->a, true, XRBP, -24, XRSI);
-    x64_tls_addr(&c->a, XR10, rt_sym(c, "rt_trap_report_frames"));
-    x64_mov_ri32(&c->a, XRAX, c->trap_frames ? 1u : 0u);
-    x64_mov_m8_r8(&c->a, XR10, 0, XRAX);
-    x64_mov_rm(&c->a, false, XRDI, XRBP, -16);
-    x64_mov_rm(&c->a, true, XRSI, XRBP, -24);
-    x64_call_sym(&c->a, rt_sym(c, "rt_set_program_args"));
+    mc_enter_frame(&c->a, 32u);
+    mc_mov_mr(&c->a, true, R_FP, -16, R_ARG0);
+    mc_mov_mr(&c->a, true, R_FP, -24, R_ARG1);
+    mc_tls_addr(&c->a, R_T10, rt_sym(c, "rt_trap_report_frames"));
+    mc_mov_ri32(&c->a, R_AX, c->trap_frames ? 1u : 0u);
+    mc_mov_m8_r8(&c->a, R_T10, 0, R_AX);
+    mc_mov_rm(&c->a, false, R_ARG0, R_FP, -16);
+    mc_mov_rm(&c->a, true, R_ARG1, R_FP, -24);
+    mc_call_sym(&c->a, rt_sym(c, "rt_set_program_args"));
     if (mod->init_index != UINT32_MAX) {
-        x64_call_label(&c->a, c->func_labels[mod->init_index]);
+        mc_call_label(&c->a, c->func_labels[mod->init_index]);
     }
-    x64_call_label(&c->a, c->func_labels[mod->main_index]);
-    x64_mov_mr(&c->a, false, XRBP, -32, XRAX);
+    mc_call_label(&c->a, c->func_labels[mod->main_index]);
+    mc_mov_mr(&c->a, false, R_FP, -32, R_AX);
     if (mod->fini_index != UINT32_MAX) {
-        x64_call_label(&c->a, c->func_labels[mod->fini_index]);
+        mc_call_label(&c->a, c->func_labels[mod->fini_index]);
     }
-    x64_call_sym(&c->a, rt_sym(c, "rt_exc_pending_any"));
-    x64_alu_ri32(&c->a, 4u, false, XRAX, 0xFF);
-    x64_jcc_label(&c->a, XCC_JE, ok);
-    x64_call_sym(&c->a, rt_sym(c, "rt_exc_trap_uncaught"));
+    mc_call_sym(&c->a, rt_sym(c, "rt_exc_pending_any"));
+    mc_alu_ri32(&c->a, 4u, false, R_AX, 0xFF);
+    mc_jcc_label(&c->a, XCC_JE, ok);
+    mc_call_sym(&c->a, rt_sym(c, "rt_exc_trap_uncaught"));
     x64_bind_label(&c->a, ok);
-    x64_mov_rm(&c->a, false, XRAX, XRBP, -32);
-    x64_alu_ri32(&c->a, 4u, false, XRAX, 0xFF);
-    x64_leave(&c->a);
-    x64_ret(&c->a);
+    mc_mov_rm(&c->a, false, R_AX, R_FP, -32);
+    mc_alu_ri32(&c->a, 4u, false, R_AX, 0xFF);
+    mc_leave(&c->a);
+    mc_ret(&c->a);
     end = x64_text_len(&c->a);
     x64_define_func_sym(&c->a, c->main_sym, start, end - start);
 }
@@ -5508,7 +5850,7 @@ static bool native_generate(NCtx *c, const BcModule *mod,
     uint32_t i;
     uint32_t dso;
     memset(c, 0, sizeof(*c));
-    x64_init(&c->a);
+    mc_init(&c->a);
     c->mod = mod;
     c->opts = opts;
     c->trap_frames = opts != NULL && opts->trap_frames;
@@ -5522,6 +5864,7 @@ static bool native_generate(NCtx *c, const BcModule *mod,
     source_path = (opts != NULL && opts->source_path != NULL)
                       ? opts->source_path
                       : "<unknown>";
+    x64_set_debug_file(&c->a, source_path);
     c->srcpath_sym = x64_rodata_sym(&c->a, "ag_source_path", source_path,
                                     strlen(source_path) + 1u, 1u);
     c->nl_sym = x64_rodata_sym(&c->a, "ag_nl_lit", "\n", 1u, 1u);
@@ -5793,8 +6136,10 @@ static bool native_generate(NCtx *c, const BcModule *mod,
     return true;
 }
 
-bool emit_native_object(const BcModule *mod, const NativeEmitOptions *opts,
-                        uint8_t **out_data, size_t *out_len, const char **err) {
+static bool emit_object_impl(const BcModule *mod,
+                             const NativeEmitOptions *opts,
+                             uint8_t **out_data, size_t *out_len,
+                             const char **err) {
     NCtx c;
     const char *local_err = NULL;
     if (out_data == NULL || out_len == NULL) {
@@ -5802,14 +6147,6 @@ bool emit_native_object(const BcModule *mod, const NativeEmitOptions *opts,
     }
     *out_data = NULL;
     *out_len = 0;
-#if !defined(__x86_64__) || !defined(__linux__)
-    (void)mod;
-    (void)opts;
-    if (err != NULL) {
-        *err = "native machine-code backend requires an x86-64 Linux host";
-    }
-    return false;
-#else
     if (err == NULL) {
         err = &local_err;
     }
@@ -5822,13 +6159,10 @@ bool emit_native_object(const BcModule *mod, const NativeEmitOptions *opts,
     }
     native_ctx_clear(&c);
     return true;
-#endif
 }
 
-static bool emit_native_asm_impl(const BcModule *mod,
-                                 const NativeEmitOptions *opts,
-                                 char **out_text, size_t *out_len,
-                                 const char **err) {
+static bool emit_asm_impl(const BcModule *mod, const NativeEmitOptions *opts,
+                          char **out_text, size_t *out_len, const char **err) {
     NCtx c;
     char *buf = NULL;
     size_t len = 0;
@@ -5857,7 +6191,12 @@ static bool emit_native_asm_impl(const BcModule *mod,
     if (!native_generate(&c, mod, opts, err)) {
         return false;
     }
+#ifdef AEGIR_NATIVE_ARM64
+    AASM("# Aegir native backend (AArch64 Linux) deterministic assembly "
+         "listing\n");
+#else
     AASM("# Aegir native backend (x86-64 Linux) deterministic assembly listing\n");
+#endif
     {
         char line[256];
         snprintf(line, sizeof(line), "# version %s abi %u ir %u\n",
@@ -5905,18 +6244,72 @@ static bool emit_native_asm_impl(const BcModule *mod,
 #undef AASM
 }
 
-bool emit_native_asm(const BcModule *mod, const NativeEmitOptions *opts,
-                     char **out_text, size_t *out_len, const char **err) {
-#if !defined(__x86_64__) || !defined(__linux__)
-    (void)mod;
-    (void)opts;
-    (void)out_text;
-    (void)out_len;
-    if (err != NULL) {
-        *err = "native machine-code backend requires an x86-64 Linux host";
-    }
-    return false;
+#ifdef AEGIR_NATIVE_ARM64
+
+bool emit_native_arm64_object(const BcModule *mod,
+                              const NativeEmitOptions *opts,
+                              uint8_t **out_data, size_t *out_len,
+                              const char **err) {
+    return emit_object_impl(mod, opts, out_data, out_len, err);
+}
+
+bool emit_native_arm64_asm(const BcModule *mod, const NativeEmitOptions *opts,
+                           char **out_text, size_t *out_len,
+                           const char **err) {
+    return emit_asm_impl(mod, opts, out_text, out_len, err);
+}
+
 #else
-    return emit_native_asm_impl(mod, opts, out_text, out_len, err);
+
+NativeTarget native_host_target(void) {
+#if defined(__x86_64__) && defined(__linux__)
+    return NATIVE_TARGET_X86_64_LINUX;
+#elif defined(__aarch64__) && defined(__linux__)
+    return NATIVE_TARGET_AARCH64_LINUX;
+#else
+    return NATIVE_TARGET_HOST;
 #endif
 }
+
+/* Resolve the requested target; NATIVE_TARGET_HOST with *err set when this
+ * host has no direct backend. */
+static NativeTarget resolve_target(const NativeEmitOptions *opts,
+                                   const char **err) {
+    NativeTarget t = opts != NULL ? opts->target : NATIVE_TARGET_HOST;
+    if (t == NATIVE_TARGET_HOST) {
+        t = native_host_target();
+    }
+    if (t == NATIVE_TARGET_HOST && err != NULL) {
+        *err = "native machine-code backend requires an x86-64 or AArch64 "
+               "Linux host";
+    }
+    return t;
+}
+
+bool emit_native_object(const BcModule *mod, const NativeEmitOptions *opts,
+                        uint8_t **out_data, size_t *out_len, const char **err) {
+    switch (resolve_target(opts, err)) {
+    case NATIVE_TARGET_X86_64_LINUX:
+        return emit_object_impl(mod, opts, out_data, out_len, err);
+    case NATIVE_TARGET_AARCH64_LINUX:
+        return emit_native_arm64_object(mod, opts, out_data, out_len, err);
+    case NATIVE_TARGET_HOST:
+        break;
+    }
+    return false;
+}
+
+bool emit_native_asm(const BcModule *mod, const NativeEmitOptions *opts,
+                     char **out_text, size_t *out_len, const char **err) {
+    switch (resolve_target(opts, err)) {
+    case NATIVE_TARGET_X86_64_LINUX:
+        return emit_asm_impl(mod, opts, out_text, out_len, err);
+    case NATIVE_TARGET_AARCH64_LINUX:
+        return emit_native_arm64_asm(mod, opts, out_text, out_len, err);
+    case NATIVE_TARGET_HOST:
+        break;
+    }
+    return false;
+}
+
+#endif

@@ -20,7 +20,7 @@ checklist in [CONTRIBUTING.md](../../CONTRIBUTING.md).
 
 1. **Problem first.** Describe the concrete program or workflow that fails,
    with a minimal example. Prefer extending an existing construct over adding a
-   new one; one canonical spelling is the goal (`lang fmt` must have no
+   new one; one canonical spelling is the goal (`aegir fmt` must have no
    choices).
 2. **Inventory impact.** List every added/removed keyword, production, builtin,
    diagnostic/trap/warning, CLI flag, JSON field, manifest key, and stdlib
@@ -35,7 +35,7 @@ checklist in [CONTRIBUTING.md](../../CONTRIBUTING.md).
    state/allocations, check-mode non-mutation, and bootstrap subset
    feasibility? Record any deliberate subset/deferred split honestly.
 5. **Compatibility check.** Which stability tier does it affect? Is a
-   deprecation cycle, migration guide, `lang fix` rule, compatibility corpus
+   deprecation cycle, migration guide, `aegir fix` rule, compatibility corpus
    fixture, or diagnostic code needed (`spec/compatibility.md` §20)?
 6. **RFC decision.** Syntax/semantics/stdlib-breaking/CLI-breaking changes need
    an RFC in `docs/rfcs/` with Motivation, Guide-level explanation, Reference

@@ -3,7 +3,9 @@ import Aegir.IR
 import Aegir.Machine
 import Aegir.StackVerify
 import Aegir.Ownership
+import Aegir.Wave2Ownership
 import Aegir.Optimize
+import Aegir.Wave2Optimize
 import Aegir.Certificate
 import Aegir.Examples
 import Aegir.Audit

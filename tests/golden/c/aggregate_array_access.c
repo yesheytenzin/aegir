@@ -114,7 +114,7 @@ L4: ;
     ag_s[0].i64 = ag_l1;
     ag_s[1].i64 = rt_bits_i64(UINT64_C(0x0000000000000004));
     ag_s[0].b = (ag_s[0].i64 < ag_s[1].i64);
-    if (!ag_s[0].b) goto L25;
+    if (!ag_s[0].b) goto L23;
 #line 9 "tests/golden/inputs/aggregate_array_access.agr"
     ag_s[0].ptr = ag_l0;
     { int64_t ag_i = ag_l1; int32_t ag_t = ((ag_ty_14 *)ag_s[0].ptr)->f0.d[ag_i]; ag_s[0].i32 = ag_t; }
@@ -124,15 +124,13 @@ L4: ;
     ag_s[0].i32 = rt_add_i32(ag_s[0].i32, ag_s[1].i32);
     ag_l2 = ag_s[0].i32;
 #line 10 "tests/golden/inputs/aggregate_array_access.agr"
-    ag_s[0].i64 = rt_bits_i64(UINT64_C(0x0000000000000001));
-    ag_l4 = ag_s[0].i64;
     ag_s[0].i64 = ag_l1;
     ag_s[1].i64 = rt_bits_i64(UINT64_C(0x0000000000000001));
     ag_s[0].i64 = (int64_t)((uint64_t)ag_s[0].i64 + (uint64_t)ag_s[1].i64);
     ag_l1 = ag_s[0].i64;
     goto L4;
 #line 12 "tests/golden/inputs/aggregate_array_access.agr"
-L25: ;
+L23: ;
     ag_s[0].i32 = ag_l2;
     return ag_s[0].i32;
     rt_trap(RT_TRAP_R0000);
@@ -186,7 +184,7 @@ L15: ;
     ag_s[0].i64 = ag_l3;
     ag_s[1].i64 = rt_bits_i64(UINT64_C(0x0000000000000004));
     ag_s[0].b = (ag_s[0].i64 < ag_s[1].i64);
-    if (!ag_s[0].b) goto L36;
+    if (!ag_s[0].b) goto L34;
 #line 9 "tests/golden/inputs/aggregate_array_access.agr"
     ag_s[0].ptr = ag_l2;
     { int64_t ag_i = ag_l3; int32_t ag_t = ((ag_ty_14 *)ag_s[0].ptr)->f0.d[ag_i]; ag_s[0].i32 = ag_t; }
@@ -196,19 +194,17 @@ L15: ;
     ag_s[0].i32 = rt_add_i32(ag_s[0].i32, ag_s[1].i32);
     ag_l4 = ag_s[0].i32;
 #line 10 "tests/golden/inputs/aggregate_array_access.agr"
-    ag_s[0].i64 = rt_bits_i64(UINT64_C(0x0000000000000001));
-    ag_l6 = ag_s[0].i64;
     ag_s[0].i64 = ag_l3;
     ag_s[1].i64 = rt_bits_i64(UINT64_C(0x0000000000000001));
     ag_s[0].i64 = (int64_t)((uint64_t)ag_s[0].i64 + (uint64_t)ag_s[1].i64);
     ag_l3 = ag_s[0].i64;
     goto L15;
 #line 12 "tests/golden/inputs/aggregate_array_access.agr"
-L36: ;
+L34: ;
     ag_s[0].i32 = ag_l4;
-    goto L38;
+    goto L36;
 #line 17 "tests/golden/inputs/aggregate_array_access.agr"
-L38: ;
+L36: ;
     rt_print_i32(ag_s[0].i32);
 #line 18 "tests/golden/inputs/aggregate_array_access.agr"
     rt_print_nl();

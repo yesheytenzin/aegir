@@ -73,9 +73,17 @@ typedef struct RtException {
     uint32_t str_len;
     int64_t i64;
 } RtException;
+/* Helpers that touch thread-locals and may be used after a stackful task
+ * resumes on another thread. AArch64 compilers keep the thread pointer in a
+ * register across calls, so there they must not be inlined. */
+#if defined(__aarch64__) && defined(__GNUC__)
+#define AEGIR_RT_TLS_INLINE static __attribute__((noinline, unused))
+#else
+#define AEGIR_RT_TLS_INLINE static inline
+#endif
 extern AEGIR_RT_THREAD_LOCAL RtException rt_exception;
 extern AEGIR_RT_THREAD_LOCAL bool rt_exception_pending;
-static inline bool rt_exc_pending(void) { return rt_exception_pending; }
+AEGIR_RT_TLS_INLINE bool rt_exc_pending(void) { return rt_exception_pending; }
 void rt_exc_throw_str(uint32_t tag, const uint8_t *ptr, uint32_t len);
 void rt_exc_throw_i64(uint32_t tag, int64_t value);
 RtException rt_exc_take(void);
@@ -185,7 +193,7 @@ bool rt_cstr(char *dst, size_t cap, const uint8_t *src, uint32_t len);
 extern AEGIR_RT_THREAD_LOCAL uint32_t rt_call_depth;
 extern AEGIR_RT_THREAD_LOCAL RtTrapFrame rt_frames[RT_MAX_FRAMES];
 
-static inline void rt_frame_enter(const char *func, const char *file) {
+AEGIR_RT_TLS_INLINE void rt_frame_enter(const char *func, const char *file) {
     RtTrapFrame *f;
     if (rt_call_depth >= RT_MAX_FRAMES) {
         rt_trap(RT_TRAP_R0003);
@@ -199,13 +207,13 @@ static inline void rt_frame_enter(const char *func, const char *file) {
     rt_call_depth++;
 }
 
-static inline void rt_frame_leave(void) {
+AEGIR_RT_TLS_INLINE void rt_frame_leave(void) {
     if (rt_call_depth > 0u) {
         rt_call_depth--;
     }
 }
 
-static inline void rt_set_loc(uint32_t line, uint32_t col) {
+AEGIR_RT_TLS_INLINE void rt_set_loc(uint32_t line, uint32_t col) {
     if (rt_call_depth > 0u) {
         RtTrapFrame *f = &rt_frames[rt_call_depth - 1u];
         f->line = line;

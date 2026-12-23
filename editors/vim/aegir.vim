@@ -14,18 +14,19 @@ augroup aegir_lsp
   if has('nvim')
     autocmd FileType aegir lua vim.lsp.start({
       \ name = 'aegir',
-      \ cmd = { 'lang', 'lsp', '--stdio' },
+      \ cmd = { 'aegir', 'lsp', '--stdio' },
       \ root_dir = vim.fn.getcwd(),
       \ })
   else
-    autocmd FileType aegir if executable('lang')
-      \ | call lsp#register_server({'name': 'aegir', 'cmd': {server_info -> ['lang', 'lsp', '--stdio']}, 'allowlist': ['aegir']})
+    autocmd FileType aegir if executable('aegir')
+      \ | call lsp#register_server({'name': 'aegir', 'cmd': {server_info -> ['aegir', 'lsp', '--stdio']}, 'allowlist': ['aegir']})
       \ | endif
   endif
 augroup END
 
 setlocal commentstring=//\ %s
-setlocal comments=://
+setlocal comments=sO:*\ -,mO:*\ \ ,exO:*/,s1:/*,mb:*,ex:*/,://
+setlocal formatoptions-=t formatoptions+=croql
 setlocal expandtab shiftwidth=4 tabstop=4
 
 if has('syntax') && exists('g:syntax_on')

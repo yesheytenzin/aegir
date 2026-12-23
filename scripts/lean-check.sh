@@ -55,7 +55,19 @@ for theorem_name in \
     StackVerify.progress StackVerify.verify_no_typeMismatch \
     Ownership.check_sound Ownership.no_use_after_move \
     Ownership.no_borrow_conflict Ownership.mut_borrow_unique \
-    Ownership.preservation; do
+    Ownership.preservation \
+    Wave2Ownership.check_sound Wave2Ownership.nll_release_preserves_wf \
+    Wave2Ownership.partial_move_no_use_after_move \
+    Wave2Ownership.partial_move_sibling_safe \
+    Wave2Ownership.field_reinit_restores_live \
+    Wave2Ownership.no_borrow_conflict \
+    Wave2Optimize.refine_and_or_not_sound \
+    Wave2Optimize.and_false_unsound_counterexample \
+    Wave2Optimize.branch_fold_sound \
+    Wave2Optimize.phi_const_sound \
+    Wave2Optimize.licm_hoist_sound \
+    Wave2Optimize.sroa_sound \
+    Wave2Optimize.verify_cert_sound; do
     if ! printf '%s\n' "$audit" | grep -q "'Aegir.$theorem_name'"; then
         echo "lean-check: missing axiom audit for $theorem_name" >&2
         exit 1

@@ -1,25 +1,25 @@
-/// @module collections::map
-/// Insertion-ordered associative array `Map<K, V>` stored in two explicit
-/// slot buffers. Keys must be Copy scalars/str supporting `==`; lookups are
-/// linear O(n) and equality is exact (no hashing or global state).
-///
-/// Allocation: empty map allocates no slots; insertion grows both buffers
-/// geometrically. Call `map_free` to release them.
-///
-/// Stability: stable.
+// @module collections::map
+// Insertion-ordered associative array `Map<K, V>` stored in two explicit
+// slot buffers. Keys must be Copy scalars/str supporting `==`; lookups are
+// linear O(n) and equality is exact (no hashing or global state).
+//
+// Allocation: empty map allocates no slots; insertion grows both buffers
+// geometrically. Call `map_free` to release them.
+//
+// Stability: stable.
 
-/// Associative map from `K` to `V` preserving insertion order.
-///
-/// Stability: stable.
-/// @example
-/// ```agr
-/// i32 main() {
-///     Map[str, i32] m = map_new[str, i32]();
-///     map_insert[str, i32](&mut m, "a", 1);
-///     print_i64(map_len[str, i32](&m)); print_nl(); // expect: 1
-///     return 0;
-/// }
-/// ```
+// Associative map from `K` to `V` preserving insertion order.
+//
+// Stability: stable.
+// @example
+// ```agr
+// i32 main() {
+//     Map[str, i32] m = map_new[str, i32]();
+//     map_insert[str, i32](&mut m, "a", 1);
+//     print_i64(map_len[str, i32](&m)); print_nl(); // expect: 1
+//     return 0;
+// }
+// ```
 pub struct Map[K, V] {
     buf keys;
     buf vals;
@@ -27,19 +27,19 @@ pub struct Map[K, V] {
     i64 cap;
 }
 
-/// Create an empty map.
-///
-/// Stability: stable.
-/// @returns a new empty Map<K, V>
-/// @cost no allocation
-/// @example
-/// ```agr
-/// i32 main() {
-///     Map[i32, i32] m = map_new[i32, i32]();
-///     print_i64(map_len[i32, i32](&m)); print_nl(); // expect: 0
-///     return 0;
-/// }
-/// ```
+// Create an empty map.
+//
+// Stability: stable.
+// @returns a new empty Map<K, V>
+// @cost no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Map[i32, i32] m = map_new[i32, i32]();
+//     print_i64(map_len[i32, i32](&m)); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
 pub Map[K, V] map_new[K, V]() {
     return Map[K, V] {
         keys: buf_new(),
@@ -49,21 +49,21 @@ pub Map[K, V] map_new[K, V]() {
     };
 }
 
-/// Return the index of `key`, or -1 when absent.
-///
-/// Stability: stable.
-/// @param self map to search
-/// @param key key to look up
-/// @returns zero-based entry index or -1
-/// @cost O(n) linear scan
-/// @example
-/// ```agr
-/// i32 main() {
-///     Map[i32, i32] m = map_new[i32, i32]();
-///     print_i64(map_find_index[i32, i32](&m, 3)); print_nl(); // expect: -1
-///     return 0;
-/// }
-/// ```
+// Return the index of `key`, or -1 when absent.
+//
+// Stability: stable.
+// @param self map to search
+// @param key key to look up
+// @returns zero-based entry index or -1
+// @cost O(n) linear scan
+// @example
+// ```agr
+// i32 main() {
+//     Map[i32, i32] m = map_new[i32, i32]();
+//     print_i64(map_find_index[i32, i32](&m, 3)); print_nl(); // expect: -1
+//     return 0;
+// }
+// ```
 pub i64 map_find_index[K, V](&Map[K, V] self, K key) {
     for (i64 i = 0; i < self.len; i = i + 1) {
         K current = slot_load[K](self.keys, i);
@@ -74,24 +74,24 @@ pub i64 map_find_index[K, V](&Map[K, V] self, K key) {
     return 0 - 1;
 }
 
-/// Insert or replace `key` with `value`. Returns true when a new entry was
-/// added and false when an existing entry was replaced.
-///
-/// Stability: stable.
-/// @param self map to mutate
-/// @param key key to insert
-/// @param value value to associate
-/// @returns true if added, false if replaced
-/// @panics traps R0012 if capacity growth would exceed 2^30 slots
-/// @cost amortized O(1) growth plus O(n) search
-/// @example
-/// ```agr
-/// i32 main() {
-///     Map[i32, i32] m = map_new[i32, i32]();
-///     print_bool(map_insert[i32, i32](&mut m, 1, 2)); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// Insert or replace `key` with `value`. Returns true when a new entry was
+// added and false when an existing entry was replaced.
+//
+// Stability: stable.
+// @param self map to mutate
+// @param key key to insert
+// @param value value to associate
+// @returns true if added, false if replaced
+// @panics traps R0012 if capacity growth would exceed 2^30 slots
+// @cost amortized O(1) growth plus O(n) search
+// @example
+// ```agr
+// i32 main() {
+//     Map[i32, i32] m = map_new[i32, i32]();
+//     print_bool(map_insert[i32, i32](&mut m, 1, 2)); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub bool map_insert[K, V](&mut Map[K, V] self, K key, V value) {
     for (i64 i = 0; i < self.len; i = i + 1) {
         K current = slot_load[K](self.keys, i);
@@ -118,23 +118,23 @@ pub bool map_insert[K, V](&mut Map[K, V] self, K key, V value) {
     return true;
 }
 
-/// Look up `key`, returning Some(value) or None.
-///
-/// Stability: stable.
-/// @param self map to search
-/// @param key key to look up
-/// @returns Some(value) or None
-/// @cost O(n) linear scan
-/// @example
-/// ```agr
-/// i32 main() {
-///     Map[i32, i32] m = map_new[i32, i32]();
-///     map_insert[i32, i32](&mut m, 1, 9);
-///     Option[i32] got = map_get[i32, i32](&m, 1);
-///     print_i32(option_unwrap_or[i32](got, 0)); print_nl(); // expect: 9
-///     return 0;
-/// }
-/// ```
+// Look up `key`, returning Some(value) or None.
+//
+// Stability: stable.
+// @param self map to search
+// @param key key to look up
+// @returns Some(value) or None
+// @cost O(n) linear scan
+// @example
+// ```agr
+// i32 main() {
+//     Map[i32, i32] m = map_new[i32, i32]();
+//     map_insert[i32, i32](&mut m, 1, 9);
+//     Option[i32] got = map_get[i32, i32](&m, 1);
+//     print_i32(option_unwrap_or[i32](got, 0)); print_nl(); // expect: 9
+//     return 0;
+// }
+// ```
 pub Option[V] map_get[K, V](&Map[K, V] self, K key) {
     i64 found = map_find_index[K, V](self, key);
     if (found < 0) {
@@ -143,42 +143,42 @@ pub Option[V] map_get[K, V](&Map[K, V] self, K key) {
     return Option[V]::Some(slot_load[V](self.vals, found));
 }
 
-/// Return true when `key` is present.
-///
-/// Stability: stable.
-/// @param self map to search
-/// @param key key to check
-/// @returns true when present
-/// @cost O(n) linear scan
-/// @example
-/// ```agr
-/// i32 main() {
-///     Map[i32, i32] m = map_new[i32, i32]();
-///     print_bool(map_contains[i32, i32](&m, 1)); print_nl(); // expect: false
-///     return 0;
-/// }
-/// ```
+// Return true when `key` is present.
+//
+// Stability: stable.
+// @param self map to search
+// @param key key to check
+// @returns true when present
+// @cost O(n) linear scan
+// @example
+// ```agr
+// i32 main() {
+//     Map[i32, i32] m = map_new[i32, i32]();
+//     print_bool(map_contains[i32, i32](&m, 1)); print_nl(); // expect: false
+//     return 0;
+// }
+// ```
 pub bool map_contains[K, V](&Map[K, V] self, K key) {
     return map_find_index[K, V](self, key) >= 0;
 }
 
-/// Remove an entry by swapping the last entry into its place. Order of
-/// remaining entries is not preserved after removal.
-///
-/// Stability: stable.
-/// @param self map to mutate
-/// @param key key to remove
-/// @returns true if removed, false if absent
-/// @cost O(n) search
-/// @example
-/// ```agr
-/// i32 main() {
-///     Map[i32, i32] m = map_new[i32, i32]();
-///     map_insert[i32, i32](&mut m, 1, 9);
-///     print_bool(map_remove[i32, i32](&mut m, 1)); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// Remove an entry by swapping the last entry into its place. Order of
+// remaining entries is not preserved after removal.
+//
+// Stability: stable.
+// @param self map to mutate
+// @param key key to remove
+// @returns true if removed, false if absent
+// @cost O(n) search
+// @example
+// ```agr
+// i32 main() {
+//     Map[i32, i32] m = map_new[i32, i32]();
+//     map_insert[i32, i32](&mut m, 1, 9);
+//     print_bool(map_remove[i32, i32](&mut m, 1)); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub bool map_remove[K, V](&mut Map[K, V] self, K key) {
     i64 found = 0 - 1;
     for (i64 i = 0; i < self.len; i = i + 1) {
@@ -201,22 +201,22 @@ pub bool map_remove[K, V](&mut Map[K, V] self, K key) {
     return true;
 }
 
-/// Return the key at entry `index`, or None when out of range.
-///
-/// Stability: stable.
-/// @param self map to inspect
-/// @param index zero-based entry index
-/// @returns Some(key) or None
-/// @cost O(1)
-/// @example
-/// ```agr
-/// i32 main() {
-///     Map[i32, i32] m = map_new[i32, i32]();
-///     Option[i32] k = map_key_at[i32, i32](&m, 0);
-///     print_bool(option_is_none[i32](k)); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// Return the key at entry `index`, or None when out of range.
+//
+// Stability: stable.
+// @param self map to inspect
+// @param index zero-based entry index
+// @returns Some(key) or None
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     Map[i32, i32] m = map_new[i32, i32]();
+//     Option[i32] k = map_key_at[i32, i32](&m, 0);
+//     print_bool(option_is_none[i32](k)); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub Option[K] map_key_at[K, V](&Map[K, V] self, i64 index) {
     if (index < 0 || index >= self.len) {
         return Option[K]::None;
@@ -224,22 +224,22 @@ pub Option[K] map_key_at[K, V](&Map[K, V] self, i64 index) {
     return Option[K]::Some(slot_load[K](self.keys, index));
 }
 
-/// Return the value at entry `index`, or None when out of range.
-///
-/// Stability: stable.
-/// @param self map to inspect
-/// @param index zero-based entry index
-/// @returns Some(value) or None
-/// @cost O(1)
-/// @example
-/// ```agr
-/// i32 main() {
-///     Map[i32, i32] m = map_new[i32, i32]();
-///     Option[i32] v = map_value_at[i32, i32](&m, 0);
-///     print_bool(option_is_none[i32](v)); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// Return the value at entry `index`, or None when out of range.
+//
+// Stability: stable.
+// @param self map to inspect
+// @param index zero-based entry index
+// @returns Some(value) or None
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     Map[i32, i32] m = map_new[i32, i32]();
+//     Option[i32] v = map_value_at[i32, i32](&m, 0);
+//     print_bool(option_is_none[i32](v)); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub Option[V] map_value_at[K, V](&Map[K, V] self, i64 index) {
     if (index < 0 || index >= self.len) {
         return Option[V]::None;
@@ -247,56 +247,56 @@ pub Option[V] map_value_at[K, V](&Map[K, V] self, i64 index) {
     return Option[V]::Some(slot_load[V](self.vals, index));
 }
 
-/// Number of entries in the map.
-///
-/// Stability: stable.
-/// @param self map to inspect
-/// @returns entry count
-/// @cost O(1)
-/// @example
-/// ```agr
-/// i32 main() {
-///     Map[i32, i32] m = map_new[i32, i32]();
-///     print_i64(map_len[i32, i32](&m)); print_nl(); // expect: 0
-///     return 0;
-/// }
-/// ```
+// Number of entries in the map.
+//
+// Stability: stable.
+// @param self map to inspect
+// @returns entry count
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     Map[i32, i32] m = map_new[i32, i32]();
+//     print_i64(map_len[i32, i32](&m)); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
 pub i64 map_len[K, V](&Map[K, V] self) {
     return self.len;
 }
 
-/// Set the entry count to zero without freeing buffers.
-///
-/// Stability: stable.
-/// @param self map to clear
-/// @cost O(1), no allocation
-/// @example
-/// ```agr
-/// i32 main() {
-///     Map[i32, i32] m = map_new[i32, i32]();
-///     map_clear[i32, i32](&mut m);
-///     print_i64(map_len[i32, i32](&m)); print_nl(); // expect: 0
-///     return 0;
-/// }
-/// ```
+// Set the entry count to zero without freeing buffers.
+//
+// Stability: stable.
+// @param self map to clear
+// @cost O(1), no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Map[i32, i32] m = map_new[i32, i32]();
+//     map_clear[i32, i32](&mut m);
+//     print_i64(map_len[i32, i32](&m)); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
 pub void map_clear[K, V](&mut Map[K, V] self) {
     self.len = 0;
 }
 
-/// Release both backing buffers and reset length/capacity to zero.
-///
-/// Stability: stable.
-/// @param self map to free
-/// @cost frees both backing buffers
-/// @example
-/// ```agr
-/// i32 main() {
-///     Map[i32, i32] m = map_new[i32, i32]();
-///     map_free[i32, i32](&mut m);
-///     print_i64(m.len); print_nl(); // expect: 0
-///     return 0;
-/// }
-/// ```
+// Release both backing buffers and reset length/capacity to zero.
+//
+// Stability: stable.
+// @param self map to free
+// @cost frees both backing buffers
+// @example
+// ```agr
+// i32 main() {
+//     Map[i32, i32] m = map_new[i32, i32]();
+//     map_free[i32, i32](&mut m);
+//     print_i64(m.len); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
 pub void map_free[K, V](&mut Map[K, V] self) {
     unchecked "invariant: map_free is the single-owner buffer release boundary" {
         buf_free(self.keys);

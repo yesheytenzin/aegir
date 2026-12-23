@@ -69,9 +69,9 @@ jobs:
       - name: Fmt and lint corpus
         run: |
           for f in $(find stdlib examples bootstrap -name '*.agr' | LC_ALL=C sort); do
-            build/release/lang fmt --check "$f" >/dev/null
+            build/release/aegir fmt --check "$f" >/dev/null
           done
-          scripts/check-lint.sh build/release/lang
+          scripts/check-lint.sh build/release/aegir
       - name: Compatibility, fix, agent, onboarding, complexity
         run: |
           make CONFIG=release compat-test
@@ -129,8 +129,8 @@ jobs:
       - name: Bootstrap fmt/lint and determinism
         run: |
           for f in $(find bootstrap -maxdepth 1 -name '*.agr' | LC_ALL=C sort); do
-            build/release/lang fmt --check "$f" >/dev/null
-            build/release/lang lint "$f" >/dev/null
+            build/release/aegir fmt --check "$f" >/dev/null
+            build/release/aegir lint "$f" >/dev/null
           done
           scripts/release.sh --dry-run
 

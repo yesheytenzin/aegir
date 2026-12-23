@@ -1,27 +1,27 @@
-/// @module text::string
-/// Byte-oriented utilities for `str`: prefix/suffix tests, substring search,
-/// repeat, trim, integer formatting/parsing, and repeat contracts.
-///
-/// Strings are immutable UTF-8 byte views. Indexing helpers operate on bytes;
-/// slicing returns a view into the original string (no copy). Concatenation
-/// (`str_concat`) allocates process-lifetime tracked storage.
-///
-/// Stability: stable.
+// @module text::string
+// Byte-oriented utilities for `str`: prefix/suffix tests, substring search,
+// repeat, trim, integer formatting/parsing, and repeat contracts.
+//
+// Strings are immutable UTF-8 byte views. Indexing helpers operate on bytes;
+// slicing returns a view into the original string (no copy). Concatenation
+// (`str_concat`) allocates process-lifetime tracked storage.
+//
+// Stability: stable.
 
-/// True when `text` begins with `prefix`.
-///
-/// Stability: stable.
-/// @param text string to inspect
-/// @param prefix candidate prefix
-/// @returns true when text starts with prefix
-/// @cost O(prefix length)
-/// @example
-/// ```agr
-/// i32 main() {
-///     print_bool(str_starts_with("aegir", "ae")); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// True when `text` begins with `prefix`.
+//
+// Stability: stable.
+// @param text string to inspect
+// @param prefix candidate prefix
+// @returns true when text starts with prefix
+// @cost O(prefix length)
+// @example
+// ```agr
+// i32 main() {
+//     print_bool(str_starts_with("aegir", "ae")); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub bool str_starts_with(str text, str prefix) {
     if (str_len(prefix) > str_len(text)) {
         return false;
@@ -34,20 +34,20 @@ pub bool str_starts_with(str text, str prefix) {
     return true;
 }
 
-/// True when `text` ends with `suffix`.
-///
-/// Stability: stable.
-/// @param text string to inspect
-/// @param suffix candidate suffix
-/// @returns true when text ends with suffix
-/// @cost O(suffix length)
-/// @example
-/// ```agr
-/// i32 main() {
-///     print_bool(str_ends_with("aegir", "ir")); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// True when `text` ends with `suffix`.
+//
+// Stability: stable.
+// @param text string to inspect
+// @param suffix candidate suffix
+// @returns true when text ends with suffix
+// @cost O(suffix length)
+// @example
+// ```agr
+// i32 main() {
+//     print_bool(str_ends_with("aegir", "ir")); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub bool str_ends_with(str text, str suffix) {
     i64 n = str_len(text);
     i64 m = str_len(suffix);
@@ -62,20 +62,20 @@ pub bool str_ends_with(str text, str suffix) {
     return true;
 }
 
-/// Find the first byte index of `ch` in `text`, or -1.
-///
-/// Stability: stable.
-/// @param text string to search
-/// @param ch byte value 0..255
-/// @returns byte index or -1
-/// @cost O(text length)
-/// @example
-/// ```agr
-/// i32 main() {
-///     print_i64(str_find_byte("aegir", 103)); print_nl(); // expect: 2
-///     return 0;
-/// }
-/// ```
+// Find the first byte index of `ch` in `text`, or -1.
+//
+// Stability: stable.
+// @param text string to search
+// @param ch byte value 0..255
+// @returns byte index or -1
+// @cost O(text length)
+// @example
+// ```agr
+// i32 main() {
+//     print_i64(str_find_byte("aegir", 103)); print_nl(); // expect: 2
+//     return 0;
+// }
+// ```
 pub i64 str_find_byte(str text, i32 ch) {
     for (i64 i = 0; i < str_len(text); i = i + 1) {
         if (str_byte(text, i) == ch) {
@@ -85,20 +85,20 @@ pub i64 str_find_byte(str text, i32 ch) {
     return 0 - 1;
 }
 
-/// True when `needle` occurs anywhere in `haystack`.
-///
-/// Stability: stable.
-/// @param haystack string to search
-/// @param needle substring to find
-/// @returns true when found
-/// @cost O(haystack * needle)
-/// @example
-/// ```agr
-/// i32 main() {
-///     print_bool(str_contains("aegir", "egi")); print_nl(); // expect: true
-///     return 0;
-/// }
-/// ```
+// True when `needle` occurs anywhere in `haystack`.
+//
+// Stability: stable.
+// @param haystack string to search
+// @param needle substring to find
+// @returns true when found
+// @cost O(haystack * needle)
+// @example
+// ```agr
+// i32 main() {
+//     print_bool(str_contains("aegir", "egi")); print_nl(); // expect: true
+//     return 0;
+// }
+// ```
 pub bool str_contains(str haystack, str needle) {
     i64 n = str_len(haystack);
     i64 m = str_len(needle);
@@ -122,21 +122,21 @@ pub bool str_contains(str haystack, str needle) {
     return false;
 }
 
-/// Repeat `text` `count` times. Requires `count >= 0` (contract R0006).
-///
-/// Stability: stable.
-/// @param text string to repeat
-/// @param count number of repetitions (must be non-negative)
-/// @returns concatenated repetitions
-/// @cost O(count * text length) allocation via concat
-/// @panics traps R0006 when count < 0
-/// @example
-/// ```agr
-/// i32 main() {
-///     print_str(str_repeat("ab", 3)); print_nl(); // expect: ababab
-///     return 0;
-/// }
-/// ```
+// Repeat `text` `count` times. Requires `count >= 0` (contract R0006).
+//
+// Stability: stable.
+// @param text string to repeat
+// @param count number of repetitions (must be non-negative)
+// @returns concatenated repetitions
+// @cost O(count * text length) allocation via concat
+// @panics traps R0006 when count < 0
+// @example
+// ```agr
+// i32 main() {
+//     print_str(str_repeat("ab", 3)); print_nl(); // expect: ababab
+//     return 0;
+// }
+// ```
 pub str str_repeat(str text, i64 count) requires (count >= 0);
 {
     str out = "";
@@ -146,19 +146,19 @@ pub str str_repeat(str text, i64 count) requires (count >= 0);
     return out;
 }
 
-/// Remove leading and trailing ASCII space, tab, CR, and LF bytes.
-///
-/// Stability: stable.
-/// @param text string to trim
-/// @returns trimmed substring view
-/// @cost O(text length), no allocation
-/// @example
-/// ```agr
-/// i32 main() {
-///     print_str(str_trim("  hi \n")); print_nl(); // expect: hi
-///     return 0;
-/// }
-/// ```
+// Remove leading and trailing ASCII space, tab, CR, and LF bytes.
+//
+// Stability: stable.
+// @param text string to trim
+// @returns trimmed substring view
+// @cost O(text length), no allocation
+// @example
+// ```agr
+// i32 main() {
+//     print_str(str_trim("  hi \n")); print_nl(); // expect: hi
+//     return 0;
+// }
+// ```
 pub str str_trim(str text) {
     i64 start = 0;
     i64 end = str_len(text);
@@ -181,19 +181,19 @@ pub str str_trim(str text) {
     return str_slice(text, start, end - start);
 }
 
-/// Return the single-character ASCII decimal string for digit 0..9.
-///
-/// Stability: stable.
-/// @param digit digit value 0..9
-/// @returns one-byte string
-/// @cost O(1), no allocation
-/// @example
-/// ```agr
-/// i32 main() {
-///     print_str(str_digit(7)); print_nl(); // expect: 7
-///     return 0;
-/// }
-/// ```
+// Return the single-character ASCII decimal string for digit 0..9.
+//
+// Stability: stable.
+// @param digit digit value 0..9
+// @returns one-byte string
+// @cost O(1), no allocation
+// @example
+// ```agr
+// i32 main() {
+//     print_str(str_digit(7)); print_nl(); // expect: 7
+//     return 0;
+// }
+// ```
 pub str str_digit(i32 digit) {
     if (digit == 0) {
         return "0";
@@ -225,19 +225,19 @@ pub str str_digit(i32 digit) {
     return "9";
 }
 
-/// Format a signed 64-bit integer in base 10.
-///
-/// Stability: stable.
-/// @param value integer to format
-/// @returns decimal string
-/// @cost O(digits^2) concat allocations (tracked until process exit)
-/// @example
-/// ```agr
-/// i32 main() {
-///     print_str(str_from_i64(-42)); print_nl(); // expect: -42
-///     return 0;
-/// }
-/// ```
+// Format a signed 64-bit integer in base 10.
+//
+// Stability: stable.
+// @param value integer to format
+// @returns decimal string
+// @cost O(digits^2) concat allocations (tracked until process exit)
+// @example
+// ```agr
+// i32 main() {
+//     print_str(str_from_i64(-42)); print_nl(); // expect: -42
+//     return 0;
+// }
+// ```
 pub str str_from_i64(i64 value) {
     u64 mag = value as u64;
     bool negative = value < 0;
@@ -259,22 +259,22 @@ pub str str_from_i64(i64 value) {
     return digits;
 }
 
-/// Parse an optionally negative decimal i64. Returns None on empty input,
-/// invalid character, leading '+', or overflow.
-///
-/// Stability: stable.
-/// @param text decimal text
-/// @returns Some(value) on success, None on failure
-/// @cost O(text length), no allocation
-/// @error returns None for malformed or out-of-range input
-/// @example
-/// ```agr
-/// i32 main() {
-///     Option[i64] v = str_parse_i64("-123");
-///     print_i64(option_unwrap_or[i64](v, 0)); print_nl(); // expect: -123
-///     return 0;
-/// }
-/// ```
+// Parse an optionally negative decimal i64. Returns None on empty input,
+// invalid character, leading '+', or overflow.
+//
+// Stability: stable.
+// @param text decimal text
+// @returns Some(value) on success, None on failure
+// @cost O(text length), no allocation
+// @error returns None for malformed or out-of-range input
+// @example
+// ```agr
+// i32 main() {
+//     Option[i64] v = str_parse_i64("-123");
+//     print_i64(option_unwrap_or[i64](v, 0)); print_nl(); // expect: -123
+//     return 0;
+// }
+// ```
 pub Option[i64] str_parse_i64(str text) {
     i64 n = str_len(text);
     if (n == 0) {

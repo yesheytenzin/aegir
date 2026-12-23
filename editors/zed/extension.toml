@@ -3,7 +3,7 @@ name = "Aegir"
 version = "0.6.0-m5"
 schema_version = 1
 authors = ["Aegir contributors"]
-description = "Aegir language support (tree-sitter grammar + lang lsp)"
+description = "Aegir language support (tree-sitter grammar + aegir lsp)"
 repository = "https://example.invalid/aegir"
 
 [grammars.aegir]

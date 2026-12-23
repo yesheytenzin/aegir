@@ -17,7 +17,7 @@ import run_mutation_tests as mh  # noqa: E402
 PYTHON = os.environ.get("PYTHON", sys.executable)
 LANG = pathlib.Path(
     sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-")
-    else os.environ.get("LANG_BIN", ROOT / "build/release/lang")
+    else os.environ.get("LANG_BIN", ROOT / "build/release/aegir")
 ).resolve()
 
 passed = 0
@@ -92,7 +92,7 @@ def fake_runner(directory: pathlib.Path, name: str, body: str) -> pathlib.Path:
 
 def main() -> int:
     if not LANG.is_file() or not os.access(LANG, os.X_OK):
-        print(f"mutation-harness: lang binary not executable: {LANG}",
+        print(f"mutation-harness: aegir binary not executable: {LANG}",
               file=sys.stderr)
         return 2
 
@@ -226,7 +226,7 @@ def main() -> int:
     r = run_cli(["--help"])
     check("help", r.returncode == 0 and "mutation" in r.stdout)
     r = run_cli(["--lang", str(ROOT / "build/no-such-lang")])
-    check("missing-lang", r.returncode == 2 and "lang binary" in r.stderr,
+    check("missing-lang", r.returncode == 2 and "aegir binary" in r.stderr,
           f"rc={r.returncode} stderr={r.stderr[:160]!r}")
     r = run_cli(["--bogus-option"])
     check("unknown-option", r.returncode == 2,

@@ -18,6 +18,7 @@ typedef enum VerifyStatus {
 typedef struct VerifyOptions {
     bool list;
     bool json;
+    bool emit_lean;
     bool no_cache;
     bool allow_runtime;
     long timeout_ms;
@@ -80,6 +81,12 @@ int verify_run(const Program *prog, const SourceFile *src, const char *path,
 void verify_report_free(VerifyReport *report);
 void verify_print_human(const VerifyReport *report, const VerifyOptions *opts);
 void verify_print_json(const VerifyReport *report, const VerifyOptions *opts);
+
+/* Emit a deterministic Lean 4 module summarizing verification obligations,
+ * waivers, and decidable count theorems proved by `rfl`. Caller owns
+ * *out_data (free()). */
+bool verify_format_lean(const VerifyReport *report, char **out_data,
+                        size_t *out_len, const char **err);
 
 /* Re-check that an extern declaration is justified by the value-only FFI
  * contract (used for waivers.json and unit tests). */

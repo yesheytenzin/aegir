@@ -1,7 +1,7 @@
 {
   "name": "aegir-language",
   "displayName": "Aegir",
-  "description": "Language support for Aegir (tree-sitter grammar + lang lsp language-server)",
+  "description": "Language support for Aegir (tree-sitter grammar + aegir lsp language-server)",
   "version": "0.6.0-m5",
   "publisher": "aegir",
   "engines": { "vscode": "^1.80.0" },
@@ -29,8 +29,8 @@
       "properties": {
         "aegir.serverPath": {
           "type": "string",
-          "default": "lang",
-          "description": "Path to the Aegir compiler binary used to launch `lang lsp --stdio`."
+          "default": "aegir",
+          "description": "Path to the Aegir compiler binary used to launch `aegir lsp --stdio`."
         }
       }
     }

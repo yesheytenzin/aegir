@@ -22,7 +22,7 @@ Diagnostic format:
   UTF-8 characters count by byte length).
 - The base message shown for each code below is the exact required prefix of
   `<message>`; the compiler may append `: <detail>` where the spec allows it.
-- Compile errors go to stderr and exit **1**; `lang check` stops after
+- Compile errors go to stderr and exit **1**; `aegir check` stops after
   semantic checking and never executes code.
 - Traps print `runtime error[R####]: <message>` as the first stderr line,
   followed by deterministic source-located Aegir stack frames
@@ -30,7 +30,7 @@ Diagnostic format:
   then `  ... <N> more frames` if deeper); they flush stdout and exit **101**.
   The first-line message remains exact and may carry `: <detail>` only for
   `R0000`.
-- CLI usage/environment errors exit **2** and print `lang: error: <message>`
+- CLI usage/environment errors exit **2** and print `aegir: error: <message>`
   plus a usage line to stderr.
 - At most one diagnostic is reported per invocation: a lexical error anywhere
   takes precedence over parse errors, which take precedence over semantic
@@ -75,7 +75,7 @@ explicitly.
 **Base message:** `internal compiler error`
 
 **Meaning:** the compiler detected an internal invariant failure (a compiler
-bug). It is rendered as `lang: internal error[E0000]: <detail>` without a
+bug). It is rendered as `aegir: internal error[E0000]: <detail>` without a
 source line or caret and exits 1.
 
 **When it fires:** on an internal compiler invariant failure; a conforming
@@ -84,7 +84,7 @@ be triggered by a valid or invalid `.agr` program. Direct verified-bytecode→
 LLVM IR lowering invariant/unsupported-IR failures and verifier/optimizer
 failures also report E0000. Optional backend toolchain/compiler failures
 (missing clang/`$LLVM_CC`, LLVM/C compilation or LTO link failure) and
-`--backend`/`--emit`/LTO/PGO flag conflicts are exit-1/exit-2 `lang: error:`
+`--backend`/`--emit`/LTO/PGO flag conflicts are exit-1/exit-2 `aegir: error:`
 messages, not `E####` diagnostics; no new compile diagnostic codes are needed
 for direct LLVM lowering or cross-package LTO.
 
@@ -1525,9 +1525,9 @@ symbols. Stderr is exactly
 `runtime error[R0005]: external call unavailable in VM` and the process exits
 101.
 
-**When it fires:** at runtime in `lang run` (VM) or the reference interpreter
-when an `extern` function call is executed. `lang check` accepts the program
-and `lang build`/`lang run --release` link and call the C symbol.
+**When it fires:** at runtime in `aegir run` (VM) or the reference interpreter
+when an `extern` function call is executed. `aegir check` accepts the program
+and `aegir build`/`aegir run --release` link and call the C symbol.
 
 **Trigger:**
 
@@ -1544,7 +1544,7 @@ Expected stderr (VM):
 runtime error[R0005]: external call unavailable in VM
 ```
 
-**Fix:** build/run natively with `lang build` or `lang run --release`, or
+**Fix:** build/run natively with `aegir build` or `aegir run --release`, or
 avoid calling `extern` functions in VM-only execution.
 
 ```agr
@@ -2908,7 +2908,7 @@ version = "0.1.0"
 entry = "main.agr"
 ```
 
-Then `lang build` in that directory succeeds when `main.agr` is valid:
+Then `aegir build` in that directory succeeds when `main.agr` is valid:
 `name` is required; unknown fields produce suggestions.
 
 Spec: §15.1.
@@ -2929,8 +2929,8 @@ failed lock/vendor/copy writes. Emitted by package commands and package
 preparation.
 
 **Fix:** resolve the dependency/version/lock/signature/vendor/feature/
-compiler/artifact issue and rerun; use `lang update`/`lang fetch`/
-`lang vendor`/`lang audit` to repair resolution, lock, and vendor state.
+compiler/artifact issue and rerun; use `aegir update`/`aegir fetch`/
+`aegir vendor`/`aegir audit` to repair resolution, lock, and vendor state.
 
 ```toml
 # lang.toml (fixed dependency path)
@@ -2942,7 +2942,7 @@ entry = "main.agr"
 lib = { path = "../lib" }
 ```
 
-`lang update` then `lang build --locked --offline` verifies `lang.lock` and
+`aegir update` then `aegir build --locked --offline` verifies `lang.lock` and
 path/vendor trees.
 
 Spec: §15.2, §15.3, §15.5, §15.7.
@@ -3182,7 +3182,7 @@ Spec: §05.18, §05.20, §03.22, §08.2.
 
 **Base message:** `unused local variable`
 
-**Meaning:** `lang lint` found a local (not starting `_`) that is never read,
+**Meaning:** `aegir lint` found a local (not starting `_`) that is never read,
 assigned, borrowed, or otherwise used after its declaration.
 
 **Trigger:** `i32 unused = 5;` in `main`.
@@ -3207,7 +3207,7 @@ Spec: §17.2.
 
 **Meaning:** statements follow a `return`/`break`/`continue`/`goto`, a
 terminating labeled statement, or a terminating block/if/match in the same
-block. `lang lint --fix` removes them.
+block. `aegir lint --fix` removes them.
 
 **Trigger:** `return 0; i32 dead = 1;`.
 
@@ -3253,7 +3253,7 @@ Spec: §17.2.
 
 **Base message:** `redundant cast to the operand's own type`
 
-**Meaning:** `x as T` where `x` already has type `T`. `lang lint --fix`
+**Meaning:** `x as T` where `x` already has type `T`. `aegir lint --fix`
 replaces the whole cast with the operand text.
 
 **Trigger:** `i32 y = x as i32;` where `x: i32`.
@@ -3470,7 +3470,7 @@ annotation or an annotation containing a decoded NUL byte or another
 non-printable control byte, or `atomic_wait`/`atomic_wake_one`/
 `atomic_wake_all` is called outside any `unchecked` boundary. Every unchecked
 site requires a non-empty invariant/proof annotation; `waiver: <id>`
-annotations are validated by `lang audit` against the waiver registry.
+annotations are validated by `aegir audit` against the waiver registry.
 
 **Fix:** write a non-empty proof/invariant or a waiver reference, e.g.
 `unchecked "proof: bounds checked by caller" { ... }` or
@@ -4335,7 +4335,7 @@ those names report `E0347` with a rename hint. The detail names the keyword
 
 **Trigger:** `i32 for = 1;` (M3-valid identifier in M4+).
 
-**Fix:** rename the identifier. Renaming is ambiguous, so `lang fix` does not
+**Fix:** rename the identifier. Renaming is ambiguous, so `aegir fix` does not
 guess; follow [`docs/guide/migration/0.5.0-m4.md`](../guide/migration/0.5.0-m4.md).
 
 ```agr
@@ -4449,7 +4449,7 @@ Spec: §10.7, §03.13.
 
 **Base message:** `use of deprecated item`
 
-**Meaning:** a call targets a declaration documented with `/// @deprecated
+**Meaning:** a call targets a declaration documented with `// @deprecated
 <since> <replacement> ...` (M5: the `os_channel_*` wrappers, superseded by the
 `chan_*` builtins). The message detail names the replacement and the structured
 fix replaces the callee when the replacement has an identical signature.
@@ -4457,7 +4457,7 @@ fix replaces the callee when the replacement has an identical signature.
 **Trigger:** calling `os_channel_create` from `import os;`.
 
 **Fix:** use the named replacement (`chan_create`, `chan_send`, `chan_recv`,
-`chan_close`) or run `lang fix --rule deprecated-item`.
+`chan_close`) or run `aegir fix --rule deprecated-item`.
 
 ```agr
 i32 main() {

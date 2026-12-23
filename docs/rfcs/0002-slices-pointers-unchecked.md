@@ -13,7 +13,7 @@ Aegir has fixed bounds-checked arrays (`T[N]`), Copy runtime slot handles
 (`*T`/`*mut T`), dynamic-array literals in slice contexts, and the explicit
 unsafe-boundary syntax `unchecked "annotation" { ... }`: it is lexically
 scoped, requires a proof/invariant or registered `waiver: <id>`, never
-disables runtime checks, and is reported by `lang audit`. Raw pointer creation
+disables runtime checks, and is reported by `aegir audit`. Raw pointer creation
 casts, dereference, writes, and pointer arithmetic require an enclosing
 `unchecked` block (`E0368` outside), while slice bounds checks remain active
 inside it. This RFC freezes the accepted `unchecked` boundary, waiver registry,
@@ -32,7 +32,7 @@ must be enumerable and reviewable, including raw pointer operations and
 pointer-bearing FFI. Production Aegir ships runtime/stdlib code that needs a
 documented escape hatch for ownership/aliasing boundaries while preserving all
 bounds/overflow checks; the `unchecked` block plus waiver registry and
-`lang audit` provide that single mechanism. Slices are safe non-owning views
+`aegir audit` provide that single mechanism. Slices are safe non-owning views
 with checked indexing/slicing; raw pointers, pointer arithmetic, and
 process-lifetime dynamic-array literals extend the same model under the
 `unchecked` boundary without inventing a second unsafe syntax.
@@ -74,7 +74,7 @@ void release(buf b) {
 }
 ```
 
-`lang audit stdlib --json` reports every site and validates annotations and
+`aegir audit stdlib --json` reports every site and validates annotations and
 waiver paths; a missing, mismatched, or invalid site exits 1. The repository's
 only stdlib sites are the single-owner buffer release boundaries: the
 `stdlib-vec-free-001` waiver in `stdlib/collections/vec.agr` and inline
@@ -133,13 +133,13 @@ completed by the extended RFC [0004](0004-ffi-contract.md) under the same
    [`spec/unchecked-waivers.toml`](../../spec/unchecked-waivers.toml)
    (schema 1; each `[[waiver]]` has unique non-empty `id`, `path`, `reason`,
    optional `owner`). Other non-empty annotations (`proof:`, `invariant:`, or
-   free-form justification) are classified as `annotation`. `lang audit`
+   free-form justification) are classified as `annotation`. `aegir audit`
    classifies each site as `annotation`, `waiver`, `missing-waiver`, or
    `invalid`; `missing-waiver` and `invalid` exit 1, valid sites exit 0, and
    malformed/duplicate-id/missing explicit registries or usage errors exit 2.
    Waiver paths match only the exact normalized path or the same `realpath`
    (no suffix spoofing).
-5. **`lang audit` CLI and output.** `lang audit [paths...] [--json]
+5. **`aegir audit` CLI and output.** `aegir audit [paths...] [--json]
    [--waivers <path>]` recursively scans `.agr` files under each path
    deterministically (default current directory), requires no `main`, never
    modifies files, and uses the lexer rather than a full compile. Text output
@@ -192,7 +192,7 @@ completed by the extended RFC [0004](0004-ffi-contract.md) under the same
 7. **Repository baseline.** The checked-in registry records exactly one
    waiver, `stdlib-vec-free-001` (`stdlib/collections/vec.agr`), plus the two
    inline invariant sites in `stdlib/collections/map.agr` and `set.agr`;
-   `lang audit stdlib --json` reports `count=3 annotated=2 waived=1 invalid=0
+   `aegir audit stdlib --json` reports `count=3 annotated=2 waived=1 invalid=0
    ok=true`. The runtime C unsafe surface (`src/runtime/rt.c`: allocator,
    memory/string copies, POSIX I/O, pthreads, C11 atomics) and the compiler
    trusted core are outside Aegir's `unchecked` syntax and are inventoried in
@@ -222,7 +222,7 @@ deferred and require a future RFC and maintainer sign-off:
   free/deallocation for dynamic-array literals; literals use process-lifetime
   runtime-owned storage, and broader allocation/lifetime integration remains
   with RFC [0001](0001-ownership-lifetimes-drop.md).
-* Whether `lang audit` should later inventory C runtime unsafe sites
+* Whether `aegir audit` should later inventory C runtime unsafe sites
   statically; today it scans Aegir `unchecked` blocks only, while the C
   surface is tracked by `unsafe-audit.md`, ASan/UBSan/TSan, fuzzing, and the
   security suite.
@@ -298,7 +298,7 @@ arrays/slices/strings/buffers/pointers follow registered traps (`R0010`,
 ## Compatibility and migration
 
 `unchecked` is a reserved keyword and `unchecked "..." { ... }` is new
-syntax; `E0350` is an appended diagnostic code, and `lang audit` is an
+syntax; `E0350` is an appended diagnostic code, and `aegir audit` is an
 additive CLI subcommand/schema. Existing identifiers named `unchecked` must
 be renamed (`docs/guide/migration/0.6.0-m6.md`). Existing arrays, strings,
 and buffers are unchanged; `unchecked` blocks do not alter runtime semantics.

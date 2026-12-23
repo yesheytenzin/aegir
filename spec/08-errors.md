@@ -5,7 +5,7 @@ This section is normative. The registry of every diagnostic and trap code is
 
 ## §08.1 Compilation phases and reporting order
 
-For `lang check`, `lang run`, and `lang build`, compilation runs in this
+For `aegir check`, `aegir run`, and `aegir build`, compilation runs in this
 order:
 
 1. **Driver:** check CLI arguments and file extension, read the file (CLI usage
@@ -19,22 +19,22 @@ order:
    exit 1.
 5. **Lower/encode/verify** to the typed module with its type table and
    bytecode version 9 (internal errors `E0000`); for native builds, optimize
-   (verified before/after passes) and emit C or direct x86-64 machine code
+   (verified before/after passes) and emit C or direct x86-64/ARM64 machine code
    (`spec/runtime.md` §12).
-6. For **`lang run` (VM):** execute the bytecode VM. For **`lang build`** /
-   **`lang run --release`:** invoke the selected backend with explicit argv:
+6. For **`aegir run` (VM):** execute the bytecode VM. For **`aegir build`** /
+   **`aegir run --release`:** invoke the selected backend with explicit argv:
    the default C/LLVM tiers invoke a host C compiler and link `librt`;
    `--backend=native` emits ELF64 machine code in-process and links with the
    system `ld` (never a C compiler); a compiler/linker/toolchain failure
-   prints `lang: error: ...` and exits 1. Runtime traps are `R####` (§08.2).
-7. **`lang verify`** stops after sema, extracts and discharges contract proof
+   prints `aegir: error: ...` and exits 1. Runtime traps are `R####` (§08.2).
+7. **`aegir verify`** stops after sema, extracts and discharges contract proof
    obligations (`spec/contracts.md` §13), writes `build/verify/` reports, and
    exits 0/1 (or 2 on usage/report-write errors).
 
 A conforming implementation MUST report **at most one diagnostic per
 invocation** and MUST use the phase order above. A lexical error anywhere in
 the file takes precedence over syntax errors; a syntax error takes precedence
-over semantic errors. `lang check` stops after step 4 and never executes code,
+over semantic errors. `aegir check` stops after step 4 and never executes code,
 so it never emits `R####` traps and its exit code is only 0, 1, or 2.
 
 ## §08.2 Runtime traps
@@ -142,7 +142,7 @@ exact three-line form:
 
 Rules:
 
-* `<path>` is exactly the file operand string passed to `lang run`/`lang
+* `<path>` is exactly the file operand string passed to `aegir run`/`aegir
   check`, unchanged (not canonicalized, not prefixed).
 * `<line>` and `<col>` are the 1-based line and **byte column** defined in
   §01.2 of the position specified by the registry/spec for that code.
@@ -179,32 +179,32 @@ bad.agr:2:9: error[E0304]: type mismatch in initializer
 
 | Exit code | Meaning |
 |---|---|
-| `0` | `lang check`: no diagnostics. `lang run`: program returned from `main` with low 8 bits equal to 0. `lang version` / `lang --help`: success. |
-| `1` | Compile-time diagnostic (`E01xx`/`E02xx`/`E03xx`/`E04xx`) from `lang check`/`lang run`/`lang build`/`lang verify`, internal compiler error `E0000`, native C compiler/link failure (`lang: error: ...`), or a `lang verify` failed/unknown/unjustified-waiver result. Nothing was executed. |
-| `2` | CLI usage/environment error: unknown command or option, wrong number of operands, missing/extra argument, file extension not `.agr`, file cannot be opened/read, invalid `--timeout`, or inability to create/read verify report directories. Printed as `lang: error: <message>` plus a usage line to stderr; no source diagnostic and no code. |
-| `101` | Runtime trap (`R####`) from `lang run`. |
-| `0..255` | Normal `lang run` completion: `main`'s returned `i32 & 0xFF` (so 1, 2, and 101 are also possible normal results; they are distinguishable by stderr and by the absence of compile diagnostic/trap output). |
+| `0` | `aegir check`: no diagnostics. `aegir run`: program returned from `main` with low 8 bits equal to 0. `aegir version` / `aegir --help`: success. |
+| `1` | Compile-time diagnostic (`E01xx`/`E02xx`/`E03xx`/`E04xx`) from `aegir check`/`aegir run`/`aegir build`/`aegir verify`, internal compiler error `E0000`, native C compiler/link failure (`aegir: error: ...`), or an `aegir verify` failed/unknown/unjustified-waiver result. Nothing was executed. |
+| `2` | CLI usage/environment error: unknown command or option, wrong number of operands, missing/extra argument, file extension not `.agr`, file cannot be opened/read, invalid `--timeout`, or inability to create/read verify report directories. Printed as `aegir: error: <message>` plus a usage line to stderr; no source diagnostic and no code. |
+| `101` | Runtime trap (`R####`) from `aegir run`. |
+| `0..255` | Normal `aegir run` completion: `main`'s returned `i32 & 0xFF` (so 1, 2, and 101 are also possible normal results; they are distinguishable by stderr and by the absence of compile diagnostic/trap output). |
 
 Stream rules:
 
-* `lang check` prints **nothing** to stdout on success. On failure the
+* `aegir check` prints **nothing** to stdout on success. On failure the
   diagnostic block (§08.3) goes to stderr; stdout remains empty.
-* `lang build` behaves like `lang check` for diagnostics; on success it prints
+* `aegir build` behaves like `aegir check` for diagnostics; on success it prints
   nothing (unless `--emit=c|ir|header|proof|cfg` writes the generated C/IR/header/
   certificate/CFG-SSA dump to stdout) and exits 0 on successful native installation.
-* `lang run` compiles first; on compile failure the diagnostic goes to stderr
+* `aegir run` compiles first; on compile failure the diagnostic goes to stderr
   (`stdout` empty) and exit is 1. On success only program output goes to stdout
   (from print builtins); a runtime trap prints its `runtime error[R####]` line
   to stderr and exits 101.
-* `lang version` and `lang --help` print to stdout and exit 0.
+* `aegir version` and `aegir --help` print to stdout and exit 0.
 * CLI usage errors print to stderr and exit 2.
 * With `--json`, compile diagnostics are emitted as the versioned JSON object
   of §08.9 on **stdout** instead of the three-line human rendering, and
-  stderr remains empty for the diagnostic. `lang check --json` emits the JSON
-  object on success with an empty `diagnostics` array; `lang build --json`
-  does so on success unless combined with `--emit` (disallowed); `lang run
+  stderr remains empty for the diagnostic. `aegir check --json` emits the JSON
+  object on success with an empty `diagnostics` array; `aegir build --json`
+  does so on success unless combined with `--emit` (disallowed); `aegir run
   --json` emits it on compile failure, while successful program output remains
-  on stdout; `lang verify --json` emits the verification JSON schema on
+  on stdout; `aegir verify --json` emits the verification JSON schema on
   success and the diagnostics schema on compile failure. `-v` timing output
   and native-build optimizer statistics always go to stderr and never alter
   emitted artifacts (see §12.8).
@@ -215,7 +215,7 @@ If the compiler detects an internal invariant violation (including an
 internal failure before code generation), it MUST emit to stderr a first line
 
 ```text
-lang: internal error[E0000]: <detail>
+aegir: internal error[E0000]: <detail>
 ```
 
 followed by LF and MAY include stable diagnostic context lines identifying the
@@ -256,24 +256,24 @@ For a well-typed M1 program that stays within the documented limits:
 
 ## §08.8 Exit code summary for CLI operations
 
-| Invocation result | `lang check` | `lang run` / `lang build` |
+| Invocation result | `aegir check` | `aegir run` / `aegir build` |
 |---|---|---|
 | success | 0 (stdout empty) | `main & 0xFF` (stdout = program output) |
 | lexical/syntax/semantic error | 1 (diagnostic to stderr) | 1 (diagnostic to stderr, no execution) |
-| internal compiler error | 1 (`lang: internal error[E0000]: ...`) | 1 (same) |
+| internal compiler error | 1 (`aegir: internal error[E0000]: ...`) | 1 (same) |
 | runtime trap | n/a (no execution) | 101 (trap line to stderr) |
-| CLI usage/IO error | 2 (`lang: error: ...` to stderr) | 2 (same) |
+| CLI usage/IO error | 2 (`aegir: error: ...` to stderr) | 2 (same) |
 
-`lang version` and `lang --help` always exit 0 on success; extra/unknown
-arguments are usage errors exiting 2. `lang build` options (`-o`,
+`aegir version` and `aegir --help` always exit 0 on success; extra/unknown
+arguments are usage errors exiting 2. `aegir build` options (`-o`,
 `--emit=c|ir|header|proof|cfg|llvm|obj|asm`, `-O0..-O3`, `--release`,
 `--no-check-elision`, `--backend=c|llvm|native`, `--link <input>`) and
-`lang run --release` are specified in §12.1 and `docs/reference/cli.md`.
+`aegir run --release` are specified in §12.1 and `docs/reference/cli.md`.
 
 ## §08.9 JSON diagnostics
 
-`--json` on `lang check`, `lang build`, `lang run`, `lang verify`,
-`lang lint`, `lang fmt`, `lang doc`, `lang test`, `lang bench`, and package
+`--json` on `aegir check`, `aegir build`, `aegir run`, `aegir verify`,
+`aegir lint`, `aegir fmt`, `aegir doc`, `aegir test`, `aegir bench`, and package
 commands (schemas in `spec/tooling.md`/`spec/packages.md`) emits one deterministic JSON object on **stdout**:
 
 ```json

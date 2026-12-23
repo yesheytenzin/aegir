@@ -31,7 +31,7 @@ def run(cmd, cwd=None, timeout=120):
 
 def main() -> int:
     lang = pathlib.Path(sys.argv[1] if len(sys.argv) > 1
-                        else "build/release/lang").resolve()
+                        else "build/release/aegir").resolve()
     if not lang.is_file():
         fail(f"missing compiler binary {lang}")
     src = (ROOT / "tools/bench/run_bench.py").read_text(encoding="utf-8")
@@ -78,7 +78,7 @@ def main() -> int:
             r = run([str(lang), "build", "--no-cache", "-O2",
                      str(bdir / "bench.agr"), "-o", str(out_bin)])
             if r.returncode != 0:
-                fail(f"{name}: lang build failed: {r.stderr.decode(errors='replace')[:200]}")
+                fail(f"{name}: aegir build failed: {r.stderr.decode(errors='replace')[:200]}")
             rr = run([str(out_bin)])
             if rr.returncode != 0 or rr.stdout != expected:
                 fail(f"{name}: native output mismatch rc={rr.returncode} "

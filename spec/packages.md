@@ -3,7 +3,7 @@
 The package layer is optional and deterministic for projects that want
 multiple files, dependencies, a lockfile, per-package build artifacts, and a
 content-addressed native build cache. Single-file programs require no manifest
-(`lang run foo.agr` works unchanged). The package layer never runs arbitrary
+(`aegir run foo.agr` works unchanged). The package layer never runs arbitrary
 build scripts. Path dependencies are local; git and registry dependencies are
 fetched only into an explicit cache/vendor tree and verified by checksum and
 optional Ed25519 signature. Registry fetches use HTTPS with system TLS
@@ -129,15 +129,15 @@ unsatisfiable constraints are `E0346`.
 * **Index/archive cache:** registry files and indexes are cached under
   `<root>/build/deps/registry/<urlhash>/`; fetched cache files have a
   `.sha256` sidecar verified on reuse. A corrupted/missing-sidecar cache entry
-  is refetched online and is a hard `E0346` offline. `lang update` (online),
-  `lang fetch` (online), and `lang vendor` (online) refresh the index/cache;
+  is refetched online and is a hard `E0346` offline. `aegir update` (online),
+  `aegir fetch` (online), and `aegir vendor` (online) refresh the index/cache;
   ordinary builds use verified cached metadata deterministically. Extracted
   registry sources are checked against the locked tree `hash` before offline
   use (`E0346` on tamper).
 * **Failure/rollback:** fetch writes use unique temporary files created with
   `mkstemp`, verify regular-file/size bounds, and install atomically by
   rename; failed downloads/checksum/signature/extraction leave prior cached
-  files and `lang.lock` unchanged. A failed `lang update`/`fetch` never
+  files and `lang.lock` unchanged. A failed `aegir update`/`fetch` never
   rewrites the lockfile; a failed checksum/signature deletes the rejected
   archive and returns `E0346`.
 
@@ -166,22 +166,22 @@ unsatisfiable constraints are `E0346`.
 * `lang.lock` is generated deterministically with a header comment,
   `version = 1`, and sorted `[[package]]` entries carrying those fields.
   Path-dependency entries preserve the original field set. If `lang.lock`
-  exists and differs from the resolved lock text, `lang build` / `lang run` /
-  `lang check` and package commands fail with `E0346` ("lang.lock is out of
-  date (run 'lang update' or 'lang add')"). `--locked` additionally requires
+  exists and differs from the resolved lock text, `aegir build` / `aegir run` /
+  `aegir check` and package commands fail with `E0346` ("lang.lock is out of
+  date (run 'aegir update' or 'aegir add')"). `--locked` additionally requires
   the lockfile to exist and match; a missing lockfile is `E0346`
-  ("lang.lock is missing (--locked)"). `lang update` (and `lang add`/`remove`/
+  ("lang.lock is missing (--locked)"). `aegir update` (and `aegir add`/`remove`/
   `fetch`/`vendor`) regenerate the lock.
-* `lang vendor` copies each resolved dependency tree into `vendor/<name>`
+* `aegir vendor` copies each resolved dependency tree into `vendor/<name>`
   (excluding `build`, `vendor`, `.git`), refuses symlinks (`E0346`), writes
   `vendor/checksums.txt` (`name hash` lines) and regenerates `lang.lock`.
-  `lang vendor --check` verifies every `vendor/<name>` tree hash against the
+  `aegir vendor --check` verifies every `vendor/<name>` tree hash against the
   resolved hash; missing or mismatched trees are `E0346`. With `--offline`,
   resolution prefers `vendor/<name>` when it contains a manifest; remote
   sources require a matching lockfile entry. Any vendored dependency present
   during build/run has its tree hash verified against the locked hash and
   fails with `E0346` if tampered with.
-* `lang fetch` resolves all dependency sources (performing git/registry
+* `aegir fetch` resolves all dependency sources (performing git/registry
   fetches and online index refresh unless `--offline`) and writes/validates
   the lockfile (`--locked` errors on drift/missing lock). Registry archives
   are verified against the index `sha256`; when a `registry_key`/
@@ -189,28 +189,28 @@ unsatisfiable constraints are `E0346`.
   verified with `openssl pkeyutl -verify -pubin -rawin` (hex signature over
   archive bytes). Checksum/signature failures are `E0346`. Offline registry
   resolution uses `vendor/<name>` or the cached extracted source and verifies
-  its tree hash against the lock entry (`E0346` on mismatch). `lang update`
+  its tree hash against the lock entry (`E0346` on mismatch). `aegir update`
   refreshes registries online and rewrites `lang.lock` atomically only after
   successful resolution; failed updates leave the existing lock intact.
-* `lang audit [--json] [--offline]` verifies that `lang.lock` exists and
+* `aegir audit [--json] [--offline]` verifies that `lang.lock` exists and
   matches resolution, verifies every locked package's interface/source hashes
   and, when `vendor/` exists, verifies `vendor/checksums.txt`, every vendored
   tree hash, and rejects symlinks anywhere in the vendor tree. Success JSON is
   `{"schema_version":1,"ok":true,"checked":N,"lock":true,"vendor":bool}`;
   errors use the standard package JSON error object and `E0346`.
-* `lang tree [--json] [--offline]` prints the deterministic dependency tree or
+* `aegir tree [--json] [--offline]` prints the deterministic dependency tree or
   a JSON object `{"schema_version":1,"root":{...},"packages":[...]}`.
-* Package commands: `lang add <name> --path <dir> [--features a,b]`,
-  `lang remove <name>`, `lang update [--json] [--offline] [--locked]`,
-  `lang fetch [--json] [--offline] [--locked]`,
-  `lang vendor [--json] [--check] [--offline]`,
-  `lang audit [--json] [--offline]`. Errors use `E0345` (manifest) or `E0346`
+* Package commands: `aegir add <name> --path <dir> [--features a,b]`,
+  `aegir remove <name>`, `aegir update [--json] [--offline] [--locked]`,
+  `aegir fetch [--json] [--offline] [--locked]`,
+  `aegir vendor [--json] [--check] [--offline]`,
+  `aegir audit [--json] [--offline]`. Errors use `E0345` (manifest) or `E0346`
   (resolution/lock/vendor/fetch/checksum/signature/feature/compiler-constraint)
   and support `--json` (`{"schema_version":1,"ok":false,"errors":[{"code":...,
   "message":...}]}`). Success JSON objects include `schema_version`, `ok`,
   and command-specific counts/lists; human output is deterministic and
   written to stdout, errors to stderr (human) or stdout (`--json`).
-* `lang run`/`build`/`check` accept `--locked`, `--offline`,
+* `aegir run`/`build`/`check` accept `--locked`, `--offline`,
   `--features <csv>`, and (for build/run) `--no-cache`, `-j N`. Without a
   manifest and with an input file, single-file mode is used with zero setup.
 
@@ -233,7 +233,7 @@ rebuilds, and parallel package scheduling.
 
 ## §15.4 Content-addressed build cache
 
-`lang build` and `lang run --release` use a content-addressed executable cache
+`aegir build` and `aegir run --release` use a content-addressed executable cache
 when building a package (except `--emit=c|ir|header|proof|cfg`, `--no-cache`, and
 output paths under `build/verify`). Single-file (non-package) native builds
 use the separate object cache in `spec/tooling.md` §17.11:

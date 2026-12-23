@@ -45,7 +45,7 @@ thread-local frame array.
 
 ## Line information and gdb/lldb workflow
 
-`lang build` always emits `#line <line> "<file>"` before C statements
+`aegir build` always emits `#line <line> "<file>"` before C statements
 corresponding to Aegir expressions/statements, and compiles with `cc -g`.
 Primary IR locals are named `ag_l<slot>`, parameters `ag_p<slot>` (or `ag_l`
 slots), generated functions `ag_fn_<index>`. C backend temporary variables are
@@ -54,7 +54,7 @@ slots), generated functions `ag_fn_<index>`. C backend temporary variables are
 GDB example (`gdb` is installed in the development environment):
 
 ```sh
-build/debug/lang build examples/tour/m3_tour.agr -o build/debug/m3_tour
+build/debug/aegir build examples/tour/m3_tour.agr -o build/debug/m3_tour
 gdb -q build/debug/m3_tour
 (gdb) break examples/tour/m3_tour.agr:7
 (gdb) run
@@ -67,7 +67,7 @@ Limitations:
 
 * In optimized native builds (`-O2`), values may be optimized out and inlining
   can collapse frames; use `-O0` for source-line stepping and local inspection.
-* The VM (`lang run`) is not a native debugger target; use `--emit=ir` (with
+* The VM (`aegir run`) is not a native debugger target; use `--emit=ir` (with
   `@line:col` per instruction) or trap reports. There is no separate DWARF
   emitter for bytecode in M5.
 * The C backend prefixes function names for safety; break on `.agr` lines or
@@ -75,7 +75,7 @@ Limitations:
   not language-level names.
 * Stripped binaries (`strip`) cannot be stepped in gdb with `.agr` lines;
   trap reports still contain `file:line:col`.
-* `#line` paths are exactly the input path passed to `lang build` (use a
+* `#line` paths are exactly the input path passed to `aegir build` (use a
   relative path for reproducible debug info across checkout directories).
 
 The CI/local gate includes `tests/debug/run-debug-tests.sh`, which maps a
@@ -103,7 +103,7 @@ stage timings:
 ```
 
 Compile stages not run by a command print `0.000ms` (for example `lir` onward
-for `lang check`); `cc`/`link` are separate steps for `lang build` and include
+for `aegir check`); `cc`/`link` are separate steps for `aegir build` and include
 the child process wall time. `--json -v` emits
 `{"schema_version":1,"stages":[{"name":"lex","ms":0.123},...]}` to stderr.
 Timings never go into emitted artifacts; recompiling twice with different
@@ -111,14 +111,14 @@ timings yields byte-identical IR/C/executables (aside from sanitizer build
 differences and temp path prefix mapping).
 
 The build system compiles the compiler with `-Wall -Wextra -Werror`; temporary
-profiling can use `perf record build/release/lang ...` with the compiler
-symbols in `build/release/lang` (debug builds include `-g3`). Generated native
+profiling can use `perf record build/release/aegir ...` with the compiler
+symbols in `build/release/aegir` (debug builds include `-g3`). Generated native
 programs are ordinary C11 binaries built with `-g`; `perf`, `valgrind`, and
 gdb work on them with the Aegir line table.
 
 ## Internal compiler errors
 
-`lang: internal error[E0000]: <detail>` includes context lines:
+`aegir: internal error[E0000]: <detail>` includes context lines:
 
 ```text
   compiler: aegir 0.6.0-m5
@@ -136,6 +136,6 @@ crashes/hangs.
 
 Runtime allocation counters (`rt_alloc_count`, `rt_free_count`,
 `rt_alloc_bytes`) remain opt-in test hooks; release programs do not print
-counters. Use gdb/perf/valgrind on native builds and `lang --emit=c` to inspect
+counters. Use gdb/perf/valgrind on native builds and `aegir --emit=c` to inspect
 generated code. For bytecode, `--emit=ir` gives deterministic disassembly with
 source locations (`@line:col` comments).

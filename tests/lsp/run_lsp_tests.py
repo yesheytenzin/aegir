@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-LANG = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "build/release/lang").resolve())
+LANG = str(pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "build/release/aegir").resolve())
 PASS = 0
 FAIL = 0
 
@@ -156,6 +156,39 @@ def main() -> int:
         note = c.wait_notification("textDocument/publishDiagnostics")
         check("didopen-clean-diagnostics", note is not None
               and note["params"]["diagnostics"] == [], repr(note))
+
+        # 2b. A library file needs no main; other errors are still reported,
+        # and `//` lines above a declaration are its hover documentation.
+        lib_uri = f"file://{td}/library.agr"
+        lib_text = (
+            "// Doubles a number.\n"
+            "pub i32 twice(i32 x) { return x + x; }\n"
+            "pub i32 four(i32 x) { return twice(twice(x)); }\n"
+        )
+        for name, text, codes in (
+            ("library-without-main", lib_text, []),
+            ("library-type-error", "pub i32 f() { return true; }\n", None),
+            ("library-bad-main", "void main() {}\n", ["E0315"]),
+        ):
+            c.notify("textDocument/didOpen", {"textDocument": {
+                "uri": lib_uri, "languageId": "aegir", "version": 1,
+                "text": text,
+            }})
+            note = c.wait_notification("textDocument/publishDiagnostics",
+                                       lambda m: m["params"]["uri"] == lib_uri)
+            got = [d["code"] for d in note["params"]["diagnostics"]] if note else None
+            check(name, bool(got) and got != ["E0315"] if codes is None
+                  else got == codes, repr(note))
+            if name == "library-without-main":
+                r = c.request("textDocument/hover", {
+                    "textDocument": {"uri": lib_uri},
+                    "position": {"line": 2, "character": lib_text.splitlines()[2].index("twice") + 1},
+                })
+                hv = (r.get("result") or {}).get("contents", {}).get("value", "")
+                check("hover-line-comment-doc", "Doubles a number." in hv, repr(r))
+        c.notify("textDocument/didClose", {"textDocument": {"uri": lib_uri}})
+        c.wait_notification("textDocument/publishDiagnostics",
+                            lambda m: m["params"]["uri"] == lib_uri)
 
         # 3. hover on call (signature/doc) and local; definition of call.
         line5 = valid_text.splitlines()[4]
@@ -395,7 +428,7 @@ def main() -> int:
               {"Node", "Option"}.issubset(rlabels),
               f"labels={sorted(rlabels)[:20]}")
 
-        # 6. diagnostics parity with lang check --json on invalid source and
+        # 6. diagnostics parity with aegir check --json on invalid source and
         #    UTF-16 positions with an astral character earlier on the line.
         bad_text = 'i32 main() { str s = "😀"; i32 x = true; return 0; }\n'
         bad_path = td / "bad.agr"
