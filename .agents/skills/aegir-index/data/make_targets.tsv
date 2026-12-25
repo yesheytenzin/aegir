@@ -1,0 +1,58 @@
+target	line	description
+all	96	Build the compiler binary and runtime library for $(CONFIG)
+debug	111	Build the debug configuration
+release	114	Build the release configuration
+asan	117	Build the ASan/UBSan configuration
+tsan	120	Build the TSan configuration
+run	123	Build and run a file (default examples/tour/hello.agr; override FILE=...)
+spec-check	126	Validate spec/feature/grammar/diagnostic/simplicity gates
+test	130	Run full M5 gates (parity, FFI, goldens, optimizer, properties, verify, security, debug, examples, tools, LSP, compat...
+test-vm	153	Run VM conformance suite with reference differential
+test-native	156	Run native+VM+reference conformance differential
+test-ffi	159	Run native FFI interop tests
+golden-check	162	Check deterministic IR/C golden snapshots
+optimizer-test	165	Run optimizer equivalence and trap-preservation tests across engines/modes
+property	168	Run deterministic random-program property tests
+mutation	171	Run deterministic conformance mutation harness and harness self-tests
+mutation-full	175	Run full-corpus deterministic mutation harness and self-tests
+verify	178	Run aegir verify contract/annotation/solver/cache tests
+security	181	Run adversarial/security regression suite and forbidden-call scan
+debug-test	186	Run debug-info/gdb/timing/JSON-diagnostic tests
+examples	189	Run all example programs through the conformance harness
+docs-check	193	Check required docs and relative markdown links
+lint-check	196	Lint every valid Aegir source in the repository
+docs-test	199	Validate generated stdlib docs and execute doc examples
+tools-test	203	Run CLI/tool/package/cache/tree-sitter tests
+lsp-test	206	Run LSP JSON-RPC/UTF-16/diagnostics tests
+gate	209	Run the local CI gate mirror (debug/release/asan/tsan, unit, tests, verify, fuzz, bench-strict)
+ci-local	212	Alias for gate
+lean-check	214	Build the Lean 4 verified core proofs and audit axioms (requires lake)
+release-dry-run	217	Validate release version/changelog and reproducible tarball/checksums
+platform-test	220	Run platform matrix/toolchain/VM-native parity checks
+release-test	224	Run reproducible release, SBOM/provenance, signing, and tamper tests
+unit	228	Build and run host-side unit tests
+native-backend-test	231	Run direct machine-code backend tests
+native-arm64-test	234	Run ARM64 machine-code programs under QEMU and compare with x86-64
+fuzz	261	Build libFuzzer targets and run bounded smoke fuzzing
+bench	272	Run release runtime benchmarks vs C/Rust and compile-time budgets
+bench-report	275	Report release benchmark timings without failing thresholds
+bench-strict	278	Enforce production C/Rust runtime targets and compile budgets
+bench-realworld	281	Measure the real-world programs in Aegir, C, Rust, and Go
+realworld-test	284	Run the real-world programs on small inputs with every engine
+tsan-test	287	Run concurrency conformance under ThreadSanitizer (VM and native)
+stage0	315	Build and pin stage0 (host compiler from src/) under build/$(BOOT_CONFIG)/stage0
+stage0-update-pin	322	Deliberately update the pinned stage0 source hash
+stage1	325	Build bootstrap/ with stage0 into build/$(BOOT_CONFIG)/stage1/langc
+stage2	328	Build bootstrap/ with stage1 into build/$(BOOT_CONFIG)/stage2/langc
+fixpoint	331	Verify stage1==stage2==stage3 C and byte-identical stage2/stage3 binaries
+bootstrap	334	Run the complete stage0 -> stage1 -> stage2 -> fixpoint lane
+selfhost-test	337	Run self-hosted subset/stdlib/parity/determinism tests
+compat-test	340	Run compatibility corpus, deprecation/fix, and migration tests
+fix-test	344	Run aegir fix + deprecation tests
+agent-test	347	Run deterministic agent-ergonomics evaluation harness
+onboarding-test	350	Run the documented first-change walkthrough on a clean temp copy
+index	353	Build or update the prebuilt repository index for AI agents
+index-check	356	Check that the prebuilt repository index is up to date
+clean	359	Remove build artifacts for $(CONFIG)
+distclean	362	Remove all build artifacts
+help	365	Show this help text

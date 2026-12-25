@@ -1,0 +1,126 @@
+code	kind	file	line	message
+E0000	compile_error	src/common/diag.c	143	internal compiler error
+E0101	compile_error	src/common/diag.c	144	invalid character
+E0102	compile_error	src/common/diag.c	145	unterminated string literal
+E0103	compile_error	src/common/diag.c	146	unterminated block comment
+E0104	compile_error	src/common/diag.c	147	invalid escape sequence
+E0105	compile_error	src/common/diag.c	148	identifier exceeds 255 bytes
+E0106	compile_error	src/common/diag.c	149	integer literal out of range
+E0107	compile_error	src/common/diag.c	150	string literal exceeds 65535 bytes
+E0201	compile_error	src/common/diag.c	151	unexpected token
+E0202	compile_error	src/common/diag.c	152	expected token
+E0203	compile_error	src/common/diag.c	153	expected expression
+E0204	compile_error	src/common/diag.c	154	declaration not allowed here
+E0205	compile_error	src/common/diag.c	155	limit exceeded
+E0301	compile_error	src/common/diag.c	156	unknown identifier
+E0302	compile_error	src/common/diag.c	157	duplicate declaration
+E0303	compile_error	src/common/diag.c	158	unknown type
+E0304	compile_error	src/common/diag.c	159	type mismatch in initializer
+E0305	compile_error	src/common/diag.c	160	wrong number of arguments
+E0306	compile_error	src/common/diag.c	161	wrong argument type
+E0307	compile_error	src/common/diag.c	162	condition must have type bool
+E0308	compile_error	src/common/diag.c	163	invalid return
+E0309	compile_error	src/common/diag.c	164	break or continue outside loop
+E0310	compile_error	src/common/diag.c	165	assignment to undeclared variable
+E0311	compile_error	src/common/diag.c	166	assignment type mismatch
+E0312	compile_error	src/common/diag.c	167	missing return
+E0313	compile_error	src/common/diag.c	168	duplicate parameter
+E0314	compile_error	src/common/diag.c	169	invalid operand type for operator
+E0315	compile_error	src/common/diag.c	170	invalid main function
+E0316	compile_error	src/common/diag.c	171	function name cannot be used as a variable
+E0317	compile_error	src/common/diag.c	172	integer literal out of range for type
+E0318	compile_error	src/common/diag.c	173	unknown function
+E0319	compile_error	src/common/diag.c	174	void is only valid as a function return type
+E0320	compile_error	src/common/diag.c	175	unknown field
+E0321	compile_error	src/common/diag.c	176	missing field in struct literal
+E0322	compile_error	src/common/diag.c	177	not a struct
+E0323	compile_error	src/common/diag.c	178	invalid enum variant
+E0324	compile_error	src/common/diag.c	179	invalid cast
+E0325	compile_error	src/common/diag.c	180	non-exhaustive match
+E0326	compile_error	src/common/diag.c	181	invalid match
+E0327	compile_error	src/common/diag.c	182	reference type is only allowed as a parameter, local, or return type
+E0328	compile_error	src/common/diag.c	183	invalid field or payload type
+E0329	compile_error	src/common/diag.c	184	invalid dereference
+E0330	compile_error	src/common/diag.c	196	invalid extern declaration
+E0331	compile_error	src/common/diag.c	197	invalid spawn or thread operation
+E0332	compile_error	src/common/diag.c	198	value is not Send
+E0333	compile_error	src/common/diag.c	199	invalid contract
+E0340	compile_error	src/common/diag.c	200	cyclic import
+E0341	compile_error	src/common/diag.c	201	module not found
+E0342	compile_error	src/common/diag.c	202	generic argument mismatch
+E0343	compile_error	src/common/diag.c	203	invalid array or aggregate type
+E0344	compile_error	src/common/diag.c	204	invalid index or size
+E0345	compile_error	src/common/diag.c	205	invalid package manifest
+E0346	compile_error	src/common/diag.c	206	package resolution error
+E0347	compile_error	src/common/diag.c	207	removed or changed syntax
+E0348	compile_error	src/common/diag.c	208	invalid error propagation
+E0349	compile_error	src/common/diag.c	209	invalid drop declaration
+E0350	compile_error	src/common/diag.c	210	invalid unchecked boundary
+E0351	compile_error	src/common/diag.c	211	invalid attribute or layout
+E0352	compile_error	src/common/diag.c	212	invalid constant declaration or use
+E0353	compile_error	src/common/diag.c	213	floating-point literal out of range for type
+E0354	compile_error	src/common/diag.c	214	invalid label
+E0355	compile_error	src/common/diag.c	215	contracts are only supported on while and for loops
+E0356	compile_error	src/common/diag.c	216	match arm type mismatch
+E0357	compile_error	src/common/diag.c	217	invalid defer statement
+E0358	compile_error	src/common/diag.c	218	invalid global declaration or use
+E0359	compile_error	src/common/diag.c	219	invalid function prototype
+E0360	compile_error	src/common/diag.c	220	invalid format specifier
+E0361	compile_error	src/common/diag.c	221	invalid goto statement
+E0362	compile_error	src/common/diag.c	222	invalid trait declaration
+E0363	compile_error	src/common/diag.c	223	unsatisfied trait bound
+E0364	compile_error	src/common/diag.c	224	conflicting trait implementation
+E0365	compile_error	src/common/diag.c	225	invalid trait implementation or method
+E0366	compile_error	src/common/diag.c	226	unsupported trait or generic constraint form
+E0367	compile_error	src/common/diag.c	227	recursive trait constraint
+E0368	compile_error	src/common/diag.c	228	operation requires unchecked
+E0369	compile_error	src/common/diag.c	229	invalid exception operation
+E0370	compile_error	src/common/diag.c	230	invalid function type parameter
+E0371	compile_error	src/common/diag.c	231	module-private declaration
+E0372	compile_error	src/common/diag.c	232	invalid select statement
+E0373	compile_error	src/common/diag.c	233	invalid atomic memory ordering
+E0401	compile_error	src/common/diag.c	185	use of moved value
+E0402	compile_error	src/common/diag.c	186	borrow conflict
+E0403	compile_error	src/common/diag.c	187	assignment to borrowed value
+E0404	compile_error	src/common/diag.c	188	mutation through immutable reference
+E0405	compile_error	src/common/diag.c	189	invalid borrow target
+E0406	compile_error	src/common/diag.c	190	cannot assign to reference
+E0407	compile_error	src/common/diag.c	191	cannot move out of borrowed content
+E0408	compile_error	src/common/diag.c	192	reference may outlive its target
+E0409	compile_error	src/common/diag.c	193	invalid error conversion
+E0410	compile_error	src/common/diag.c	194	invalid function value
+E0411	compile_error	src/common/diag.c	195	invalid lambda expression
+E0419	compile_error	src/common/diag.c	234	invalid associated type declaration or binding
+E0420	compile_error	src/common/diag.c	235	invalid associated type projection
+E0421	compile_error	src/common/diag.c	236	invalid generic trait declaration or argument
+E0422	compile_error	src/common/diag.c	237	invalid higher-kinded type parameter or application
+E0423	compile_error	src/common/diag.c	238	duplicate or conflicting inherent method
+E0424	compile_error	src/common/diag.c	239	invalid inherent implementation or method
+E0439	compile_error	src/common/diag.c	240	invalid Send/Share trait implementation
+E0440	compile_error	src/common/diag.c	241	conflicting Send/Share trait implementation
+E0441	compile_error	src/common/diag.c	242	invalid thread-local declaration
+R0000	runtime_trap	src/vm/vm.h	11	VM_TRAP_R0000
+R0001	runtime_trap	src/vm/vm.h	12	VM_TRAP_R0001_DIV
+R0001	runtime_trap	src/vm/vm.h	13	VM_TRAP_R0001_MOD
+R0002	runtime_trap	src/vm/vm.h	14	VM_TRAP_R0002
+R0003	runtime_trap	src/vm/vm.h	15	VM_TRAP_R0003
+R0004	runtime_trap	src/vm/vm.h	16	VM_TRAP_R0004
+R0005	runtime_trap	src/vm/vm.h	17	VM_TRAP_R0005
+R0006	runtime_trap	src/vm/vm.h	18	VM_TRAP_R0006
+R0007	runtime_trap	src/vm/vm.h	19	VM_TRAP_R0007
+R0008	runtime_trap	src/vm/vm.h	20	VM_TRAP_R0008
+R0009	runtime_trap	src/vm/vm.h	21	VM_TRAP_R0009
+R0010	runtime_trap	src/vm/vm.h	22	VM_TRAP_R0010
+R0011	runtime_trap	src/vm/vm.h	23	VM_TRAP_R0011
+R0012	runtime_trap	src/vm/vm.h	24	VM_TRAP_R0012
+R0013	runtime_trap	src/vm/vm.h	25	VM_TRAP_R0013
+R0014	runtime_trap	src/vm/vm.h	26	VM_TRAP_R0014
+R0015	runtime_trap	src/vm/vm.h	27	VM_TRAP_R0015
+W0101	lint_warning	src/tools/lint.c	958	unused local variable
+W0102	lint_warning	src/tools/lint.c	707	unreachable statement after control transfer
+W0103	lint_warning	src/tools/lint.c	686	ignored Option/Result value; inspect it explicitly
+W0104	lint_warning	src/tools/lint.c	528	redundant cast to the operand's own type
+W0105	lint_warning	src/tools/lint.c	582	match binding shadows a variable in an outer scope
+W0106	lint_warning	src/tools/lint.c	698	empty block
+W0199	lint_warning	src/tools/lint.c	171	unknown or malformed lint code in suppression
+W0200	lint_warning	src/tools/lint.c	494	dynamic (msg)

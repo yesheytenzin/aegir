@@ -1,0 +1,1094 @@
+area	path	info
+benchmarks/realworld	benchmarks/realworld/checksum/bench.agr	SHA-256 and CRC-32 over a generated buffer.
+benchmarks/realworld	benchmarks/realworld/checksum/bench.c	
+benchmarks/realworld	benchmarks/realworld/exchange/bench.agr	Order matching engine: price-time priority limit order book.
+benchmarks/realworld	benchmarks/realworld/exchange/bench.c	
+benchmarks/realworld	benchmarks/realworld/http/bench.agr	HTTP/1.1 request parser, trie router and handlers.
+benchmarks/realworld	benchmarks/realworld/http/bench.c	
+benchmarks/realworld	benchmarks/realworld/json/bench.agr	JSON parser, validator and serializer over a generated document.
+benchmarks/realworld	benchmarks/realworld/json/bench.c	
+benchmarks/realworld	benchmarks/realworld/kvstore/bench.agr	Ordered key-value store: a B-tree index with a checksummed write-ahead log.
+benchmarks/realworld	benchmarks/realworld/kvstore/bench.c	
+benchmarks/realworld	benchmarks/realworld/logs/bench.agr	Web server log analyser: generate log lines, parse them, aggregate per path
+benchmarks/realworld	benchmarks/realworld/logs/bench.c	
+benchmarks/realworld	benchmarks/realworld/lz/bench.agr	LZ77 compressor with hash chains and an LZ4-style byte format.
+benchmarks/realworld	benchmarks/realworld/lz/bench.c	
+benchmarks/realworld	benchmarks/realworld/pipeline/bench.agr	Payment pipeline: threads connected by bounded channels.
+benchmarks/realworld	benchmarks/realworld/pipeline/bench.c	
+benchmarks/realworld	benchmarks/realworld/query/bench.agr	SQL-like query engine over an in-memory shop database.
+benchmarks/realworld	benchmarks/realworld/query/bench.c	
+benchmarks/realworld	benchmarks/realworld/render/bench.agr	Ray tracer with a worker pool: reflective spheres on a checkered floor.
+benchmarks/realworld	benchmarks/realworld/render/bench.c	
+benchmarks/realworld	benchmarks/realworld/roads/bench.agr	Route finder: Dijkstra and A* on a generated road network.
+benchmarks/realworld	benchmarks/realworld/roads/bench.c	
+benchmarks/realworld	benchmarks/realworld/script/bench.agr	Script language: a tokenizer, a one-pass compiler and a stack machine.
+benchmarks/realworld	benchmarks/realworld/script/bench.c	
+examples/projects	examples/projects/marksite/blocks.agr	Block structure: headings, paragraphs, lists, quotes, code and tables.
+examples/projects	examples/projects/marksite/inline.agr	Text inside blocks: emphasis, code, links, images and escapes.
+examples/projects	examples/projects/marksite/inline_test.agr	expect: a &lt;b&gt; &amp; &quot;c&quot;; expect: *a* _b_ `c` <em>x</em>
+examples/projects	examples/projects/marksite/main.agr	Converts Markdown pages to a static HTML site.
+examples/projects	examples/projects/marksite/page.agr	The page that is being converted: its HTML, headings, links and problems.
+examples/projects	examples/projects/marksite/site.agr	A site: the list of pages, navigation, templates and link checking.
+examples/projects	examples/projects/marksite/texts.agr	Text helpers: characters, escaping and lines.
+examples/projects	examples/projects/minikv/main.agr	A key-value store with transactions, expiry and a write-ahead log.
+examples/projects	examples/projects/minikv/protocol.agr	The command language: words, quoting and parsing.
+examples/projects	examples/projects/minikv/shell.agr	Runs commands and prints their results.
+examples/projects	examples/projects/minikv/store.agr	The store: a table, its log, a logical clock and nested transactions.
+examples/projects	examples/projects/minikv/table.agr	Hash table from text keys to text values with an expiry time.
+examples/projects	examples/projects/minikv/table_test.agr	expect: 2000 changes, 93 live, 417 entries reused
+examples/projects	examples/projects/minikv/util.agr	Helpers for vectors, sorting and checksums.
+examples/projects	examples/projects/minikv/util_test.agr	expect: cbf43926; expect: 00000000
+examples/projects	examples/projects/minikv/wal.agr	The write-ahead log.
+examples/projects	examples/projects/tinylang/ast.agr	Syntax tree storage shared by the parser and the interpreter.
+examples/projects	examples/projects/tinylang/interp.agr	Tree-walking interpreter.
+examples/projects	examples/projects/tinylang/lexer.agr	Turns source text into tokens, one at a time.
+examples/projects	examples/projects/tinylang/lexer_test.agr	expect: name let 1; expect: name x 1
+examples/projects	examples/projects/tinylang/main.agr	Interpreter for a small scripting language.
+examples/projects	examples/projects/tinylang/parser.agr	Recursive-descent parser: tokens to syntax tree.
+examples/projects	examples/projects/tinylang/value.agr	Run-time values and the heap that holds texts, lists, functions and scopes.
+tests/bootstrap	tests/bootstrap/cases/bad_arg_type.agr	bootstrap-expect-error: E0306
+tests/bootstrap	tests/bootstrap/cases/bad_array_type.agr	bootstrap-expect-error: E0343
+tests/bootstrap	tests/bootstrap/cases/bad_assign_borrowed_field.agr	bootstrap-expect-error: E0403
+tests/bootstrap	tests/bootstrap/cases/bad_assign_borrowed_local.agr	bootstrap-expect-error: E0403
+tests/bootstrap	tests/bootstrap/cases/bad_assign_ref.agr	bootstrap-expect-error: E0406
+tests/bootstrap	tests/bootstrap/cases/bad_assign_type.agr	bootstrap-expect-error: E0311
+tests/bootstrap	tests/bootstrap/cases/bad_assign_undecl.agr	bootstrap-expect-error: E0310
+tests/bootstrap	tests/bootstrap/cases/bad_attribute_array_field.agr	bootstrap-expect-error: E0351
+tests/bootstrap	tests/bootstrap/cases/bad_attribute_enum.agr	bootstrap-expect-error: E0351
+tests/bootstrap	tests/bootstrap/cases/bad_attribute_field.agr	bootstrap-expect-error: E0351
+tests/bootstrap	tests/bootstrap/cases/bad_attribute_generic.agr	bootstrap-expect-error: E0351
+tests/bootstrap	tests/bootstrap/cases/bad_attribute_subset.agr	bootstrap-expect-error: E0351
+tests/bootstrap	tests/bootstrap/cases/bad_borrow_copy_mut.agr	bootstrap-expect-error: E0402
+tests/bootstrap	tests/bootstrap/cases/bad_borrow_move_conflict.agr	bootstrap-expect-error: E0402
+tests/bootstrap	tests/bootstrap/cases/bad_borrow_paren_target.agr	bootstrap-expect-error: E0405
+tests/bootstrap	tests/bootstrap/cases/bad_borrow_read_mut.agr	bootstrap-expect-error: E0402
+tests/bootstrap	tests/bootstrap/cases/bad_borrow_reborrow_mut.agr	bootstrap-expect-error: E0402
+tests/bootstrap	tests/bootstrap/cases/bad_borrow_ref_return_lifetime.agr	bootstrap-expect-error: E0402
+tests/bootstrap	tests/bootstrap/cases/bad_borrow_shared_mut.agr	bootstrap-expect-error: E0402
+tests/bootstrap	tests/bootstrap/cases/bad_borrow_target.agr	bootstrap-expect-error: E0405
+tests/bootstrap	tests/bootstrap/cases/bad_break.agr	bootstrap-expect-error: E0309
+tests/bootstrap	tests/bootstrap/cases/bad_buf_free_unchecked.agr	bootstrap-expect-error: E0368
+tests/bootstrap	tests/bootstrap/cases/bad_cast.agr	bootstrap-expect-error: E0324
+tests/bootstrap	tests/bootstrap/cases/bad_condition.agr	bootstrap-expect-error: E0307
+tests/bootstrap	tests/bootstrap/cases/bad_contract.agr	bootstrap-expect-error: E0333
+tests/bootstrap	tests/bootstrap/cases/bad_cyclic_import.agr	bootstrap-expect-error: E0340
+tests/bootstrap	tests/bootstrap/cases/bad_defer.agr	bootstrap-expect-error: E0303
+tests/bootstrap	tests/bootstrap/cases/bad_deref_immut.agr	bootstrap-expect-error: E0404
+tests/bootstrap	tests/bootstrap/cases/bad_deref_nonref.agr	bootstrap-expect-error: E0329
+tests/bootstrap	tests/bootstrap/cases/bad_drop_aggregate.agr	bootstrap-expect-error: E0349
+tests/bootstrap	tests/bootstrap/cases/bad_drop_dup.agr	bootstrap-expect-error: E0349
+tests/bootstrap	tests/bootstrap/cases/bad_dup_local.agr	bootstrap-expect-error: E0302
+tests/bootstrap	tests/bootstrap/cases/bad_dup_param.agr	bootstrap-expect-error: E0313
+tests/bootstrap	tests/bootstrap/cases/bad_enum_block.agr	bootstrap-expect-error: E0204
+tests/bootstrap	tests/bootstrap/cases/bad_enum_match.agr	bootstrap-expect-error: E0325
+tests/bootstrap	tests/bootstrap/cases/bad_enum_variant.agr	bootstrap-expect-error: E0323
+tests/bootstrap	tests/bootstrap/cases/bad_error_propagation.agr	bootstrap-expect-error: E0348
+tests/bootstrap	tests/bootstrap/cases/bad_error_propagation_return.agr	bootstrap-expect-error: E0348
+tests/bootstrap	tests/bootstrap/cases/bad_error_propagation_void.agr	bootstrap-expect-error: E0348
+tests/bootstrap	tests/bootstrap/cases/bad_extern.agr	bootstrap-expect-error: E0330
+tests/bootstrap	tests/bootstrap/cases/bad_for_contract.agr	bootstrap-expect-error: E0203
+tests/bootstrap	tests/bootstrap/cases/bad_function_assign.agr	bootstrap-expect-error: E0316
+tests/bootstrap	tests/bootstrap/cases/bad_function_value.agr	bootstrap-expect-error: E0316
+tests/bootstrap	tests/bootstrap/cases/bad_general_label_subset.agr	bootstrap-expect-error: E0201
+tests/bootstrap	tests/bootstrap/cases/bad_generic_buf.agr	bootstrap-expect-error: E0342
+tests/bootstrap	tests/bootstrap/cases/bad_generic_call.agr	bootstrap-expect-error: E0342
+tests/bootstrap	tests/bootstrap/cases/bad_generic_drop_aggregate.agr	bootstrap-expect-error: E0349
+tests/bootstrap	tests/bootstrap/cases/bad_generic_impl_bound.agr	bootstrap-expect-error: E0363
+tests/bootstrap	tests/bootstrap/cases/bad_generic_missing_func_args.agr	bootstrap-expect-error: E0342
+tests/bootstrap	tests/bootstrap/cases/bad_generic_missing_type_args.agr	bootstrap-expect-error: E0342
+tests/bootstrap	tests/bootstrap/cases/bad_generic_recursive_cycle.agr	bootstrap-expect-error: E0328
+tests/bootstrap	tests/bootstrap/cases/bad_generic_type.agr	bootstrap-expect-error: E0342
+tests/bootstrap	tests/bootstrap/cases/bad_generic_variant.agr	bootstrap-expect-error: E0342
+tests/bootstrap	tests/bootstrap/cases/bad_goto_identifier.agr	bootstrap-expect-error: E0347
+tests/bootstrap	tests/bootstrap/cases/bad_goto_subset.agr	bootstrap-expect-error: E0201
+tests/bootstrap	tests/bootstrap/cases/bad_index.agr	bootstrap-expect-error: E0344
+tests/bootstrap	tests/bootstrap/cases/bad_int_range.agr	bootstrap-expect-error: E0317
+tests/bootstrap	tests/bootstrap/cases/bad_lex_char.agr	bootstrap-expect-error: E0101
+tests/bootstrap	tests/bootstrap/cases/bad_lex_comment.agr	bootstrap-expect-error: E0103
+tests/bootstrap	tests/bootstrap/cases/bad_lex_escape.agr	bootstrap-expect-error: E0104
+tests/bootstrap	tests/bootstrap/cases/bad_lex_ident.agr	bootstrap-expect-error: E0105
+tests/bootstrap	tests/bootstrap/cases/bad_lex_int.agr	bootstrap-expect-error: E0106
+tests/bootstrap	tests/bootstrap/cases/bad_lex_string.agr	bootstrap-expect-error: E0102
+tests/bootstrap	tests/bootstrap/cases/bad_main_sig.agr	bootstrap-expect-error: E0315
+tests/bootstrap	tests/bootstrap/cases/bad_match.agr	bootstrap-expect-error: E0326
+tests/bootstrap	tests/bootstrap/cases/bad_missing_field.agr	bootstrap-expect-error: E0321
+tests/bootstrap	tests/bootstrap/cases/bad_missing_main.agr	bootstrap-expect-error: E0315
+tests/bootstrap	tests/bootstrap/cases/bad_missing_return.agr	bootstrap-expect-error: E0312
+tests/bootstrap	tests/bootstrap/cases/bad_missing_return_branch.agr	bootstrap-expect-error: E0312
+tests/bootstrap	tests/bootstrap/cases/bad_module.agr	bootstrap-expect-error: E0341
+tests/bootstrap	tests/bootstrap/cases/bad_move_ref.agr	bootstrap-expect-error: E0407
+tests/bootstrap	tests/bootstrap/cases/bad_not_struct.agr	bootstrap-expect-error: E0322
+tests/bootstrap	tests/bootstrap/cases/bad_operand.agr	bootstrap-expect-error: E0314
+tests/bootstrap	tests/bootstrap/cases/bad_recursive_struct.agr	bootstrap-expect-error: E0328
+tests/bootstrap	tests/bootstrap/cases/bad_ref_local_call_init.agr	bootstrap-expect-error: E0408
+tests/bootstrap	tests/bootstrap/cases/bad_ref_return_borrow.agr	bootstrap-expect-error: E0408
+tests/bootstrap	tests/bootstrap/cases/bad_ref_return_local_origin.agr	bootstrap-expect-error: E0408
+tests/bootstrap	tests/bootstrap/cases/bad_ref_type.agr	bootstrap-expect-error: E0327
+tests/bootstrap	tests/bootstrap/cases/bad_removed_const.agr	bootstrap-expect-error: E0347
+tests/bootstrap	tests/bootstrap/cases/bad_removed_do.agr	bootstrap-expect-error: E0347
+tests/bootstrap	tests/bootstrap/cases/bad_removed_for.agr	bootstrap-expect-error: E0347
+tests/bootstrap	tests/bootstrap/cases/bad_removed_loop.agr	bootstrap-expect-error: E0347
+tests/bootstrap	tests/bootstrap/cases/bad_return.agr	bootstrap-expect-error: E0308
+tests/bootstrap	tests/bootstrap/cases/bad_slot_arg.agr	bootstrap-expect-error: E0342
+tests/bootstrap	tests/bootstrap/cases/bad_slot_unchecked.agr	bootstrap-expect-error: E0368
+tests/bootstrap	tests/bootstrap/cases/bad_spawn.agr	bootstrap-expect-error: E0331
+tests/bootstrap	tests/bootstrap/cases/bad_spawn_send.agr	bootstrap-expect-error: E0332
+tests/bootstrap	tests/bootstrap/cases/bad_struct_limit.agr	bootstrap-expect-error: E0205
+tests/bootstrap	tests/bootstrap/cases/bad_syntax_expr.agr	bootstrap-expect-error: E0203
+tests/bootstrap	tests/bootstrap/cases/bad_syntax_semi.agr	bootstrap-expect-error: E0202
+tests/bootstrap	tests/bootstrap/cases/bad_syntax_top.agr	bootstrap-expect-error: E0201
+tests/bootstrap	tests/bootstrap/cases/bad_trait_as_type.agr	bootstrap-expect-error: E0366
+tests/bootstrap	tests/bootstrap/cases/bad_trait_blanket_impl.agr	bootstrap-expect-error: E0366
+tests/bootstrap	tests/bootstrap/cases/bad_trait_duplicate_impl.agr	bootstrap-expect-error: E0364
+tests/bootstrap	tests/bootstrap/cases/bad_trait_generic_trait.agr	bootstrap-expect-error: E0366
+tests/bootstrap	tests/bootstrap/cases/bad_trait_method_body.agr	bootstrap-expect-error: E0362
+tests/bootstrap	tests/bootstrap/cases/bad_trait_missing_impl.agr	bootstrap-expect-error: E0363
+tests/bootstrap	tests/bootstrap/cases/bad_trait_overlap_generic.agr	bootstrap-expect-error: E0364
+tests/bootstrap	tests/bootstrap/cases/bad_trait_signature_mismatch.agr	bootstrap-expect-error: E0365
+tests/bootstrap	tests/bootstrap/cases/bad_trait_supertrait_cycle.agr	bootstrap-expect-error: E0367
+tests/bootstrap	tests/bootstrap/cases/bad_trait_unknown_bound.agr	bootstrap-expect-error: E0362
+tests/bootstrap	tests/bootstrap/cases/bad_trait_unknown_trait.agr	bootstrap-expect-error: E0365
+tests/bootstrap	tests/bootstrap/cases/bad_type.agr	bootstrap-expect-error: E0304
+tests/bootstrap	tests/bootstrap/cases/bad_unchecked_empty.agr	bootstrap-expect-error: E0350
+tests/bootstrap	tests/bootstrap/cases/bad_unknown_field.agr	bootstrap-expect-error: E0320
+tests/bootstrap	tests/bootstrap/cases/bad_unknown_fn.agr	bootstrap-expect-error: E0318
+tests/bootstrap	tests/bootstrap/cases/bad_unknown_type.agr	bootstrap-expect-error: E0303
+tests/bootstrap	tests/bootstrap/cases/bad_unknown_var.agr	bootstrap-expect-error: E0301
+tests/bootstrap	tests/bootstrap/cases/bad_use_after_move.agr	bootstrap-expect-error: E0401
+tests/bootstrap	tests/bootstrap/cases/bad_void_type.agr	bootstrap-expect-error: E0319
+tests/bootstrap	tests/bootstrap/cases/bad_wrong_args.agr	bootstrap-expect-error: E0305
+tests/bootstrap	tests/bootstrap/cases/compound_assignment.agr	expect: 10; expect: 6
+tests/bootstrap	tests/bootstrap/cases/contracts.agr	expect: 5; expect: 12
+tests/bootstrap	tests/bootstrap/cases/deref_reference.agr	expect: 9; expect: 9
+tests/bootstrap	tests/bootstrap/cases/drop_moves.agr	expect: 1; expect: 3
+tests/bootstrap	tests/bootstrap/cases/drop_unchecked.agr	expect: 2; expect: 1
+tests/bootstrap	tests/bootstrap/cases/enums_match.agr	expect: g; expect: none
+tests/bootstrap	tests/bootstrap/cases/eval_order.agr	expect: 1; expect: 2
+tests/bootstrap	tests/bootstrap/cases/extern_helper.c	
+tests/bootstrap	tests/bootstrap/cases/extern_interop.agr	expect: 9; expect: 7
+tests/bootstrap	tests/bootstrap/cases/generic_slot_syntax.agr	expect: 7; expect: 2
+tests/bootstrap	tests/bootstrap/cases/generics_prelude.agr	expect: five; expect: yes
+tests/bootstrap	tests/bootstrap/cases/literals_range.agr	expect: 18446744073709551615; expect: -9223372036854775808
+tests/bootstrap	tests/bootstrap/cases/ref_locals.agr	expect: 10; expect: 10
+tests/bootstrap	tests/bootstrap/cases/ref_returns.agr	expect: 5; expect: 6
+tests/bootstrap	tests/bootstrap/cases/spawn.agr	expect: 7; expect: done
+tests/bootstrap	tests/bootstrap/cases/stdlib_generics.agr	expect: 42; expect: 5
+tests/bootstrap	tests/bootstrap/cases/stdlib_subset.agr	expect: hello; expect: 12
+tests/bootstrap	tests/bootstrap/cases/subset/map.agr	A map with linear lookup in the bootstrap subset. It exercises generics and raw slots in the
+tests/bootstrap	tests/bootstrap/cases/subset/set.agr	A set with linear lookup in the bootstrap subset. It exercises generics and raw slots in the
+tests/bootstrap	tests/bootstrap/cases/subset/vec.agr	A growable array in the bootstrap subset. It exercises generics and raw slots in the
+tests/bootstrap	tests/bootstrap/cases/subset_map_set.agr	expect: 2; expect: 7
+tests/bootstrap	tests/bootstrap/cases/subset_vec.agr	expect: 45; expect: 9
+tests/conformance	tests/conformance/backend/llvm_lowering.agr	expect: -1; expect: 9
+tests/conformance	tests/conformance/concurrency/async_cancel.agr	expect: true; expect: 99
+tests/conformance	tests/conformance/concurrency/async_tasks.agr	expect: false; expect: 1
+tests/conformance	tests/conformance/concurrency/atomic_ops.agr	expect: 10; expect: 10
+tests/conformance	tests/conformance/concurrency/atomic_orderings.agr	expect: 1; expect: 1
+tests/conformance	tests/conformance/concurrency/chan_basic.agr	expect: true; expect: true
+tests/conformance	tests/conformance/concurrency/chan_close_worker.agr	expect: true; expect: 0
+tests/conformance	tests/conformance/concurrency/chan_multiple.agr	expect: 180
+tests/conformance	tests/conformance/concurrency/chan_producer.agr	expect: 5050
+tests/conformance	tests/conformance/concurrency/chan_select.agr	expect: 11; expect: 1
+tests/conformance	tests/conformance/concurrency/copy_handles.agr	expect: 5
+tests/conformance	tests/conformance/concurrency/detach_basic.agr	expect: 11
+tests/conformance	tests/conformance/concurrency/e0331_discard_thread.agr	expect-error: E0331
+tests/conformance	tests/conformance/concurrency/e0331_spawn_builtin.agr	expect-error: E0331
+tests/conformance	tests/conformance/concurrency/e0331_spawn_nonvoid.agr	expect-error: E0331
+tests/conformance	tests/conformance/concurrency/e0332_scoped_share_opt_out.agr	expect-error: E0332
+tests/conformance	tests/conformance/concurrency/e0332_send_opt_out.agr	expect-error: E0332
+tests/conformance	tests/conformance/concurrency/e0332_spawn_buf_enum_payload.agr	expect-error: E0332
+tests/conformance	tests/conformance/concurrency/e0332_spawn_buf_field.agr	expect-error: E0332
+tests/conformance	tests/conformance/concurrency/e0332_spawn_generic_buf.agr	expect-error: E0332
+tests/conformance	tests/conformance/concurrency/e0332_spawn_nested_buf.agr	expect-error: E0332
+tests/conformance	tests/conformance/concurrency/e0332_spawn_recursive_nonsend.agr	expect-error: E0332
+tests/conformance	tests/conformance/concurrency/e0332_spawn_ref.agr	expect-error: E0332
+tests/conformance	tests/conformance/concurrency/e0332_spawn_thread_arg.agr	expect-error: E0332
+tests/conformance	tests/conformance/concurrency/e0401_double_join.agr	expect-error: E0401
+tests/conformance	tests/conformance/concurrency/e0401_thread_move.agr	expect-error: E0401
+tests/conformance	tests/conformance/concurrency/generic_atomic.agr	expect: 10; expect: -3
+tests/conformance	tests/conformance/concurrency/generic_mutex.agr	expect: 5; expect: 5
+tests/conformance	tests/conformance/concurrency/generic_payloads.agr	expect: true; expect: 10
+tests/conformance	tests/conformance/concurrency/guard_sync.agr	expect: 4; expect: locked
+tests/conformance	tests/conformance/concurrency/lockfree_nodes.agr	expect: 9; expect: 7
+tests/conformance	tests/conformance/concurrency/lockfree_stress.agr	expect: 400; expect: 619800
+tests/conformance	tests/conformance/concurrency/mutex_basic.agr	expect: 800
+tests/conformance	tests/conformance/concurrency/raw_pointer_atomics.agr	expect: 10; expect: 15
+tests/conformance	tests/conformance/concurrency/scoped_threads.agr	expect: 1000; expect: 1000
+tests/conformance	tests/conformance/concurrency/select_closed_default.agr	expect: default; expect: closed
+tests/conformance	tests/conformance/concurrency/send_recursive.agr	expect: 8; expect: 9
+tests/conformance	tests/conformance/concurrency/send_share_generic_impl.agr	expect: 3
+tests/conformance	tests/conformance/concurrency/send_share_opt_in.agr	expect: 7; expect: 1
+tests/conformance	tests/conformance/concurrency/spawn_deep_send.agr	expect: 7
+tests/conformance	tests/conformance/concurrency/spawn_join_order.agr	expect: 7
+tests/conformance	tests/conformance/concurrency/spawn_move.agr	expect: 42
+tests/conformance	tests/conformance/concurrency/spawn_nested_send.agr	expect: 15; expect: 7
+tests/conformance	tests/conformance/concurrency/stackful_tasks.agr	expect: 42
+tests/conformance	tests/conformance/concurrency/stackful_yield.agr	expect: 1; expect: 2
+tests/conformance	tests/conformance/concurrency/str_rc_threads.agr	expect: 200
+tests/conformance	tests/conformance/concurrency/task_exception_migration.agr	expect: ok
+tests/conformance	tests/conformance/concurrency/task_select_migration.agr	expect: ok
+tests/conformance	tests/conformance/concurrency/task_timers.agr	expect: true; expect: false
+tests/conformance	tests/conformance/concurrency/task_work_stealing.agr	expect: 619800
+tests/conformance	tests/conformance/concurrency/thread_local_alloc.agr	expect: true; expect: 1
+tests/conformance	tests/conformance/concurrency/thread_local_state.agr	expect: 9; expect: 28
+tests/conformance	tests/conformance/concurrency/trap_in_thread.agr	
+tests/conformance	tests/conformance/concurrency/unsafe_wait_wake.agr	expect: true; expect: 5
+tests/conformance	tests/conformance/concurrency/vec_moves_to_threads.agr	expect: 210 210 210 210 210 1050; expect: 9128
+tests/conformance	tests/conformance/contracts/ensures_fail.agr	test: ensures_fail
+tests/conformance	tests/conformance/contracts/ensures_old_result.agr	expect: 5
+tests/conformance	tests/conformance/contracts/ensures_param_mutated.agr	test: ensures_param_mutated
+tests/conformance	tests/conformance/contracts/ensures_pass.agr	expect: 11
+tests/conformance	tests/conformance/contracts/for_break_skips_checks.agr	expect: 0
+tests/conformance	tests/conformance/contracts/for_continue_contracts.agr	expect: 0; expect: 1
+tests/conformance	tests/conformance/contracts/for_decreases_entry_fail.agr	test: for loop decreases entry measure must be non-negative
+tests/conformance	tests/conformance/contracts/for_decreases_fail.agr	expect: 0
+tests/conformance	tests/conformance/contracts/for_invariant_fail.agr	expect: 0; expect: 1
+tests/conformance	tests/conformance/contracts/for_invariant_pass.agr	expect: 15
+tests/conformance	tests/conformance/contracts/loop_decreases_fail.agr	test: loop_decreases_fail
+tests/conformance	tests/conformance/contracts/loop_invariant_fail.agr	test: loop_invariant_fail
+tests/conformance	tests/conformance/contracts/loop_invariant_pass.agr	expect: 10
+tests/conformance	tests/conformance/contracts/requires_fail.agr	test: requires_fail
+tests/conformance	tests/conformance/contracts/requires_pass.agr	expect: 7
+tests/conformance	tests/conformance/contracts/verify_proved.agr	expect: 3
+tests/conformance	tests/conformance/contracts/verify_unknown.agr	expect: 6
+tests/conformance	tests/conformance/diagnostics/e0101_interpolation_format_char.agr	expect-error: E0101
+tests/conformance	tests/conformance/diagnostics/e0101_interpolation_stray_brace.agr	expect-error: E0101
+tests/conformance	tests/conformance/diagnostics/e0101_invalid_char.agr	expect-error: E0101
+tests/conformance	tests/conformance/diagnostics/e0102_interpolation_unterminated.agr	expect-error: E0102
+tests/conformance	tests/conformance/diagnostics/e0102_unterminated_string.agr	expect-error: E0102
+tests/conformance	tests/conformance/diagnostics/e0103_unterminated_comment.agr	expect-error: E0103
+tests/conformance	tests/conformance/diagnostics/e0104_interpolation_escape.agr	expect-error: E0104
+tests/conformance	tests/conformance/diagnostics/e0104_invalid_escape.agr	expect-error: E0104
+tests/conformance	tests/conformance/diagnostics/e0105_identifier_too_long.agr	expect-error: E0105
+tests/conformance	tests/conformance/diagnostics/e0106_integer_literal_range.agr	expect-error: E0106
+tests/conformance	tests/conformance/diagnostics/e0107_interpolation_too_long.agr	expect-error: E0107
+tests/conformance	tests/conformance/diagnostics/e0107_string_too_long.agr	expect-error: E0107
+tests/conformance	tests/conformance/diagnostics/e0201_unexpected_token.agr	expect-error: E0201
+tests/conformance	tests/conformance/diagnostics/e0202_expected_token.agr	expect-error: E0202
+tests/conformance	tests/conformance/diagnostics/e0202_interpolation_expr.agr	expect-error: E0202
+tests/conformance	tests/conformance/diagnostics/e0203_expected_expression.agr	expect-error: E0203
+tests/conformance	tests/conformance/diagnostics/e0203_interpolation_empty.agr	expect-error: E0203
+tests/conformance	tests/conformance/diagnostics/e0204_block_const_unbraced.agr	expect-error: E0204
+tests/conformance	tests/conformance/diagnostics/e0204_declaration_placement.agr	expect-error: E0204
+tests/conformance	tests/conformance/diagnostics/e0204_global_block.agr	expect-error: E0204
+tests/conformance	tests/conformance/diagnostics/e0204_nested_function.agr	expect-error: E0204
+tests/conformance	tests/conformance/diagnostics/e0204_prototype.agr	expect-error: E0204
+tests/conformance	tests/conformance/diagnostics/e0204_unbraced_decl.agr	expect-error: E0204
+tests/conformance	tests/conformance/diagnostics/e0205_block_nesting.agr	expect-error: E0205
+tests/conformance	tests/conformance/diagnostics/e0205_interpolation_depth.agr	expect-error: E0205
+tests/conformance	tests/conformance/diagnostics/e0205_limit_exceeded.agr	expect-error: E0205
+tests/conformance	tests/conformance/diagnostics/e0301_block_const_forward.agr	expect-error: E0301
+tests/conformance	tests/conformance/diagnostics/e0301_self_reference.agr	expect-error: E0301
+tests/conformance	tests/conformance/diagnostics/e0301_unknown_identifier.agr	expect-error: E0301
+tests/conformance	tests/conformance/diagnostics/e0302_block_const_duplicate.agr	expect-error: E0302
+tests/conformance	tests/conformance/diagnostics/e0302_builtin_redeclare.agr	expect-error: E0302
+tests/conformance	tests/conformance/diagnostics/e0302_const_duplicate.agr	expect-error: E0302
+tests/conformance	tests/conformance/diagnostics/e0302_copy_trait.agr	expect-error: E0302
+tests/conformance	tests/conformance/diagnostics/e0302_duplicate_declaration.agr	expect-error: E0302
+tests/conformance	tests/conformance/diagnostics/e0302_duplicate_field.agr	expect-error: E0302
+tests/conformance	tests/conformance/diagnostics/e0302_duplicate_function.agr	expect-error: E0302
+tests/conformance	tests/conformance/diagnostics/e0302_duplicate_literal_field.agr	expect-error: E0302
+tests/conformance	tests/conformance/diagnostics/e0302_duplicate_match_binding.agr	expect-error: E0302
+tests/conformance	tests/conformance/diagnostics/e0302_duplicate_type.agr	expect-error: E0302
+tests/conformance	tests/conformance/diagnostics/e0302_global_const_duplicate.agr	expect-error: E0302
+tests/conformance	tests/conformance/diagnostics/e0302_global_duplicate.agr	expect-error: E0302
+tests/conformance	tests/conformance/diagnostics/e0302_prototype_duplicate.agr	expect-error: E0302
+tests/conformance	tests/conformance/diagnostics/e0303_const_unknown_type.agr	expect-error: E0303
+tests/conformance	tests/conformance/diagnostics/e0303_global_unknown_type.agr	expect-error: E0303
+tests/conformance	tests/conformance/diagnostics/e0303_unknown_type.agr	expect-error: E0303
+tests/conformance	tests/conformance/diagnostics/e0304_block_const_mismatch.agr	expect-error: E0304
+tests/conformance	tests/conformance/diagnostics/e0304_const_mismatch.agr	expect-error: E0304
+tests/conformance	tests/conformance/diagnostics/e0304_float_from_int_initializer.agr	expect-error: E0304
+tests/conformance	tests/conformance/diagnostics/e0304_float_int_initializer.agr	expect-error: E0304
+tests/conformance	tests/conformance/diagnostics/e0304_global_mismatch.agr	expect-error: E0304
+tests/conformance	tests/conformance/diagnostics/e0304_initializer_mismatch.agr	expect-error: E0304
+tests/conformance	tests/conformance/diagnostics/e0305_wrong_arg_count.agr	expect-error: E0305
+tests/conformance	tests/conformance/diagnostics/e0306_float_arg_mismatch.agr	expect-error: E0306
+tests/conformance	tests/conformance/diagnostics/e0306_interpolation_array.agr	expect-error: E0306
+tests/conformance	tests/conformance/diagnostics/e0306_interpolation_format_type.agr	expect-error: E0306
+tests/conformance	tests/conformance/diagnostics/e0306_interpolation_type.agr	expect-error: E0306
+tests/conformance	tests/conformance/diagnostics/e0306_interpolation_void.agr	expect-error: E0306
+tests/conformance	tests/conformance/diagnostics/e0306_shared_as_mut.agr	expect-error: E0306
+tests/conformance	tests/conformance/diagnostics/e0306_slice_len_non_slice.agr	expect-error: E0306
+tests/conformance	tests/conformance/diagnostics/e0306_wrong_arg_type.agr	expect-error: E0306
+tests/conformance	tests/conformance/diagnostics/e0307_match_guard_type.agr	expect-error: E0307
+tests/conformance	tests/conformance/diagnostics/e0307_non_bool_condition.agr	expect-error: E0307
+tests/conformance	tests/conformance/diagnostics/e0308_invalid_return.agr	expect-error: E0308
+tests/conformance	tests/conformance/diagnostics/e0308_return_void_expr.agr	expect-error: E0308
+tests/conformance	tests/conformance/diagnostics/e0309_break_outside_loop.agr	expect-error: E0309
+tests/conformance	tests/conformance/diagnostics/e0309_continue_outside_loop.agr	expect-error: E0309
+tests/conformance	tests/conformance/diagnostics/e0310_assign_undeclared.agr	expect-error: E0310
+tests/conformance	tests/conformance/diagnostics/e0311_assign_type_mismatch.agr	expect-error: E0311
+tests/conformance	tests/conformance/diagnostics/e0312_do_missing_return.agr	expect-error: E0312
+tests/conformance	tests/conformance/diagnostics/e0312_loop_missing_return.agr	expect-error: E0312
+tests/conformance	tests/conformance/diagnostics/e0312_missing_return.agr	expect-error: E0312
+tests/conformance	tests/conformance/diagnostics/e0313_duplicate_parameter.agr	expect-error: E0313
+tests/conformance	tests/conformance/diagnostics/e0314_bitwise_bool.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_bitwise_mixed.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_bitwise_not_operand.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_bitwise_shift_mixed.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_compound_bitwise_rhs.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_compound_bitwise_target.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_compound_rhs.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_compound_target.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_float_bitwise.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_float_compound_op.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_float_compound_rhs.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_float_eq_mixed.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_float_f32_f64.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_float_mixed_int.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_float_mod.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_float_unary_bitnot.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_operator_operands.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_pointer_arith_rhs.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_string_order_bool.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0314_string_order_mixed.agr	expect-error: E0314
+tests/conformance	tests/conformance/diagnostics/e0315_main_signature.agr	expect-error: E0315
+tests/conformance	tests/conformance/diagnostics/e0315_missing_main.agr	expect-error: E0315
+tests/conformance	tests/conformance/diagnostics/e0316_assign_function.agr	expect-error: E0316
+tests/conformance	tests/conformance/diagnostics/e0316_function_as_value.agr	expect-error: E0316
+tests/conformance	tests/conformance/diagnostics/e0316_slot_builtin_value.agr	expect-error: E0316
+tests/conformance	tests/conformance/diagnostics/e0317_block_const_range.agr	expect-error: E0317
+tests/conformance	tests/conformance/diagnostics/e0317_const_range.agr	expect-error: E0317
+tests/conformance	tests/conformance/diagnostics/e0317_global_range.agr	expect-error: E0317
+tests/conformance	tests/conformance/diagnostics/e0317_interpolation_literal.agr	expect-error: E0317
+tests/conformance	tests/conformance/diagnostics/e0317_literal_out_of_range.agr	expect-error: E0317
+tests/conformance	tests/conformance/diagnostics/e0317_match_pattern_range.agr	expect-error: E0317
+tests/conformance	tests/conformance/diagnostics/e0317_neg_literal_range.agr	expect-error: E0317
+tests/conformance	tests/conformance/diagnostics/e0318_unknown_function.agr	expect-error: E0318
+tests/conformance	tests/conformance/diagnostics/e0319_block_const_void.agr	expect-error: E0319
+tests/conformance	tests/conformance/diagnostics/e0319_const_void.agr	expect-error: E0319
+tests/conformance	tests/conformance/diagnostics/e0319_global_void.agr	expect-error: E0319
+tests/conformance	tests/conformance/diagnostics/e0319_void_field.agr	expect-error: E0319
+tests/conformance	tests/conformance/diagnostics/e0319_void_param.agr	expect-error: E0319
+tests/conformance	tests/conformance/diagnostics/e0319_void_type_use.agr	expect-error: E0319
+tests/conformance	tests/conformance/diagnostics/e0320_unknown_field.agr	expect-error: E0320
+tests/conformance	tests/conformance/diagnostics/e0321_missing_field.agr	expect-error: E0321
+tests/conformance	tests/conformance/diagnostics/e0322_not_struct.agr	expect-error: E0322
+tests/conformance	tests/conformance/diagnostics/e0323_invalid_variant.agr	expect-error: E0323
+tests/conformance	tests/conformance/diagnostics/e0323_match_pattern_enum_mismatch.agr	expect-error: E0323
+tests/conformance	tests/conformance/diagnostics/e0324_float_cast_bool.agr	expect-error: E0324
+tests/conformance	tests/conformance/diagnostics/e0324_float_cast_str.agr	expect-error: E0324
+tests/conformance	tests/conformance/diagnostics/e0324_invalid_cast.agr	expect-error: E0324
+tests/conformance	tests/conformance/diagnostics/e0324_pointer_cast_mismatch.agr	expect-error: E0324
+tests/conformance	tests/conformance/diagnostics/e0324_pointer_cast_shared_to_mut.agr	expect-error: E0324
+tests/conformance	tests/conformance/diagnostics/e0324_pointer_nonzero_null.agr	expect-error: E0324
+tests/conformance	tests/conformance/diagnostics/e0325_bool_match_missing.agr	expect-error: E0325
+tests/conformance	tests/conformance/diagnostics/e0325_guard_not_exhaustive.agr	expect-error: E0325
+tests/conformance	tests/conformance/diagnostics/e0325_int_match_missing_wildcard.agr	expect-error: E0325
+tests/conformance	tests/conformance/diagnostics/e0325_non_exhaustive_match.agr	expect-error: E0325
+tests/conformance	tests/conformance/diagnostics/e0326_duplicate_arm.agr	expect-error: E0326
+tests/conformance	tests/conformance/diagnostics/e0326_duplicate_pattern_arm.agr	expect-error: E0326
+tests/conformance	tests/conformance/diagnostics/e0326_invalid_match.agr	expect-error: E0326
+tests/conformance	tests/conformance/diagnostics/e0326_pattern_type_mismatch.agr	expect-error: E0326
+tests/conformance	tests/conformance/diagnostics/e0326_unreachable_after_wildcard.agr	expect-error: E0326
+tests/conformance	tests/conformance/diagnostics/e0327_block_const_ref.agr	expect-error: E0327
+tests/conformance	tests/conformance/diagnostics/e0327_cast_ref.agr	expect-error: E0327
+tests/conformance	tests/conformance/diagnostics/e0327_const_ref.agr	expect-error: E0327
+tests/conformance	tests/conformance/diagnostics/e0327_slice_field.agr	expect-error: E0327
+tests/conformance	tests/conformance/diagnostics/e0327_slot_ref_type.agr	expect-error: E0327
+tests/conformance	tests/conformance/diagnostics/e0328_generic_recursive_cycle.agr	expect-error: E0328
+tests/conformance	tests/conformance/diagnostics/e0328_indirect_cycle.agr	expect-error: E0328
+tests/conformance	tests/conformance/diagnostics/e0328_indirect_enum_cycle.agr	expect-error: E0328
+tests/conformance	tests/conformance/diagnostics/e0328_invalid_field_type.agr	expect-error: E0328
+tests/conformance	tests/conformance/diagnostics/e0328_invalid_payload_type.agr	expect-error: E0328
+tests/conformance	tests/conformance/diagnostics/e0328_recursive_enum_no_base.agr	expect-error: E0328
+tests/conformance	tests/conformance/diagnostics/e0329_block_const_deref.agr	expect-error: E0329
+tests/conformance	tests/conformance/diagnostics/e0329_invalid_dereference.agr	expect-error: E0329
+tests/conformance	tests/conformance/diagnostics/e0330_export_handle.agr	expect-error: E0330
+tests/conformance	tests/conformance/diagnostics/e0331_detach_in_scope.agr	expect-error: E0331
+tests/conformance	tests/conformance/diagnostics/e0331_scoped_spawn_inner_local.agr	expect-error: E0331
+tests/conformance	tests/conformance/diagnostics/e0332_chan_payload_buf.agr	expect-error: E0332
+tests/conformance	tests/conformance/diagnostics/e0332_scoped_spawn_non_share.agr	expect-error: E0332
+tests/conformance	tests/conformance/diagnostics/e0332_vec_of_buf.agr	expect-error: E0332
+tests/conformance	tests/conformance/diagnostics/e0332_vec_of_unsendable.agr	expect-error: E0332
+tests/conformance	tests/conformance/diagnostics/e0332_vec_of_unshareable.agr	expect-error: E0332
+tests/conformance	tests/conformance/diagnostics/e0333_block_const_contract.agr	expect-error: E0333
+tests/conformance	tests/conformance/diagnostics/e0333_contract_call.agr	expect-error: E0333
+tests/conformance	tests/conformance/diagnostics/e0333_contract_decreases_bool.agr	expect-error: E0333
+tests/conformance	tests/conformance/diagnostics/e0333_contract_result_requires.agr	expect-error: E0333
+tests/conformance	tests/conformance/diagnostics/e0333_contract_unknown_loop.agr	expect-error: E0333
+tests/conformance	tests/conformance/diagnostics/e0333_float_contract.agr	expect-error: E0333
+tests/conformance	tests/conformance/diagnostics/e0333_for_contract_scope.agr	expect-error: E0333
+tests/conformance	tests/conformance/diagnostics/e0333_for_decreases_bool.agr	expect-error: E0333
+tests/conformance	tests/conformance/diagnostics/e0333_global_contract.agr	expect-error: E0333
+tests/conformance	tests/conformance/diagnostics/e0333_interpolation_contract.agr	expect-error: E0333
+tests/conformance	tests/conformance/diagnostics/e0340_cyclic_import.agr	expect-error: E0340
+tests/conformance	tests/conformance/diagnostics/e0341_module_not_found.agr	expect-error: E0341
+tests/conformance	tests/conformance/diagnostics/e0342_generic_args.agr	expect-error: E0342
+tests/conformance	tests/conformance/diagnostics/e0343_array_type.agr	expect-error: E0343
+tests/conformance	tests/conformance/diagnostics/e0343_atomic_payload_str.agr	expect-error: E0343
+tests/conformance	tests/conformance/diagnostics/e0343_invalid_pointer_target.agr	expect-error: E0343
+tests/conformance	tests/conformance/diagnostics/e0343_invalid_slice_element.agr	expect-error: E0343
+tests/conformance	tests/conformance/diagnostics/e0343_nested_thread.agr	expect-error: E0343
+tests/conformance	tests/conformance/diagnostics/e0343_slice_void.agr	expect-error: E0319
+tests/conformance	tests/conformance/diagnostics/e0343_slot_get_opt_not_copy.agr	expect-error: E0343
+tests/conformance	tests/conformance/diagnostics/e0343_slot_ref_generic.agr	expect-error: E0343
+tests/conformance	tests/conformance/diagnostics/e0343_slot_ref_struct.agr	expect-error: E0343
+tests/conformance	tests/conformance/diagnostics/e0344_index_type.agr	expect-error: E0344
+tests/conformance	tests/conformance/diagnostics/e0344_slice_array_bare.agr	expect-error: E0344
+tests/conformance	tests/conformance/diagnostics/e0344_string_index_assign.agr	expect-error: E0344
+tests/conformance	tests/conformance/diagnostics/e0344_string_index_base.agr	expect-error: E0344
+tests/conformance	tests/conformance/diagnostics/e0344_string_index_i32.agr	expect-error: E0344
+tests/conformance	tests/conformance/diagnostics/e0344_string_index_type.agr	expect-error: E0344
+tests/conformance	tests/conformance/diagnostics/e0348_try_non_result.agr	expect-error: E0348
+tests/conformance	tests/conformance/diagnostics/e0348_try_option_payload.agr	expect-error: E0348
+tests/conformance	tests/conformance/diagnostics/e0348_try_option_return.agr	expect-error: E0348
+tests/conformance	tests/conformance/diagnostics/e0348_try_return_mismatch.agr	expect-error: E0348
+tests/conformance	tests/conformance/diagnostics/e0348_try_void.agr	expect-error: E0348
+tests/conformance	tests/conformance/diagnostics/e0349_drop_duplicate.agr	expect-error: E0349
+tests/conformance	tests/conformance/diagnostics/e0349_drop_in_aggregate.agr	expect-error: E0349
+tests/conformance	tests/conformance/diagnostics/e0349_drop_non_struct.agr	expect-error: E0349
+tests/conformance	tests/conformance/diagnostics/e0349_drop_replace_self.agr	expect-error: E0349
+tests/conformance	tests/conformance/diagnostics/e0349_field_move_drop.agr	expect-error: E0349
+tests/conformance	tests/conformance/diagnostics/e0349_generic_drop_aggregate.agr	expect-error: E0349
+tests/conformance	tests/conformance/diagnostics/e0349_generic_drop_args.agr	expect-error: E0349
+tests/conformance	tests/conformance/diagnostics/e0349_mutex_payload_drop.agr	expect-error: E0349
+tests/conformance	tests/conformance/diagnostics/e0349_recursive_drop.agr	expect-error: E0349
+tests/conformance	tests/conformance/diagnostics/e0350_atomic_wait_outside_unchecked.agr	expect-error: E0350
+tests/conformance	tests/conformance/diagnostics/e0350_unchecked_control.agr	expect-error: E0350
+tests/conformance	tests/conformance/diagnostics/e0350_unchecked_empty.agr	expect-error: E0350
+tests/conformance	tests/conformance/diagnostics/e0350_unchecked_nul.agr	expect-error: E0350
+tests/conformance	tests/conformance/diagnostics/e0351_attr_enum.agr	expect-error: E0351
+tests/conformance	tests/conformance/diagnostics/e0351_recursive_repr_c.agr	expect-error: E0351
+tests/conformance	tests/conformance/diagnostics/e0351_repr_array_field.agr	expect-error: E0351
+tests/conformance	tests/conformance/diagnostics/e0351_repr_bad_field.agr	expect-error: E0351
+tests/conformance	tests/conformance/diagnostics/e0352_block_const_assign.agr	expect-error: E0352
+tests/conformance	tests/conformance/diagnostics/e0352_block_const_cycle.agr	expect-error: E0352
+tests/conformance	tests/conformance/diagnostics/e0352_block_const_divzero.agr	expect-error: E0352
+tests/conformance	tests/conformance/diagnostics/e0352_block_const_non_constant.agr	expect-error: E0352
+tests/conformance	tests/conformance/diagnostics/e0352_block_const_overflow.agr	expect-error: E0352
+tests/conformance	tests/conformance/diagnostics/e0352_block_const_type.agr	expect-error: E0352
+tests/conformance	tests/conformance/diagnostics/e0352_const_assign.agr	expect-error: E0352
+tests/conformance	tests/conformance/diagnostics/e0352_const_cycle.agr	expect-error: E0352
+tests/conformance	tests/conformance/diagnostics/e0352_const_divzero.agr	expect-error: E0352
+tests/conformance	tests/conformance/diagnostics/e0352_const_global.agr	expect-error: E0352
+tests/conformance	tests/conformance/diagnostics/e0352_const_non_constant.agr	expect-error: E0352
+tests/conformance	tests/conformance/diagnostics/e0352_const_overflow.agr	expect-error: E0352
+tests/conformance	tests/conformance/diagnostics/e0352_const_type.agr	expect-error: E0352
+tests/conformance	tests/conformance/diagnostics/e0352_interpolation_const.agr	expect-error: E0352
+tests/conformance	tests/conformance/diagnostics/e0353_float_overflow_f32.agr	expect-error: E0353
+tests/conformance	tests/conformance/diagnostics/e0353_float_overflow_f64.agr	expect-error: E0353
+tests/conformance	tests/conformance/diagnostics/e0353_float_underflow_f32.agr	expect-error: E0353
+tests/conformance	tests/conformance/diagnostics/e0353_interpolation_float.agr	expect-error: E0353
+tests/conformance	tests/conformance/diagnostics/e0353_neg_float_overflow.agr	expect-error: E0353
+tests/conformance	tests/conformance/diagnostics/e0354_ambiguous_loop_label.agr	expect-error: E0354
+tests/conformance	tests/conformance/diagnostics/e0354_duplicate_general_label.agr	expect-error: E0354
+tests/conformance	tests/conformance/diagnostics/e0354_duplicate_label.agr	expect-error: E0354
+tests/conformance	tests/conformance/diagnostics/e0354_general_loop_conflict.agr	expect-error: E0354
+tests/conformance	tests/conformance/diagnostics/e0354_unknown_goto_label.agr	expect-error: E0354
+tests/conformance	tests/conformance/diagnostics/e0354_unknown_label.agr	expect-error: E0354
+tests/conformance	tests/conformance/diagnostics/e0354_unknown_label_outside.agr	expect-error: E0354
+tests/conformance	tests/conformance/diagnostics/e0355_do_contract.agr	expect-error: E0355
+tests/conformance	tests/conformance/diagnostics/e0355_do_prefix_contract.agr	expect-error: E0355
+tests/conformance	tests/conformance/diagnostics/e0355_loop_contract.agr	expect-error: E0355
+tests/conformance	tests/conformance/diagnostics/e0356_match_arm_inconsistent.agr	expect-error: E0356
+tests/conformance	tests/conformance/diagnostics/e0356_match_arm_type.agr	expect-error: E0356
+tests/conformance	tests/conformance/diagnostics/e0356_match_arm_void.agr	expect-error: E0356
+tests/conformance	tests/conformance/diagnostics/e0356_match_expr_context.agr	expect-error: E0356
+tests/conformance	tests/conformance/diagnostics/e0357_defer_break.agr	expect-error: E0357
+tests/conformance	tests/conformance/diagnostics/e0357_defer_continue.agr	expect-error: E0357
+tests/conformance	tests/conformance/diagnostics/e0357_defer_misplaced.agr	expect-error: E0357
+tests/conformance	tests/conformance/diagnostics/e0357_defer_outer_noncopy.agr	expect-error: E0357
+tests/conformance	tests/conformance/diagnostics/e0357_defer_return.agr	expect-error: E0357
+tests/conformance	tests/conformance/diagnostics/e0357_defer_try.agr	expect-error: E0357
+tests/conformance	tests/conformance/diagnostics/e0357_goto_in_defer.agr	expect-error: E0357
+tests/conformance	tests/conformance/diagnostics/e0358_global_cycle.agr	expect-error: E0358
+tests/conformance	tests/conformance/diagnostics/e0358_global_divzero.agr	expect-error: E0358
+tests/conformance	tests/conformance/diagnostics/e0358_global_drop_spawn.agr	expect-error: E0358
+tests/conformance	tests/conformance/diagnostics/e0358_global_global_ref.agr	expect-error: E0358
+tests/conformance	tests/conformance/diagnostics/e0358_global_init_spawn.agr	expect-error: E0358
+tests/conformance	tests/conformance/diagnostics/e0358_global_non_constant.agr	expect-error: E0358
+tests/conformance	tests/conformance/diagnostics/e0358_global_overflow.agr	expect-error: E0358
+tests/conformance	tests/conformance/diagnostics/e0358_global_ref_init.agr	expect-error: E0358
+tests/conformance	tests/conformance/diagnostics/e0358_global_ref_later.agr	expect-error: E0358
+tests/conformance	tests/conformance/diagnostics/e0358_global_ref_spawn.agr	expect-error: E0358
+tests/conformance	tests/conformance/diagnostics/e0358_global_self_ref.agr	expect-error: E0358
+tests/conformance	tests/conformance/diagnostics/e0358_global_type.agr	expect-error: E0358
+tests/conformance	tests/conformance/diagnostics/e0359_prototype_contract.agr	expect-error: E0359
+tests/conformance	tests/conformance/diagnostics/e0359_prototype_generic.agr	expect-error: E0359
+tests/conformance	tests/conformance/diagnostics/e0359_prototype_generic_contract.agr	expect-error: E0359
+tests/conformance	tests/conformance/diagnostics/e0359_prototype_generic_mismatch.agr	expect-error: E0359
+tests/conformance	tests/conformance/diagnostics/e0359_prototype_mismatch_params.agr	expect-error: E0359
+tests/conformance	tests/conformance/diagnostics/e0359_prototype_mismatch_return.agr	expect-error: E0359
+tests/conformance	tests/conformance/diagnostics/e0359_prototype_missing.agr	expect-error: E0359
+tests/conformance	tests/conformance/diagnostics/e0360_format_empty.agr	expect-error: E0360
+tests/conformance	tests/conformance/diagnostics/e0360_format_precision_int.agr	expect-error: E0360
+tests/conformance	tests/conformance/diagnostics/e0360_format_precision_missing.agr	expect-error: E0360
+tests/conformance	tests/conformance/diagnostics/e0360_format_precision_range.agr	expect-error: E0360
+tests/conformance	tests/conformance/diagnostics/e0360_format_sign_str.agr	expect-error: E0360
+tests/conformance	tests/conformance/diagnostics/e0360_format_trailing.agr	expect-error: E0360
+tests/conformance	tests/conformance/diagnostics/e0360_format_type_mismatch.agr	expect-error: E0360
+tests/conformance	tests/conformance/diagnostics/e0360_format_unknown_type.agr	expect-error: E0360
+tests/conformance	tests/conformance/diagnostics/e0360_format_width_lead.agr	expect-error: E0360
+tests/conformance	tests/conformance/diagnostics/e0360_format_width_range.agr	expect-error: E0360
+tests/conformance	tests/conformance/diagnostics/e0360_format_width_zero.agr	expect-error: E0360
+tests/conformance	tests/conformance/diagnostics/e0360_format_zero_align.agr	expect-error: E0360
+tests/conformance	tests/conformance/diagnostics/e0360_format_zero_str.agr	expect-error: E0360
+tests/conformance	tests/conformance/diagnostics/e0361_goto_bypass_decl.agr	expect-error: E0361
+tests/conformance	tests/conformance/diagnostics/e0361_goto_bypass_defer.agr	expect-error: E0361
+tests/conformance	tests/conformance/diagnostics/e0361_goto_nested_scope.agr	expect-error: E0361
+tests/conformance	tests/conformance/diagnostics/e0361_goto_reenter_decl.agr	expect-error: E0361
+tests/conformance	tests/conformance/diagnostics/e0362_duplicate_bound.agr	expect-error: E0362
+tests/conformance	tests/conformance/diagnostics/e0362_trait_method_body.agr	expect-error: E0362
+tests/conformance	tests/conformance/diagnostics/e0362_trait_self.agr	expect-error: E0362
+tests/conformance	tests/conformance/diagnostics/e0362_unknown_bound.agr	expect-error: E0362
+tests/conformance	tests/conformance/diagnostics/e0362_unknown_supertrait.agr	expect-error: E0362
+tests/conformance	tests/conformance/diagnostics/e0363_copy_bound.agr	expect-error: E0363
+tests/conformance	tests/conformance/diagnostics/e0363_impl_target_bound.agr	expect-error: E0363
+tests/conformance	tests/conformance/diagnostics/e0363_map_get_not_copy.agr	expect-error: E0363
+tests/conformance	tests/conformance/diagnostics/e0363_map_key_without_trait.agr	expect-error: E0363
+tests/conformance	tests/conformance/diagnostics/e0363_method_bound.agr	expect-error: E0363
+tests/conformance	tests/conformance/diagnostics/e0363_missing_impl.agr	expect-error: E0363
+tests/conformance	tests/conformance/diagnostics/e0363_receiver_bound.agr	expect-error: E0363
+tests/conformance	tests/conformance/diagnostics/e0363_send_opt_out_bound.agr	expect-error: E0363
+tests/conformance	tests/conformance/diagnostics/e0363_struct_bound.agr	expect-error: E0363
+tests/conformance	tests/conformance/diagnostics/e0363_supertrait_missing.agr	expect-error: E0363
+tests/conformance	tests/conformance/diagnostics/e0363_vec_get_not_copy.agr	expect-error: E0363
+tests/conformance	tests/conformance/diagnostics/e0364_ambiguous_method.agr	expect-error: E0364
+tests/conformance	tests/conformance/diagnostics/e0364_duplicate_impl.agr	expect-error: E0364
+tests/conformance	tests/conformance/diagnostics/e0364_overlap_generic.agr	expect-error: E0364
+tests/conformance	tests/conformance/diagnostics/e0365_extra_method.agr	expect-error: E0365
+tests/conformance	tests/conformance/diagnostics/e0365_impl_prototype.agr	expect-error: E0365
+tests/conformance	tests/conformance/diagnostics/e0365_method_bound_mismatch.agr	expect-error: E0365
+tests/conformance	tests/conformance/diagnostics/e0365_missing_method.agr	expect-error: E0365
+tests/conformance	tests/conformance/diagnostics/e0365_no_impl_method.agr	expect-error: E0365
+tests/conformance	tests/conformance/diagnostics/e0365_signature_mismatch.agr	expect-error: E0365
+tests/conformance	tests/conformance/diagnostics/e0365_unknown_trait.agr	expect-error: E0365
+tests/conformance	tests/conformance/diagnostics/e0365_unused_impl_param.agr	expect-error: E0365
+tests/conformance	tests/conformance/diagnostics/e0366_blanket_impl.agr	expect-error: E0366
+tests/conformance	tests/conformance/diagnostics/e0366_copy_impl.agr	expect-error: E0366
+tests/conformance	tests/conformance/diagnostics/e0366_negative_impl_user_trait.agr	expect-error: E0366
+tests/conformance	tests/conformance/diagnostics/e0366_trait_as_type.agr	expect-error: E0366
+tests/conformance	tests/conformance/diagnostics/e0367_self_supertrait.agr	expect-error: E0367
+tests/conformance	tests/conformance/diagnostics/e0367_supertrait_cycle.agr	expect-error: E0367
+tests/conformance	tests/conformance/diagnostics/e0368_buf_free.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_buf_reserve.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_callback_call.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_callback_ref.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_ffi_pointer_call.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_ffi_str_call.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_pointer_arith_outside_unchecked.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_pointer_cast_outside_unchecked.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_pointer_deref_outside_unchecked.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_pointer_store_outside_unchecked.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_raw_alloc_outside_unchecked.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_slot_get_opt.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_slot_in_generic.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_slot_in_lambda.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_slot_load.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_slot_store.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0368_slot_try_push.agr	expect-error: E0368
+tests/conformance	tests/conformance/diagnostics/e0369_export_throw.agr	expect-error: E0369
+tests/conformance	tests/conformance/diagnostics/e0369_throw_call_cleanup.agr	expect-error: E0369
+tests/conformance	tests/conformance/diagnostics/e0369_throw_non_error.agr	expect-error: E0369
+tests/conformance	tests/conformance/diagnostics/e0369_try_in_drop.agr	expect-error: E0369
+tests/conformance	tests/conformance/diagnostics/e0370_fn_mismatch.agr	expect-error: E0370
+tests/conformance	tests/conformance/diagnostics/e0370_fn_not_function.agr	expect-error: E0370
+tests/conformance	tests/conformance/diagnostics/e0370_fn_param_value.agr	expect-error: E0370
+tests/conformance	tests/conformance/diagnostics/e0370_fn_ref.agr	expect-error: E0370
+tests/conformance	tests/conformance/diagnostics/e0370_fn_signature.agr	expect-error: E0370
+tests/conformance	tests/conformance/diagnostics/e0371_arena_storage.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_arena_used.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_map_keys.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_map_literal.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_map_values.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_private_const.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_private_fn.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_private_global.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_private_trait_bound.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_private_type.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_set_foreign_drop.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_set_table.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_assign_len.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_assign_len_ref.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_borrow_buf.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_borrow_len_mut.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_buf_fn_value.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_buf_generic.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_buf_lambda.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_buf_method.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_buf_returned_struct.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_buf_variant.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_compound_assign.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_copy_buf.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_literal.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_read_buf.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_read_buf_unchecked.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0371_vec_second_drop.agr	expect-error: E0371
+tests/conformance	tests/conformance/diagnostics/e0372_select_bad_arm.agr	expect-error: E0372
+tests/conformance	tests/conformance/diagnostics/e0372_select_duplicate_default.agr	expect-error: E0372
+tests/conformance	tests/conformance/diagnostics/e0372_select_empty.agr	expect-error: E0372
+tests/conformance	tests/conformance/diagnostics/e0373_atomic_load_release.agr	expect-error: E0373
+tests/conformance	tests/conformance/diagnostics/e0373_atomic_store_acquire.agr	expect-error: E0373
+tests/conformance	tests/conformance/diagnostics/e0373_atomic_unknown.agr	expect-error: E0373
+tests/conformance	tests/conformance/diagnostics/e0401_combinator_move.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0401_do_cond_move.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0401_field_borrow_moved.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0401_field_move_use_after.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0401_global_move.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0401_goto_outer_move.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0401_lambda_loop_in_loop.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0401_loop_form_move.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0401_loop_move.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0401_match_arm_move.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0401_match_guard_move.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0401_match_takes_drop_payload.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0401_payload_move.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0401_use_after_move.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0401_vec_use_after_move.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/e0402_borrow_conflict.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_copy_mut_ref_local.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_field_borrow_two_mut.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_global_ref_target.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_map_insert_while_ref.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_map_key_ref_remove.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_map_remove_while_ref.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_match_value_in_call.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_mut_borrow_local_conflict.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_mut_borrow_twice.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_read_mut_borrowed_local.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_reborrow_mut.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_ref_return_borrow_active.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_scoped_borrow_read.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_set_insert_while_ref.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_shared_reborrow_alias.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_shared_then_mut_field.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_shared_then_mut_local.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_slice_borrow_conflict.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_slice_mut_copy.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_arg_order.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_clear_while_ref.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_field_of_call.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_field_ref.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_free_while_ref.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_guard_frees.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_in_struct_field.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_match_value.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_method_arg.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_moved_while_ref.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_nested_inner_ref.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_owner_while_view.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_param_push_while_ref.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_pop_while_ref.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_push_while_ref.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_ref_and_mut_ref.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_ref_array.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_ref_copy.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_ref_generic_struct.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_ref_in_struct.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_ref_stored_outside.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_ref_through_field.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_ref_through_wrapper.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_shared_reborrow_live.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_two_mut_refs.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0402_vec_wildcard_guard_frees.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/e0403_assign_shared_borrowed_local.agr	expect-error: E0403
+tests/conformance	tests/conformance/diagnostics/e0403_assignment_to_borrowed.agr	expect-error: E0403
+tests/conformance	tests/conformance/diagnostics/e0403_field_assign_borrowed_local.agr	expect-error: E0403
+tests/conformance	tests/conformance/diagnostics/e0403_field_borrow_assign.agr	expect-error: E0403
+tests/conformance	tests/conformance/diagnostics/e0403_match_payload_kept.agr	expect-error: E0403
+tests/conformance	tests/conformance/diagnostics/e0403_match_payload_mutation.agr	expect-error: E0403
+tests/conformance	tests/conformance/diagnostics/e0403_scalar_match_scrutinee.agr	expect-error: E0403
+tests/conformance	tests/conformance/diagnostics/e0403_scoped_borrow_mutation.agr	expect-error: E0403
+tests/conformance	tests/conformance/diagnostics/e0403_slice_write_borrowed.agr	expect-error: E0403
+tests/conformance	tests/conformance/diagnostics/e0403_vec_replaced_while_ref.agr	expect-error: E0403
+tests/conformance	tests/conformance/diagnostics/e0404_deref_shared_ref.agr	expect-error: E0404
+tests/conformance	tests/conformance/diagnostics/e0404_field_borrow_shared.agr	expect-error: E0404
+tests/conformance	tests/conformance/diagnostics/e0404_field_of_shared_call.agr	expect-error: E0404
+tests/conformance	tests/conformance/diagnostics/e0404_local_ref_field_assign.agr	expect-error: E0404
+tests/conformance	tests/conformance/diagnostics/e0404_mut_field_through_shared.agr	expect-error: E0404
+tests/conformance	tests/conformance/diagnostics/e0404_mutation_through_immutable_ref.agr	expect-error: E0404
+tests/conformance	tests/conformance/diagnostics/e0404_shared_pointer_write.agr	expect-error: E0404
+tests/conformance	tests/conformance/diagnostics/e0404_shared_slice_write.agr	expect-error: E0404
+tests/conformance	tests/conformance/diagnostics/e0404_vec_shared_element.agr	expect-error: E0404
+tests/conformance	tests/conformance/diagnostics/e0405_block_const_borrow.agr	expect-error: E0405
+tests/conformance	tests/conformance/diagnostics/e0405_borrow_ref_param.agr	expect-error: E0405
+tests/conformance	tests/conformance/diagnostics/e0405_const_borrow.agr	expect-error: E0405
+tests/conformance	tests/conformance/diagnostics/e0405_field_of_call_value.agr	expect-error: E0405
+tests/conformance	tests/conformance/diagnostics/e0405_field_of_global.agr	expect-error: E0405
+tests/conformance	tests/conformance/diagnostics/e0405_global_borrow.agr	expect-error: E0405
+tests/conformance	tests/conformance/diagnostics/e0405_invalid_borrow_target.agr	expect-error: E0405
+tests/conformance	tests/conformance/diagnostics/e0406_cannot_assign_reference.agr	expect-error: E0406
+tests/conformance	tests/conformance/diagnostics/e0406_cannot_assign_reference_local.agr	expect-error: E0406
+tests/conformance	tests/conformance/diagnostics/e0406_slice_binding_assign.agr	expect-error: E0406
+tests/conformance	tests/conformance/diagnostics/e0407_match_ref_payload.agr	expect-error: E0407
+tests/conformance	tests/conformance/diagnostics/e0407_move_out_of_borrowed.agr	expect-error: E0407
+tests/conformance	tests/conformance/diagnostics/e0407_move_out_of_ref_generic.agr	expect-error: E0407
+tests/conformance	tests/conformance/diagnostics/e0407_vec_deref_mut_move.agr	expect-error: E0407
+tests/conformance	tests/conformance/diagnostics/e0407_vec_move_out_of_at.agr	expect-error: E0407
+tests/conformance	tests/conformance/diagnostics/e0408_conditional_external.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_field_borrow_outlives.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_global_ref_local.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_loop_carried_field_ref.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_reassigned_inner_ref.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_ref_local_call_init.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_return_borrow_local.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_return_local_ref.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_slice_call_init.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_slice_return_local.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_vec_at_outlives.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_vec_goto_ref.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_vec_loop_param_payload.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_vec_loop_param_ref.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_vec_loop_ref.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_vec_loop_ref_struct.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_vec_ref_leaves_block.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0408_vec_ref_outlives.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/e0409_from_wrong_source.agr	expect-error: E0409
+tests/conformance	tests/conformance/diagnostics/e0409_missing_conversion.agr	expect-error: E0409
+tests/conformance	tests/conformance/diagnostics/e0410_extern_value.agr	expect-error: E0410
+tests/conformance	tests/conformance/diagnostics/e0410_generic_value.agr	expect-error: E0410
+tests/conformance	tests/conformance/diagnostics/e0411_capture_block_const.agr	expect-error: E0411
+tests/conformance	tests/conformance/diagnostics/e0411_capture_buf.agr	expect-error: E0411
+tests/conformance	tests/conformance/diagnostics/e0411_capture_noncopy.agr	expect-error: E0411
+tests/conformance	tests/conformance/diagnostics/e0411_capture_ref.agr	expect-error: E0411
+tests/conformance	tests/conformance/diagnostics/e0419_extra_assoc_binding.agr	expect-error: E0419
+tests/conformance	tests/conformance/diagnostics/e0419_generic_assoc.agr	expect-error: E0419
+tests/conformance	tests/conformance/diagnostics/e0419_inherent_assoc.agr	expect-error: E0419
+tests/conformance	tests/conformance/diagnostics/e0419_missing_assoc_binding.agr	expect-error: E0419
+tests/conformance	tests/conformance/diagnostics/e0419_trait_assoc_binding.agr	expect-error: E0419
+tests/conformance	tests/conformance/diagnostics/e0420_ambiguous_assoc.agr	expect-error: E0420
+tests/conformance	tests/conformance/diagnostics/e0420_projection_outside_impl.agr	expect-error: E0420
+tests/conformance	tests/conformance/diagnostics/e0420_unbound_assoc.agr	expect-error: E0420
+tests/conformance	tests/conformance/diagnostics/e0420_unknown_assoc.agr	expect-error: E0420
+tests/conformance	tests/conformance/diagnostics/e0421_bound_trait_arity.agr	expect-error: E0421
+tests/conformance	tests/conformance/diagnostics/e0421_impl_missing_trait_args.agr	expect-error: E0421
+tests/conformance	tests/conformance/diagnostics/e0421_impl_trait_arity.agr	expect-error: E0421
+tests/conformance	tests/conformance/diagnostics/e0421_supertrait_arity.agr	expect-error: E0421
+tests/conformance	tests/conformance/diagnostics/e0422_apply_arity.agr	expect-error: E0422
+tests/conformance	tests/conformance/diagnostics/e0422_apply_value_param.agr	expect-error: E0422
+tests/conformance	tests/conformance/diagnostics/e0422_bare_ctor_value_type.agr	expect-error: E0422
+tests/conformance	tests/conformance/diagnostics/e0422_bound_on_ctor_param.agr	expect-error: E0422
+tests/conformance	tests/conformance/diagnostics/e0422_chained_type_apply.agr	expect-error: E0422
+tests/conformance	tests/conformance/diagnostics/e0422_ctor_arity.agr	expect-error: E0422
+tests/conformance	tests/conformance/diagnostics/e0422_malformed_kind_hole.agr	expect-error: E0422
+tests/conformance	tests/conformance/diagnostics/e0422_non_ctor_arg.agr	expect-error: E0422
+tests/conformance	tests/conformance/diagnostics/e0423_duplicate_inherent_method.agr	expect-error: E0423
+tests/conformance	tests/conformance/diagnostics/e0424_inherent_bare_param.agr	expect-error: E0424
+tests/conformance	tests/conformance/diagnostics/e0424_inherent_no_receiver.agr	expect-error: E0424
+tests/conformance	tests/conformance/diagnostics/e0424_inherent_prototype.agr	expect-error: E0424
+tests/conformance	tests/conformance/diagnostics/e0424_inherent_receiver.agr	expect-error: E0424
+tests/conformance	tests/conformance/diagnostics/e0439_send_bad_target.agr	expect-error: E0439
+tests/conformance	tests/conformance/diagnostics/e0439_send_buf_field.agr	expect-error: E0439
+tests/conformance	tests/conformance/diagnostics/e0439_send_foreign_sealed.agr	expect-error: E0439
+tests/conformance	tests/conformance/diagnostics/e0439_send_opt_in_ref.agr	expect-error: E0439
+tests/conformance	tests/conformance/diagnostics/e0439_send_pub_buf.agr	expect-error: E0439
+tests/conformance	tests/conformance/diagnostics/e0439_share_method.agr	expect-error: E0439
+tests/conformance	tests/conformance/diagnostics/e0440_send_conflict.agr	expect-error: E0440
+tests/conformance	tests/conformance/diagnostics/e0441_thread_local_attr_target.agr	expect-error: E0441
+tests/conformance	tests/conformance/diagnostics/e0441_thread_local_non_scalar.agr	expect-error: E0441
+tests/conformance	tests/conformance/diagnostics/e0441_thread_local_nonconst.agr	expect-error: E0441
+tests/conformance	tests/conformance/diagnostics/module_privacy_positive.agr	expect: 15; expect: 2
+tests/conformance	tests/conformance/diagnostics/reference_storage_array_reborrow.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/reference_storage_assign_borrowed.agr	expect-error: E0403
+tests/conformance	tests/conformance/diagnostics/reference_storage_assign_outer.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/reference_storage_consume_reuse.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/reference_storage_defer_noncopy.agr	expect-error: E0357
+tests/conformance	tests/conformance/diagnostics/reference_storage_drop_ref.agr	expect-error: E0349
+tests/conformance	tests/conformance/diagnostics/reference_storage_generic_return.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/reference_storage_match_mut_payload.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/reference_storage_mut_field_conflict.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/reference_storage_mut_ref_copy.agr	expect-error: E0402
+tests/conformance	tests/conformance/diagnostics/reference_storage_return_local.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/reference_storage_return_local_var.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/reference_storage_shared_mut_field.agr	expect-error: E0404
+tests/conformance	tests/conformance/diagnostics/reference_storage_through_ref.agr	expect-error: E0408
+tests/conformance	tests/conformance/diagnostics/reference_storage_use_after_move.agr	expect-error: E0401
+tests/conformance	tests/conformance/diagnostics/support/e0371_mod.agr	Support module for E0368 privacy diagnostics (not a standalone test).
+tests/conformance	tests/conformance/diagnostics/support/privacy_api.agr	Support module for module privacy/exports tests (not a standalone test).
+tests/conformance	tests/conformance/errors/thread_exception_join.agr	expect: start; expect: caught 42
+tests/conformance	tests/conformance/errors/thread_exception_scope.agr	expect: body; expect: caught scope boom
+tests/conformance	tests/conformance/errors/throw_return_in_try.agr	expect: drop 5; expect: 5
+tests/conformance	tests/conformance/errors/throw_skips_ensures.agr	expect: caught 1
+tests/conformance	tests/conformance/errors/throw_try.agr	expect: before; expect: normal 0
+tests/conformance	tests/conformance/errors/throw_try_thread.agr	expect: start; expect: worker caught boom
+tests/conformance	tests/conformance/errors/trap_detach_after_throw.agr	expect: start
+tests/conformance	tests/conformance/errors/trap_not_catchable.agr	expect: before
+tests/conformance	tests/conformance/errors/trap_task_frames_isolated.agr	test: a trap in a task reports only that task's frames, not those of tasks parked on the worker
+tests/conformance	tests/conformance/errors/trap_uncaught_exception.agr	expect: start; expect: clean 4
+tests/conformance	tests/conformance/errors/trap_uncaught_exception_backtrace.agr	expect: start
+tests/conformance	tests/conformance/errors/trap_uncaught_exception_detached.agr	expect: start
+tests/conformance	tests/conformance/errors/trap_uncaught_exception_thread.agr	expect: start
+tests/conformance	tests/conformance/errors/try_from_conversion.agr	expect: 42; expect: 107
+tests/conformance	tests/conformance/errors/try_operator.agr	expect: 9; expect: -1
+tests/conformance	tests/conformance/errors/try_option_custom.agr	expect: 5; expect: false
+tests/conformance	tests/conformance/ffi/e0330_bad_abi.agr	expect-error: E0330
+tests/conformance	tests/conformance/ffi/e0330_enum_param.agr	expect-error: E0330
+tests/conformance	tests/conformance/ffi/e0330_handle_param.agr	expect-error: E0330
+tests/conformance	tests/conformance/ffi/e0330_struct_with_handle.agr	expect-error: E0330
+tests/conformance	tests/conformance/ffi/e0330_void_param.agr	expect-error: E0330
+tests/conformance	tests/conformance/ffi/export_define.agr	expect: 5
+tests/conformance	tests/conformance/ffi/export_ffi_types.agr	expect: 12; expect: 6
+tests/conformance	tests/conformance/ffi/extern_declare.agr	expect: extern ok
+tests/conformance	tests/conformance/ffi/ffi_declarations.agr	expect: ffi types ok
+tests/conformance	tests/conformance/ffi/float_repr_c.agr	expect: 1.5; expect: 2.25
+tests/conformance	tests/conformance/ffi/repr_c.agr	expect: 3; expect: 30
+tests/conformance	tests/conformance/ffi/repr_c_ffi_fields.agr	expect: 7; expect: 7
+tests/conformance	tests/conformance/lint/w0101_unused.agr	test: lint W0101 unused local
+tests/conformance	tests/conformance/lint/w0102_unreachable.agr	test: lint W0102 unreachable
+tests/conformance	tests/conformance/lint/w0103_ignored_result.agr	test: lint W0103 ignored Option result
+tests/conformance	tests/conformance/lint/w0104_redundant_cast.agr	test: lint W0104 redundant cast
+tests/conformance	tests/conformance/lint/w0105_shadow.agr	expect: 2; expect: 1
+tests/conformance	tests/conformance/lint/w0106_empty_block.agr	test: lint W0106 empty block
+tests/conformance	tests/conformance/lint/w0199_bad_suppression.agr	test: lint W0199 invalid suppression
+tests/conformance	tests/conformance/lint/w0200_deprecated.agr	test: deprecated stdlib item warning
+tests/conformance	tests/conformance/m4/arrays_for.agr	expect: 10; expect: 12
+tests/conformance	tests/conformance/m4/generics_option_result.agr	expect: 41; expect: 9
+tests/conformance	tests/conformance/m4/strings.agr	expect: abcd; expect: 4
+tests/conformance	tests/conformance/m4/struct_nested.agr	expect: 7; expect: 100
+tests/conformance	tests/conformance/m5/block_constants_basic.agr	expect: 10; expect: 8
+tests/conformance	tests/conformance/m5/block_constants_scope.agr	expect: 1; expect: 2
+tests/conformance	tests/conformance/m5/combinators.agr	expect: 5; expect: 0
+tests/conformance	tests/conformance/m5/combinators_closures.agr	expect: 5; expect: 4
+tests/conformance	tests/conformance/m5/constants_basic.agr	expect: 43; expect: -3
+tests/conformance	tests/conformance/m5/file_args.agr	expect: 0; expect:
+tests/conformance	tests/conformance/m5/function_values.agr	expect: 42; expect: 10
+tests/conformance	tests/conformance/m5/globals_basic.agr	expect: 5; expect: 15
+tests/conformance	tests/conformance/m5/globals_concurrency.agr	expect: 3; expect: 7
+tests/conformance	tests/conformance/m5/globals_ext_borrows.agr	expect: 6; expect: 6
+tests/conformance	tests/conformance/m5/globals_ext_concurrency.agr	expect: 3; expect: 5
+tests/conformance	tests/conformance/m5/globals_ext_drop.agr	expect: main; expect: drop 2
+tests/conformance	tests/conformance/m5/globals_ext_init_order.agr	expect: 3; expect: 4
+tests/conformance	tests/conformance/m5/globals_ext_types.agr	expect: glob; expect: 1.75
+tests/conformance	tests/conformance/m5/globals_initialization.agr	expect: 43; expect: -2147483648
+tests/conformance	tests/conformance/m5/globals_runtime.agr	expect: 1; expect: 4
+tests/conformance	tests/conformance/m5/prototypes_basic.agr	expect: 10; expect: 55
+tests/conformance	tests/conformance/m5/prototypes_ext.agr	expect: 7; expect: ok
+tests/conformance	tests/conformance/memory/borrows.agr	expect: 2; expect: 15
+tests/conformance	tests/conformance/memory/buf_free_idempotent.agr	expect: 42; expect: true
+tests/conformance	tests/conformance/memory/defer_drop_order.agr	expect: body drop2 D2 D1 drop1; expect: breakDef drop3
+tests/conformance	tests/conformance/memory/drop_compositional.agr	expect: scope; expect: 12
+tests/conformance	tests/conformance/memory/drop_enum_match.agr	expect: built; expect: ~2
+tests/conformance	tests/conformance/memory/drop_generic_decl.agr	expect: scope; expect: outer
+tests/conformance	tests/conformance/memory/drop_raii.agr	expect: 3; expect: 3
+tests/conformance	tests/conformance/memory/dynamic_array_literals.agr	expect: 6; expect: 3
+tests/conformance	tests/conformance/memory/ensures_before_drop_fallthrough.agr	expect: 1
+tests/conformance	tests/conformance/memory/ensures_before_drop_nested_return.agr	expect: before; expect: block
+tests/conformance	tests/conformance/memory/ensures_pass_fallthrough_drop.agr	expect: 4; expect: drop
+tests/conformance	tests/conformance/memory/field_borrows.agr	expect: 6 24 8; expect: b4
+tests/conformance	tests/conformance/memory/field_move.agr	expect: 7; expect: 9
+tests/conformance	tests/conformance/memory/loop_drops.agr	expect: 10 11 1; expect: 50 51
+tests/conformance	tests/conformance/memory/match_arm_lifts_borrow.agr	expect: 2; expect: 1
+tests/conformance	tests/conformance/memory/match_through_reference.agr	expect: 4 5 -1 9 -1 9 0 9 end; expect: ~3
+tests/conformance	tests/conformance/memory/moves.agr	expect: 1; expect: 2
+tests/conformance	tests/conformance/memory/owned_slots.agr	expect: 182 1.5 ~77 ~1 ~12 ~2 | ~10 ~0; expect: 10 ~1 ~3
+tests/conformance	tests/conformance/memory/recursive_box_free.agr	expect: 20000; expect: 15
+tests/conformance	tests/conformance/memory/recursive_moves.agr	expect: 10; expect: 20
+tests/conformance	tests/conformance/memory/ref_locals.agr	expect: 10; expect: 10
+tests/conformance	tests/conformance/memory/ref_returns.agr	expect: 5; expect: 6
+tests/conformance	tests/conformance/memory/reference_storage.agr	expect: 5; expect: 7
+tests/conformance	tests/conformance/memory/reference_storage_move.agr	expect: 8; expect: 9
+tests/conformance	tests/conformance/memory/sealed_user_collection.agr	expect: 5 5 ~5 10; expect: 5 ~4 ~3 ~2 ~1 ~0
+tests/conformance	tests/conformance/memory/shared_reborrow.agr	expect: 3; expect: 30
+tests/conformance	tests/conformance/memory/shared_view_fields.agr	expect: 2; expect: 2
+tests/conformance	tests/conformance/memory/slices_basic.agr	expect: 10; expect: 2
+tests/conformance	tests/conformance/memory/str_heap_free.agr	expect: 2000; expect: abcd!
+tests/conformance	tests/conformance/memory/support/counter_stack.agr	Support module: a sealed collection written outside the standard library.
+tests/conformance	tests/conformance/memory/vec_owned_elements.agr	expect: push:6 ~6 ~5 ~4 ~3 ~2 ~1; expect: set: ~1 true ~11 false 2 ~2 ~12 ~10
+tests/conformance	tests/conformance/migration/e0347_defer_identifier.agr	expect-error: E0347
+tests/conformance	tests/conformance/migration/e0347_do_identifier.agr	expect-error: E0347
+tests/conformance	tests/conformance/migration/e0347_fn_keyword.agr	expect-error: E0347
+tests/conformance	tests/conformance/migration/e0347_goto_identifier.agr	expect-error: E0347
+tests/conformance	tests/conformance/migration/e0347_loop_identifier.agr	expect-error: E0347
+tests/conformance	tests/conformance/migration/e0347_reserved_keyword.agr	expect-error: E0347
+tests/conformance	tests/conformance/optimizer/aggregate_copy_mutation.agr	expect: 7; expect: 9
+tests/conformance	tests/conformance/optimizer/array_field_access.agr	expect: 10; expect: 99
+tests/conformance	tests/conformance/optimizer/bitwise_folding.agr	expect: 18; expect: -1
+tests/conformance	tests/conformance/optimizer/check_elision.agr	expect: 31; expect: 7
+tests/conformance	tests/conformance/optimizer/check_elision_edges.agr	expect: 30; expect: -1
+tests/conformance	tests/conformance/optimizer/defer_cleanup.agr	expect: a b D2 D1; expect: D2 D1 7
+tests/conformance	tests/conformance/optimizer/divmod_ranges.agr	expect: 661597; expect: 932
+tests/conformance	tests/conformance/optimizer/float_folding.agr	expect: 7.5; expect: 0.300000012
+tests/conformance	tests/conformance/optimizer/for_contracts.agr	expect: 0; expect: 1
+tests/conformance	tests/conformance/optimizer/globals_ext.agr	expect: 5; expect: 10
+tests/conformance	tests/conformance/optimizer/globals_proto.agr	expect: 10; expect: 20
+tests/conformance	tests/conformance/optimizer/goto_labels.agr	expect: d7;f3;; expect: 4
+tests/conformance	tests/conformance/optimizer/goto_trampoline_edge.agr	expect: FFX; expect: 11
+tests/conformance	tests/conformance/optimizer/local_copy_invalidation.agr	expect: 7; expect: 2
+tests/conformance	tests/conformance/optimizer/loop_forms.agr	expect: 3; expect: 5
+tests/conformance	tests/conformance/optimizer/match_expr_folding.agr	expect: 10; expect: 20
+tests/conformance	tests/conformance/optimizer/reference_storage.agr	expect: 15; expect: 6
+tests/conformance	tests/conformance/optimizer/slices_pointers.agr	expect: 15; expect: 42
+tests/conformance	tests/conformance/optimizer/ssa_cfg_opt.agr	expect: 0; expect: 12
+tests/conformance	tests/conformance/optimizer/ssa_cfg_trap.agr	test: optimizer SSA dead-store and constant propagation preserve traps
+tests/conformance	tests/conformance/optimizer/string_format_folding.agr	expect: 00042|-7|FF|00000101|3.50|-0.0| true; expect: [001][2][3.2]
+tests/conformance	tests/conformance/optimizer/string_interpolation_folding.agr	expect: n=42 b=true f=1.5 nan inf -0; expect: x012
+tests/conformance	tests/conformance/optimizer/string_ops_folding.agr	expect: true; expect: true
+tests/conformance	tests/conformance/optimizer/throw_try_optimizer.agr	expect: drop 2; expect: caught 2
+tests/conformance	tests/conformance/optimizer/traits.agr	expect: 41
+tests/conformance	tests/conformance/optimizer/trap_bounds_after_copy.agr	test: optimizer retains out-of-range fixed-array check after copy propagation
+tests/conformance	tests/conformance/optimizer/trap_inline_bounds.agr	expect: 1
+tests/conformance	tests/conformance/optimizer/trap_inline_div.agr	expect: before
+tests/conformance	tests/conformance/optimizer/trap_loop_overflow.agr	test: analyzer widening/fixpoint must not elide loop-carried signed overflow
+tests/conformance	tests/conformance/optimizer/trap_neg_min_inline.agr	test: optimizer does not fold INT64_MIN negation after inlining
+tests/conformance	tests/conformance/optimizer/trap_null_pointer.agr	test: optimizer preserves null pointer trap R0014
+tests/conformance	tests/conformance/optimizer/trap_overflow_branch.agr	test: optimizer does not fold overflowing add after branch refinement and inlining
+tests/conformance	tests/conformance/optimizer/trap_slice_bounds.agr	test: optimizer preserves slice bounds trap R0010
+tests/conformance	tests/conformance/runtime/bitwise_shift_literal_trap.agr	test: constant-folded invalid shift preserves R0002 trap
+tests/conformance	tests/conformance/runtime/bitwise_shift_negative_trap.agr	expect: signed
+tests/conformance	tests/conformance/runtime/bitwise_shift_trap.agr	expect: before
+tests/conformance	tests/conformance/runtime/bitwise_shift_unsigned_trap.agr	expect: unsigned
+tests/conformance	tests/conformance/runtime/call_depth_boundary.agr	expect: ok
+tests/conformance	tests/conformance/runtime/compound_assignment_trap.agr	expect: before
+tests/conformance	tests/conformance/runtime/division_truncation.agr	expect: 3; expect: -3
+tests/conformance	tests/conformance/runtime/float_division_zero.agr	expect: inf; expect: -inf
+tests/conformance	tests/conformance/runtime/native_backend_features.agr	expect: 10; expect: 10
+tests/conformance	tests/conformance/runtime/print_i64_min.agr	expect: -9223372036854775808
+tests/conformance	tests/conformance/runtime/remainder_sign.agr	expect: 1; expect: -1
+tests/conformance	tests/conformance/runtime/trap_alloc.agr	test: allocation failed trap
+tests/conformance	tests/conformance/runtime/trap_array_oob.agr	test: array index out of bounds trap
+tests/conformance	tests/conformance/runtime/trap_assert.agr	test: assertion failed trap
+tests/conformance	tests/conformance/runtime/trap_call_depth.agr	expect: start
+tests/conformance	tests/conformance/runtime/trap_defer_abort.agr	expect: before
+tests/conformance	tests/conformance/runtime/trap_defer_body.agr	expect: body; expect: never1
+tests/conformance	tests/conformance/runtime/trap_div_min_neg_one.agr	test: trap_div_min_neg_one
+tests/conformance	tests/conformance/runtime/trap_div_zero.agr	expect: before
+tests/conformance	tests/conformance/runtime/trap_format_overflow.agr	test: formatted interpolation exceeding 65535 bytes traps R0013
+tests/conformance	tests/conformance/runtime/trap_i32_add_overflow.agr	test: trap_i32_add_overflow
+tests/conformance	tests/conformance/runtime/trap_i32_mul_overflow.agr	test: trap_i32_mul_overflow
+tests/conformance	tests/conformance/runtime/trap_i32_sub_overflow.agr	test: trap_i32_sub_overflow
+tests/conformance	tests/conformance/runtime/trap_i64_overflow.agr	test: trap_i64_overflow
+tests/conformance	tests/conformance/runtime/trap_interpolation_overflow.agr	test: interpolation result exceeding 65535 bytes traps R0013
+tests/conformance	tests/conformance/runtime/trap_map_value_oob.agr	test: map_value_ref past the end traps
+tests/conformance	tests/conformance/runtime/trap_mod_min_neg_one.agr	test: trap_mod_min_neg_one
+tests/conformance	tests/conformance/runtime/trap_mod_zero.agr	expect: before
+tests/conformance	tests/conformance/runtime/trap_neg_min.agr	test: trap_neg_min
+tests/conformance	tests/conformance/runtime/trap_not_evaluated_short_circuit.agr	expect: false; expect: true
+tests/conformance	tests/conformance/runtime/trap_null_pointer.agr	test: null raw pointer dereference traps R0014
+tests/conformance	tests/conformance/runtime/trap_null_pointer_arith.agr	test: pointer arithmetic on a null pointer traps R0014
+tests/conformance	tests/conformance/runtime/trap_raw_alloc_negative.agr	test: negative raw allocation size traps R0013
+tests/conformance	tests/conformance/runtime/trap_raw_pointer_null.agr	test: pointer-level atomic operations on null trap R0014
+tests/conformance	tests/conformance/runtime/trap_set_remove_at_oob.agr	test: set_remove_at on an empty set traps
+tests/conformance	tests/conformance/runtime/trap_slice_index_oob.agr	test: slice index out of bounds traps R0010
+tests/conformance	tests/conformance/runtime/trap_slice_negative.agr	test: negative slice index traps R0010
+tests/conformance	tests/conformance/runtime/trap_slice_range_oob.agr	test: slice range out of bounds traps R0010
+tests/conformance	tests/conformance/runtime/trap_span_match.agr	test: trap_span_match
+tests/conformance	tests/conformance/runtime/trap_span_nested.agr	test: trap_span_nested
+tests/conformance	tests/conformance/runtime/trap_string_index_empty.agr	test: empty string index trap
+tests/conformance	tests/conformance/runtime/trap_string_index_negative.agr	test: string index negative trap
+tests/conformance	tests/conformance/runtime/trap_string_index_oob.agr	test: string index out of bounds trap (index == length)
+tests/conformance	tests/conformance/runtime/trap_string_oob.agr	test: string index out of bounds trap
+tests/conformance	tests/conformance/runtime/trap_vec_at_mut_negative.agr	test: vec_at_mut with a negative index traps
+tests/conformance	tests/conformance/runtime/trap_vec_at_oob.agr	test: vec_at past the end traps
+tests/conformance	tests/conformance/runtime/trap_vec_insert_oob.agr	test: vec_insert past the end traps
+tests/conformance	tests/conformance/runtime/trap_vec_remove_oob.agr	test: vec_remove past the end traps
+tests/conformance	tests/conformance/runtime/trap_vec_swap_oob.agr	test: vec_swap past the end traps
+tests/conformance	tests/conformance/runtime/unsigned_wrap.agr	expect: 4294967295; expect: 0
+tests/conformance	tests/conformance/safety/pointers_unchecked.agr	expect: 10; expect: 30
+tests/conformance	tests/conformance/safety/unchecked_block.agr	expect: 5; expect: 12
+tests/conformance	tests/conformance/semantics/assignment.agr	expect: 2; expect: 2
+tests/conformance	tests/conformance/semantics/associated_types.agr	expect: 9; expect: 12
+tests/conformance	tests/conformance/semantics/associated_types_supertraits.agr	expect: 4; expect: false
+tests/conformance	tests/conformance/semantics/bitwise.agr	expect: 2; expect: 7
+tests/conformance	tests/conformance/semantics/bitwise_compound_assignment.agr	expect: 7; expect: 1073741823
+tests/conformance	tests/conformance/semantics/compound_assignment.agr	expect: 0; expect: 2
+tests/conformance	tests/conformance/semantics/defer_control_flow.agr	expect: 0d; expect: 1d
+tests/conformance	tests/conformance/semantics/defer_nested_inner_loop.agr	expect: loop-defer; expect: 2
+tests/conformance	tests/conformance/semantics/division_remainder.agr	expect: 3; expect: -3
+tests/conformance	tests/conformance/semantics/evaluation_order.agr	expect: AB3; expect: CD7
+tests/conformance	tests/conformance/semantics/exit_code_256.agr	test: exit_code_256
+tests/conformance	tests/conformance/semantics/exit_code_257.agr	test: exit_code_257
+tests/conformance	tests/conformance/semantics/exit_code_low8.agr	expect: bye
+tests/conformance	tests/conformance/semantics/float_aggregates.agr	expect: 3.25; expect: 4
+tests/conformance	tests/conformance/semantics/float_arithmetic.agr	expect: 3.75; expect: -0.75
+tests/conformance	tests/conformance/semantics/float_casts.agr	expect: 42; expect: 42
+tests/conformance	tests/conformance/semantics/float_compound_assignment.agr	expect: 1.625; expect: 0.300000012
+tests/conformance	tests/conformance/semantics/generic_traits.agr	expect: 7; expect: true
+tests/conformance	tests/conformance/semantics/goto_basic.agr	expect: 4; expect: 10
+tests/conformance	tests/conformance/semantics/goto_cleanup.agr	expect: d1;f1;; expect: d20;f1;d21;f2;
+tests/conformance	tests/conformance/semantics/goto_loop_labels.agr	expect: 4; expect: r9;f;9;
+tests/conformance	tests/conformance/semantics/guaranteed_return.agr	expect: 1; expect: 2
+tests/conformance	tests/conformance/semantics/higher_kinded_generics.agr	expect: five; expect: 6
+tests/conformance	tests/conformance/semantics/higher_kinded_trait_params.agr	expect: 7; expect: 5
+tests/conformance	tests/conformance/semantics/inherent_methods.agr	expect: 5; expect: 5
+tests/conformance	tests/conformance/semantics/initializer_scope.agr	expect: 11; expect: 1
+tests/conformance	tests/conformance/semantics/labeled_break_continue.agr	expect: 5; expect: 3
+tests/conformance	tests/conformance/semantics/match_expressions.agr	expect: 12; expect: 26
+tests/conformance	tests/conformance/semantics/match_patterns.agr	expect: 3; expect: 20
+tests/conformance	tests/conformance/semantics/param_mutable.agr	expect: 6; expect: 5
+tests/conformance	tests/conformance/semantics/shadow_builtin.agr	expect: 6; expect:
+tests/conformance	tests/conformance/semantics/shadowing.agr	expect: 1; expect: 2
+tests/conformance	tests/conformance/semantics/string_format_eval_order.agr	expect: 123a001 b+2 c3; expect: 450004 5 |
+tests/conformance	tests/conformance/semantics/string_format_specifiers.agr	expect: -42 -42 -0000042 -42 -42 | -42 |; expect: +42 42 +255 -9223372036854775808 18446744073709551615
+tests/conformance	tests/conformance/semantics/string_index.agr	expect: 6; expect: 104 195 169 111 0
+tests/conformance	tests/conformance/semantics/string_interpolation.agr	expect: 42 -7 9223372036854775807 -9223372036854775808; expect: 4294967295 18446744073709551615
+tests/conformance	tests/conformance/semantics/string_interpolation_escapes.agr	expect: line1; expect: line2
+tests/conformance	tests/conformance/semantics/string_interpolation_eval_order.agr	expect: 12a1b2c; expect: 3434
+tests/conformance	tests/conformance/semantics/string_ordering.agr	expect: true false; expect: true
+tests/conformance	tests/conformance/semantics/trait_generic_bounds.agr	expect: 5; expect: true
+tests/conformance	tests/conformance/semantics/trait_move_dispatch.agr	expect: 10; expect: 21
+tests/conformance	tests/conformance/semantics/traits_basic.agr	expect: true; expect: true
+tests/conformance	tests/conformance/semantics/unary_minus.agr	expect: -5; expect: 5
+tests/conformance	tests/conformance/semantics/unreachable_after_return.agr	expect: before; expect: 1
+tests/conformance	tests/conformance/semantics/unsigned_wrap.agr	expect: 4294967295; expect: 0
+tests/conformance	tests/conformance/semantics/while_continue_condition.agr	expect: 0; expect: 1
+tests/conformance	tests/conformance/stdlib/fs_read_missing_keeps_value.agr	expect: false 4 init; expect: false 0
+tests/conformance	tests/conformance/stdlib/graph_routes.agr	expect: Paro to Bumthang: 319 Paro Thimphu Punakha Trongsa Bumthang; expect: Haa to Punakha: 187 Haa Paro Thimphu Punakha
+tests/conformance	tests/conformance/stdlib/io_testing.agr	expect: hello; expect: value: 42
+tests/conformance	tests/conformance/stdlib/lru_cache.agr	expect: 1; expect: -1
+tests/conformance	tests/conformance/stdlib/map_owned_values.agr	expect: groups: 2 ~3 ~1 green4 blue2 ~2 ~4; expect: keys: true true ~3 false ~4 30 ~1 ~5 true ~6 false ~2
+tests/conformance	tests/conformance/stdlib/map_set.agr	expect: 2; expect: 7
+tests/conformance	tests/conformance/stdlib/order_book.agr	expect: traded 294500 cancelled 310; expect: bids 2745 in 7 levels
+tests/conformance	tests/conformance/stdlib/os_channels.agr	expect: 42
+tests/conformance	tests/conformance/stdlib/string_math.agr	expect: true; expect: ababab
+tests/conformance	tests/conformance/stdlib/vec.agr	expect: 45; expect: 9
+tests/conformance	tests/conformance/syntax/arguments.agr	expect: 123; expect: 3
+tests/conformance	tests/conformance/syntax/bitwise_precedence_borrow.agr	expect: 2; expect: 7
+tests/conformance	tests/conformance/syntax/blocks.agr	expect: 1; expect: 3
+tests/conformance	tests/conformance/syntax/bom.agr	expect: ok
+tests/conformance	tests/conformance/syntax/break_continue.agr	expect: 1; expect: 3
+tests/conformance	tests/conformance/syntax/builtins.agr	expect: -42; expect: 9223372036854775807
+tests/conformance	tests/conformance/syntax/comments.agr	expect: 42
+tests/conformance	tests/conformance/syntax/dangling_else.agr	expect: else-inner; expect: outer-taken
+tests/conformance	tests/conformance/syntax/defer_stmt.agr	expect: A; expect: B D2 D1
+tests/conformance	tests/conformance/syntax/do_while.agr	expect: 1; expect: 4
+tests/conformance	tests/conformance/syntax/empty_stmt.agr	expect: ok
+tests/conformance	tests/conformance/syntax/float_literals.agr	expect: 0; expect: 1.5
+tests/conformance	tests/conformance/syntax/forward_call.agr	expect: 10; expect: 25
+tests/conformance	tests/conformance/syntax/functions.agr	expect: 42; expect: true
+tests/conformance	tests/conformance/syntax/hello.agr	expect: hello, world!
+tests/conformance	tests/conformance/syntax/identifiers.agr	expect: 3 4 5 6 7 8
+tests/conformance	tests/conformance/syntax/if_else.agr	expect: one; expect: three
+tests/conformance	tests/conformance/syntax/keywords.agr	expect: 3; expect: true
+tests/conformance	tests/conformance/syntax/local_decl.agr	expect: 10; expect: true
+tests/conformance	tests/conformance/syntax/loop_stmt.agr	expect: 3; expect: 8
+tests/conformance	tests/conformance/syntax/main_exit_code.agr	expect: ok
+tests/conformance	tests/conformance/syntax/mutual_recursion.agr	expect: true; expect: false
+tests/conformance	tests/conformance/syntax/newlines.agr	expect: 3; expect: 7
+tests/conformance	tests/conformance/syntax/operators.agr	expect: 7; expect: -1
+tests/conformance	tests/conformance/syntax/params.agr	expect: 6; expect: 30
+tests/conformance	tests/conformance/syntax/params_max.agr	expect: 255
+tests/conformance	tests/conformance/syntax/recursion.agr	expect: 120; expect: 55
+tests/conformance	tests/conformance/syntax/return_void.agr	expect: 5; expect: end
+tests/conformance	tests/conformance/syntax/string_escape_cr.agr	expect: 4; expect: 13
+tests/conformance	tests/conformance/syntax/void_early_return.agr	expect: after; expect: after
+tests/conformance	tests/conformance/syntax/while.agr	expect: 0; expect: 1
+tests/conformance	tests/conformance/types/aggregate_dag.agr	expect: 3; expect: 8
+tests/conformance	tests/conformance/types/arithmetic.agr	expect: 5; expect: -1
+tests/conformance	tests/conformance/types/bool.agr	expect: true; expect: false
+tests/conformance	tests/conformance/types/casts.agr	expect: 4294967295; expect: 18446744073709551615
+tests/conformance	tests/conformance/types/comparisons.agr	expect: true; expect: false
+tests/conformance	tests/conformance/types/enums_match.agr	expect: 0; expect: 7
+tests/conformance	tests/conformance/types/equality.agr	expect: false; expect: true
+tests/conformance	tests/conformance/types/float_literals.agr	expect: 3.40282347e+38; expect: 1.40129846e-45
+tests/conformance	tests/conformance/types/generic_beside_recursive.agr	expect: 7; expect: 3
+tests/conformance	tests/conformance/types/int_literals.agr	expect: 0; expect: 42
+tests/conformance	tests/conformance/types/integer_types.agr	expect: 10; expect: -20
+tests/conformance	tests/conformance/types/literal_bounds.agr	expect: -2147483648; expect: 2147483647
+tests/conformance	tests/conformance/types/literal_underscores.agr	expect: 1000; expect: 0
+tests/conformance	tests/conformance/types/literals_bounds.agr	expect: 2147483647; expect: -2147483648
+tests/conformance	tests/conformance/types/literals_context.agr	expect: 3; expect: 12
+tests/conformance	tests/conformance/types/match_exhaustiveness.agr	expect: 1; expect: 20
+tests/conformance	tests/conformance/types/precedence.agr	expect: 7; expect: 9
+tests/conformance	tests/conformance/types/print_formats.agr	expect: 0; expect: -1
+tests/conformance	tests/conformance/types/recursive_aggregates.agr	expect: 6; expect: 3
+tests/conformance	tests/conformance/types/recursive_generic.agr	expect: 8; expect: 9
+tests/conformance	tests/conformance/types/short_circuit.agr	expect: false; expect: true
+tests/conformance	tests/conformance/types/str.agr	expect: hello; expect: world
+tests/conformance	tests/conformance/types/string_escapes.agr	expect: a; expect: b c\d"e
+tests/conformance	tests/conformance/types/string_max.agr	expect: ok
+tests/conformance	tests/conformance/types/structs.agr	expect: 40; expect: 12
+tests/conformance	tests/conformance/types/unary.agr	expect: -1; expect: 1
+tests/unit	tests/unit/test_core.c	
+tests/unit	tests/unit/test_verify.c	

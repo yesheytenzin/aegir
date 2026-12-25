@@ -91,7 +91,7 @@ LINK = $(CC) $(CFLAGS) $(CONFIG_CFLAGS) $(LDFLAGS) $(CONFIG_LDFLAGS)
 	fuzz property mutation mutation-full golden-check optimizer-test test-ffi bench bench-report bench-strict tsan-test clean distclean help native-backend-test native-arm64-test \
 	verify security debug-test gate ci-local release-dry-run tools-test lsp-test docs-test \
 	stage0 stage1 stage2 fixpoint bootstrap selfhost-test stage0-update-pin \
-	bench-realworld realworld-test compat-test fix-test agent-test onboarding-test lint-check platform-test release-test
+	bench-realworld realworld-test compat-test fix-test agent-test onboarding-test lint-check platform-test release-test index index-check
 
 all: $(BIN) $(LIBRT) ## Build the compiler binary and runtime library for $(CONFIG)
 
@@ -349,6 +349,12 @@ agent-test: $(BIN) ## Run deterministic agent-ergonomics evaluation harness
 
 onboarding-test: ## Run the documented first-change walkthrough on a clean temp copy
 	tests/onboarding/run_onboarding_test.sh
+
+index: ## Build or update the prebuilt repository index for AI agents
+	"$(PYTHON)" tools/index/build_index.py
+
+index-check: ## Check that the prebuilt repository index is up to date
+	"$(PYTHON)" tools/index/build_index.py --check
 
 clean: ## Remove build artifacts for $(CONFIG)
 	rm -rf "$(OBJDIR)"

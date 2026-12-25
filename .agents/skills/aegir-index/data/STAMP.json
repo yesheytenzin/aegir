@@ -1,0 +1,10 @@
+{
+  "builtins": 83,
+  "diagnostics": 125,
+  "file_count": 1904,
+  "fingerprint": "51b7ab2d34df098466d95948e9a58d309b05f009f3cf011804c6fbb9b8457d69",
+  "opcodes": 328,
+  "symbols": 4756,
+  "tests": 1093,
+  "total_bytes": 11098899
+}
