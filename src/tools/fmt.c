@@ -435,7 +435,13 @@ static bool tok_text_is(const FTok *t, const char *s) {
     return t->len == n && memcmp(t->s, s, n) == 0;
 }
 
-static bool is_unary_context(const FTok *prev) {
+/* `prev` is the token before the operator, in an array that starts at `first`.
+   Comments between the operator and the token before them do not count. */
+static bool is_unary_context(const FTok *first, const FTok *prev) {
+    while (prev != NULL && (prev->kind == FK_LINE_COMMENT ||
+                            prev->kind == FK_BLOCK_COMMENT)) {
+        prev = prev == first ? NULL : prev - 1;
+    }
     if (prev == NULL) {
         return true;
     }
@@ -447,6 +453,7 @@ static bool is_unary_context(const FTok *prev) {
     }
     if (prev->kind == FK_WORD && (tok_text_is(prev, "return") ||
                                   tok_text_is(prev, "case") ||
+                                  tok_text_is(prev, "pub") ||
                                   tok_text_is(prev, "as"))) {
         return true;
     }
@@ -881,7 +888,7 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
             at_line_start = false;
         } else if (t->kind == FK_PUNCT &&
                    (tok_text_is(t, "!") || tok_text_is(t, "&")) &&
-                   is_unary_context(prev)) {
+                   is_unary_context(toks.items, prev)) {
             cur_unary = true;
             oline_push(&line, t->s, t->len, line.n > 0 &&
                        prev != NULL &&
@@ -894,7 +901,7 @@ bool aegir_format_buffer(const char *input, size_t len, int width,
         } else if (t->kind == FK_PUNCT &&
                    (tok_text_is(t, "-") || tok_text_is(t, "*") ||
                     tok_text_is(t, "!") || tok_text_is(t, "~")) &&
-                   (tok_text_is(t, "~") || is_unary_context(prev))) {
+                   (tok_text_is(t, "~") || is_unary_context(toks.items, prev))) {
             cur_unary = true;
             if (line.n > 0) {
                 const FTok *lp = prev;
@@ -1006,6 +1013,8 @@ typedef struct FmtConfigParse {
     int width;
 } FmtConfigParse;
 
+static void fmt_set_err(char *err, size_t cap, const char *fmt, ...)
+    AEGIR_PRINTF_FMT(3, 4);
 static void fmt_set_err(char *err, size_t cap, const char *fmt, ...) {
     va_list ap;
     if (err == NULL || cap == 0) {

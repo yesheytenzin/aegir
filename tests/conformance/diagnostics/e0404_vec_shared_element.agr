@@ -1,0 +1,16 @@
+// test: an element cannot be changed through a shared reference
+// expect-error: E0404
+// expect-error-span: 12:31-12:32
+import collections::vec;
+struct Item {
+    i64 count;
+}
+i32 main() {
+    Vec[Item] v = vec_new[Item]();
+    vec_push[Item](&mut v, Item { count: 1 });
+    match (vec_ref[Item](&v, 0)) {
+        Option::Some(it) => { it.count = 2; }
+        Option::None => { }
+    }
+    return 0;
+}

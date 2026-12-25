@@ -1,0 +1,121 @@
+--- index.html
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Welcome &lt;home&gt; - Aegir &amp; friends</title>
+</head>
+<body>
+<ul class="menu">
+<li><strong>Welcome &lt;home&gt;</strong></li>
+<li><a href="guide.html">Guide</a></li>
+</ul>
+<h1 id="welcome-to-aegir">Welcome to <em>Aegir</em></h1>
+<p>A paragraph with <strong>bold</strong>, <em>italic</em>, <em><strong>both</strong></em>, <em>under</em>, <del>gone</del> and <code>code &lt;b&gt;</code>.
+A second line.<br>
+After a hard break, a snake_case_name, 2 * 3 * 4 and *escaped*.</p>
+<p>Read the <a href="guide.html">guide</a>, its <a href="guide.html#set-up" title="Setup &quot;now&quot;"><strong>setup</strong> part</a>,
+or <a href="https://example.org/?a=1&amp;b=2">https://example.org/?a=1&amp;b=2</a>. Mail <a href="mailto:me@example.org">me</a>.</p>
+<p><img src="https://example.org/logo.png" alt="Logo of aegir"></p>
+<ul>
+<li>one</li>
+<li>two
+continued
+<ul>
+<li>nested <em>a</em></li>
+<li>nested b
+<ol>
+<li>deep</li>
+<li>deeper</li>
+</ol>
+</li>
+</ul>
+</li>
+<li><input type="checkbox" disabled checked> done</li>
+<li><input type="checkbox" disabled> not done</li>
+</ul>
+<ol start="3">
+<li>three</li>
+<li>four</li>
+</ol>
+<ul>
+<li><p>loose</p>
+</li>
+<li><p>list</p>
+<p>with a second paragraph</p>
+<pre><code class="language-c">if (a &lt; b &amp;&amp; c) { return &quot;x&quot;; }
+</code></pre>
+</li>
+</ul>
+<hr>
+<blockquote>
+<p>A quote with <strong>bold</strong>
+over two lines
+lazily continued</p>
+<ul>
+<li>and a list</li>
+</ul>
+<blockquote>
+<p>nested quote</p>
+</blockquote>
+</blockquote>
+<table>
+<thead>
+<tr><th>Name</th><th style="text-align:right">Count</th><th style="text-align:center">Note</th></tr>
+</thead>
+<tbody>
+<tr><td><code>a</code> b</td><td style="text-align:right">1</td><td style="text-align:center">x</td></tr>
+<tr><td>pipe | inside</td><td style="text-align:right">22</td><td style="text-align:center"><em>y</em></td></tr>
+</tbody>
+</table>
+<p>Last <code>code with ` tick</code> line.</p>
+</body>
+</html>
+--- guide.html
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Guide - Aegir &amp; friends</title>
+</head>
+<body>
+<ul class="menu">
+<li><a href="index.html">Welcome &lt;home&gt;</a></li>
+<li><strong>Guide</strong></li>
+</ul>
+<h1 id="guide">Guide</h1>
+<nav>
+<ul>
+<li><a href="#set-up">Set up</a>
+<ul>
+<li><a href="#on-linux">On Linux</a></li>
+<li><a href="#on-arm64">On ARM64</a>
+<ul>
+<li><a href="#details">Details</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li><a href="#use">Use</a>
+<ul>
+<li><a href="#on-linux-2">On Linux</a></li>
+</ul>
+</li>
+<li><a href="#links-in-titles">Links in titles</a></li>
+<li><a href="#n-code">Ünïcode</a></li>
+</ul>
+</nav>
+<h2 id="set-up">Set up</h2>
+<h3 id="on-linux">On Linux</h3>
+<h3 id="on-arm64">On <code>ARM64</code></h3>
+<h4 id="details">Details</h4>
+<h2 id="use">Use</h2>
+<h3 id="on-linux-2">On Linux</h3>
+<p>Back to the <a href="index.html">start</a> or <a href="#on-linux-2">Linux</a>.</p>
+<h2 id="links-in-titles"><a href="index.html">Links</a> in <strong>titles</strong></h2>
+<pre><code># not a heading
+* not a list
+</code></pre>
+<h2 id="n-code">Ünïcode</h2>
+</body>
+</html>

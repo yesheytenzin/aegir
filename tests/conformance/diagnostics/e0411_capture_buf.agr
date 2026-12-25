@@ -1,0 +1,21 @@
+// test: a closure cannot carry a buf to another thread
+// expect-error: E0411
+// expect-error-span: 15:35-15:36
+void work(fn() -> i64 f) {
+    print_i64(f());
+}
+i32 main() {
+    buf b = buf_new();
+    unchecked "one i64 slot" {
+        buf_reserve[i64](b, 4);
+        slot_store[i64](b, 0, 5);
+    }
+    fn() -> i64 f = fn() -> i64 {
+        unchecked "initialized above" {
+            return slot_load[i64](b, 0);
+        }
+    };
+    Thread t = spawn work(f);
+    join(t);
+    return 0;
+}

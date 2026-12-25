@@ -1,0 +1,134 @@
+// A map with linear lookup in the bootstrap subset. It exercises generics and raw slots in the
+// self-hosted compiler; the stdlib collections use generic destructors and slot
+// references, which are outside the subset (spec/bootstrap.md).
+
+pub struct Map[K, V] {
+    buf keys;
+    buf vals;
+    i64 len;
+    i64 cap;
+}
+
+pub Map[K, V] map_new[K, V]() {
+    return Map[K, V] {
+        keys: buf_new(),
+        vals: buf_new(),
+        len: 0,
+        cap: 0
+    };
+}
+
+pub i64 map_find_index[K, V](&Map[K, V] self, K key) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        for (i64 i = 0; i < self.len; i = i + 1) {
+            K current = slot_load[K](self.keys, i);
+            if (current == key) {
+                return i;
+            }
+        }
+        return 0 - 1;
+    }
+}
+
+pub bool map_insert[K, V](&mut Map[K, V] self, K key, V value) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        for (i64 i = 0; i < self.len; i = i + 1) {
+            K current = slot_load[K](self.keys, i);
+            if (current == key) {
+                slot_store[V](self.vals, i, value);
+                return false;
+            }
+        }
+        if (self.len == self.cap) {
+            if (self.cap > 1073741824) {
+                assert(false);
+            }
+            i64 next_cap = self.cap * 2;
+            if (next_cap < 4) {
+                next_cap = 4;
+            }
+            buf_reserve(self.keys, next_cap);
+            buf_reserve(self.vals, next_cap);
+            self.cap = next_cap;
+        }
+        slot_store[K](self.keys, self.len, key);
+        slot_store[V](self.vals, self.len, value);
+        self.len = self.len + 1;
+        return true;
+    }
+}
+
+pub Option[V] map_get[K, V](&Map[K, V] self, K key) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        i64 found = map_find_index[K, V](self, key);
+        if (found < 0) {
+            return Option[V]::None;
+        }
+        return Option[V]::Some(slot_load[V](self.vals, found));
+    }
+}
+
+pub bool map_contains[K, V](&Map[K, V] self, K key) {
+    return map_find_index[K, V](self, key) >= 0;
+}
+
+pub bool map_remove[K, V](&mut Map[K, V] self, K key) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        i64 found = 0 - 1;
+        for (i64 i = 0; i < self.len; i = i + 1) {
+            K current = slot_load[K](self.keys, i);
+            if (current == key) {
+                found = i;
+            }
+        }
+        if (found < 0) {
+            return false;
+        }
+        i64 last = self.len - 1;
+        if (found != last) {
+            K last_key = slot_load[K](self.keys, last);
+            V last_val = slot_load[V](self.vals, last);
+            slot_store[K](self.keys, found, last_key);
+            slot_store[V](self.vals, found, last_val);
+        }
+        self.len = self.len - 1;
+        return true;
+    }
+}
+
+pub Option[K] map_key_at[K, V](&Map[K, V] self, i64 index) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        if (index < 0 || index >= self.len) {
+            return Option[K]::None;
+        }
+        return Option[K]::Some(slot_load[K](self.keys, index));
+    }
+}
+
+pub Option[V] map_value_at[K, V](&Map[K, V] self, i64 index) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        if (index < 0 || index >= self.len) {
+            return Option[V]::None;
+        }
+        return Option[V]::Some(slot_load[V](self.vals, index));
+    }
+}
+
+pub i64 map_len[K, V](&Map[K, V] self) {
+    return self.len;
+}
+
+pub void map_clear[K, V](&mut Map[K, V] self) {
+    self.len = 0;
+}
+
+pub void map_free[K, V](&mut Map[K, V] self) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        unchecked "invariant: map_free is the single-owner buffer release boundary" {
+            buf_free(self.keys);
+            buf_free(self.vals);
+        }
+        self.len = 0;
+        self.cap = 0;
+    }
+}

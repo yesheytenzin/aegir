@@ -1,0 +1,11 @@
+// test: the owner cannot be freed while a borrow through a &mut view is live
+// expect-error: E0402
+// expect-error-span: 9:69-9:70
+import collections::vec;
+i32 main() {
+    Vec[i64] v = vec_new[i64]();
+    vec_push[i64](&mut v, 1);
+    &mut Vec[i64] r = &mut v;
+    match (vec_ref[i64](r, 0)) { Option::Some(p) => { vec_free[i64](&mut v); print_i64(*p); } Option::None => { } }
+    return 0;
+}

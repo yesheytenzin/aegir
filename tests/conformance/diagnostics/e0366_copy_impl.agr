@@ -1,0 +1,11 @@
+// test: Copy cannot be implemented
+// expect-error: E0366
+// expect-error-span: 7:6-7:7
+struct Res {
+    i64 id;
+}
+impl Copy for Res {
+}
+i32 main() {
+    return 0;
+}

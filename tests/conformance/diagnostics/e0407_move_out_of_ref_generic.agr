@@ -1,0 +1,14 @@
+// test: without a Copy bound a value cannot be read out of a reference
+// expect-error: E0407
+// expect-error-span: 8:12-8:13
+struct Res {
+    i64 id;
+}
+T twice[T](&T v) {
+    return *v;
+}
+i32 main() {
+    Res r = Res { id: 1 };
+    Res s = twice[Res](&r);
+    return 0;
+}

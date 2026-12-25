@@ -1,0 +1,12 @@
+// test: a function value cannot hand out the buffer of a Vec
+// expect-error: E0371
+// expect-error-span: 6:14-6:15
+import collections::vec;
+buf take(Vec[i64] v) {
+    return v.data;
+}
+i32 main() {
+    fn(Vec[i64]) -> buf f = take;
+    buf b = f(vec_new[i64]());
+    return 0;
+}

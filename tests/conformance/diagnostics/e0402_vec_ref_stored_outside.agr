@@ -1,0 +1,19 @@
+// test: an element reference copied out of a match keeps the Vec borrowed
+// expect-error: E0402
+// expect-error-span: 13:19-13:20
+import collections::vec;
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    Option[&str] keep = Option[&str]::None;
+    match (vec_ref[str](&v, 0)) {
+        Option::Some(s) => { keep = Option[&str]::Some(s); }
+        Option::None => { }
+    }
+    vec_push[str](&mut v, "b");
+    match (keep) {
+        Option::Some(s) => { print_str(*s); }
+        Option::None => { }
+    }
+    return 0;
+}

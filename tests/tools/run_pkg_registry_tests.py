@@ -321,6 +321,49 @@ def run_file_protocol_tests(td: pathlib.Path) -> None:
     check("update_recovers_after_bad_index", r.returncode == 0, r.stderr)
 
 
+def run_shared_dependency_tests(td: pathlib.Path) -> None:
+    """Many packages requiring one registry package with different ranges."""
+    base = td / "shared"
+    index = ""
+    for version, value in (("1.1.0", 11), ("1.10.0", 110), ("1.30.0", 130)):
+        reg = make_registry(base, "rlib", version, value, extra_index=index)
+        index = (reg / "index" / "rlib.toml").read_text()
+
+    def build(name: str, ranges: list[str]):
+        app = base / name
+        deps = []
+        body = []
+        for i, req in enumerate(ranges):
+            write(app / f"p{i}" / "lang.toml",
+                  f'name = "p{i}"\nversion = "1.0.0"\n\n[dependencies]\n'
+                  f'rlib = {{ registry = "file://{reg}", version = "{req}" }}\n')
+            write(app / f"p{i}" / f"m{i}.agr",
+                  f"import lib;\n\npub i32 v{i}() {{ return reg_value(); }}\n")
+            deps.append(f'p{i} = {{ path = "p{i}" }}\n')
+            body.append(f"import m{i};\n")
+        write(app / "lang.toml", f'name = "{name}"\nversion = "0.1.0"\n'
+              'entry = "main.agr"\n\n[dependencies]\n' + "".join(deps))
+        write(app / "main.agr", "".join(body) + "\ni32 main() {\n"
+              f"    print_i32(v{len(ranges) - 1}()); print_nl();\n"
+              "    return 0;\n}\n")
+        r = run([LANG, "build"], cwd=app)
+        out = ""
+        if r.returncode == 0:
+            out = run([str(app / "build/release/main")]).stdout
+        return r, out
+
+    r, out = build("many", [f">=1.0.0, <{i}.0.0" for i in range(20, 34)])
+    check("shared_dep_many_ranges", out == "130\n", r.stderr)
+    r, out = build("narrowing", ["<1.20.0", "<1.30.0", "<1.2.0"])
+    check("shared_dep_narrowing_ranges", out == "11\n", r.stderr)
+    r, out = build("conflict", [">=1.30.0", "<1.2.0"])
+    check("shared_dep_conflict", r.returncode == 1 and "E0346" in r.stderr,
+          r.stderr)
+    r, out = build("long", [f"<{i}.0.0-{'x' * 40}" for i in range(20, 30)])
+    check("shared_dep_ranges_too_long",
+          r.returncode == 1 and "too long" in r.stderr, r.stderr)
+
+
 def run_tls_auth_tests(td: pathlib.Path) -> None:
     if shutil.which("curl") is None or shutil.which("openssl") is None:
         check("tls_fixture_available", True)
@@ -451,6 +494,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="aegir-reg-") as tdname:
         td = pathlib.Path(tdname)
         run_file_protocol_tests(td)
+        run_shared_dependency_tests(td)
         run_tls_auth_tests(td)
     print(f"{PASS} passed, {FAIL} failed")
     return 0 if FAIL == 0 else 1

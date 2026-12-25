@@ -1,0 +1,16 @@
+// test: a reference into an inner Vec protects the outer one
+// expect-error: E0402
+// expect-error-span: 10:25-10:26
+import collections::vec;
+i32 main() {
+    Vec[Vec[i64]] grid = vec_new[Vec[i64]]();
+    vec_push[Vec[i64]](&mut grid, vec_new[i64]());
+    vec_push[i64](vec_at_mut[Vec[i64]](&mut grid, 0), 4);
+    Option[&i64] cell = vec_ref[i64](vec_at[Vec[i64]](&grid, 0), 0);
+    vec_clear[Vec[i64]](&mut grid);
+    match (cell) {
+        Option::Some(c) => { print_i64(*c); }
+        Option::None => { }
+    }
+    return 0;
+}

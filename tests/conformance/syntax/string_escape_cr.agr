@@ -1,0 +1,21 @@
+// test: carriage return escape in ordinary and interpolated literals
+// expect: 4
+// expect: 13
+// expect: 10
+// expect: 13
+// expect: true
+i32 main() {
+    str s = "a\r\nb";
+    print_i64(str_len(s));
+    print_nl();
+    print_i32(s[1]);
+    print_nl();
+    print_i32(s[2]);
+    print_nl();
+    str t = $"{7}\r";
+    print_i32(t[1]);
+    print_nl();
+    print_bool(str_eq(str_concat("a", "\r\n"), str_slice(s, 0, 3)));
+    print_nl();
+    return 0;
+}

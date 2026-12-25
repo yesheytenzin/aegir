@@ -11,8 +11,8 @@ geometrically (4, 8, 16, ... slots) via `buf_reserve`. Dropping the `Arena`
 buffer deterministically. No global state; not thread-safe.
 
 Stability: stable.
-Growable RAII arena of `i64` slots. Fields are public; prefer the
-functions below.
+Growable RAII arena of `i64` slots. It owns its buffer; the counters are
+read-only outside this module.
 
 Stability: stable.
 
@@ -20,8 +20,8 @@ Stability: stable.
 
 ### `struct Arena`
 
-Growable RAII arena of `i64` slots. Fields are public; prefer the
-functions below.
+Growable RAII arena of `i64` slots. It owns its buffer; the counters are
+read-only outside this module.
 
 Stability: stable.
 ```agr

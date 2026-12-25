@@ -167,6 +167,7 @@ typedef struct TypeVec {
 
 #define SEMA_MOVED_WHOLE (1u << 16)
 #define BORROW_OWNER_PENDING UINT32_MAX
+#define BORROW_SUSPENDED (UINT32_MAX - 1u) /* target of a lifted borrow */
 
 typedef struct U8Vec {
     uint8_t *items;
@@ -229,6 +230,73 @@ typedef struct InstMap {
     size_t len;
 } InstMap;
 
+/* A match whose temporary scrutinee holds references, while its arms are being
+ * checked. */
+typedef struct ActiveMatch {
+    uint32_t slot;
+    const Expr *scrutinee;
+    const struct ActiveMatch *outer;
+} ActiveMatch;
+
+/* Interned structural types by content hash; `indexed` types are in the table
+ * and later ones are added on the next lookup. */
+typedef struct TypeMap {
+    TypeId *slots; /* 0 marks an empty slot; builtin types are never stored */
+    size_t cap;
+    size_t len;
+    size_t indexed;
+} TypeMap;
+
+/* Every top-level value declaration with one name, in program order. */
+typedef struct TopDeclNode {
+    const TopItem *item;
+    struct TopDeclNode *next;
+} TopDeclNode;
+
+/* Implementations filed under 64-bit keys built from a trait or method name
+ * and the head of the target type. A bucket holds a superset of the matching
+ * implementations in declaration order; callers still run the exact match. */
+typedef struct ImplBucket {
+    uint64_t key;
+    ImplDecl **items;
+    size_t len;
+    size_t cap;
+} ImplBucket;
+
+typedef struct ImplIndex {
+    ImplBucket *slots;
+    size_t cap;
+    size_t len;
+} ImplIndex;
+
+/* Reusable per-type marks. Only touched entries are cleared, so one type
+ * query costs the types it visits and not the size of the type table. */
+typedef struct MarkSet {
+    struct MarkSet *next;
+    uint8_t *marks;
+    size_t cap;
+    TypeId *touched;
+    size_t ntouched;
+    size_t touched_cap;
+    bool incomplete; /* the walk met a type that is still being resolved */
+} MarkSet;
+
+#define TYPE_CONSTRUCTIBLE 1u
+
+/* Mutable query state shared by predicates that take a const Sema. */
+typedef struct SemaScratch {
+    MarkSet *free_marks;
+    uint16_t *type_memo; /* TM_* bits per type */
+    size_t memo_cap;
+} SemaScratch;
+
+/* Code that may run again: a loop, or a label with a backward goto up to the
+ * end of its block. */
+typedef struct CarryRegion {
+    size_t outer_slots;
+    uint32_t first_borrow;
+} CarryRegion;
+
 typedef struct Sema {
     Program *prog;
     const SourceFile *src;
@@ -241,6 +309,7 @@ typedef struct Sema {
     U8Vec ref_ext;
     TypeVec slot_scope;
     TypeVec slot_ref_scope;
+    TypeVec slot_ref_src; /* 1 + slot whose borrows a match binding shares */
     BorrowRec *borrows;
     size_t nborrows;
     size_t borrows_cap;
@@ -248,7 +317,12 @@ typedef struct Sema {
     NllBlockCtx *nll_ctx;
     bool cur_fn_has_goto;
     bool nll_collecting_local;
+    /* Field read that is only viewed through `&T` for the current call. */
+    const Expr *shared_view_field;
+    /* Control-flow stacks, saved as a block around a lambda body: loop_limits
+     * up to and including defer_top. */
     size_t loop_limits[SEMA_MAX_LOOPS];
+    size_t loop_carry[SEMA_MAX_LOOPS];
     Ident loop_labels[SEMA_MAX_LOOPS];
     uint8_t loop_has_label[SEMA_MAX_LOOPS];
     uint32_t loop_ids[SEMA_MAX_LOOPS];
@@ -256,6 +330,8 @@ typedef struct Sema {
     uint32_t loop_depth;
     size_t goto_limits[SEMA_MAX_LOOPS];
     size_t goto_top;
+    CarryRegion carry[2u * SEMA_MAX_LOOPS];
+    size_t carry_top;
     struct {
         size_t cutoff;
         size_t loop_watermark;
@@ -279,6 +355,7 @@ typedef struct Sema {
     bool const_mode;
     uint32_t const_depth;
     uint32_t unchecked_depth;
+    const Expr *scrutinee; /* `*r` here is checked by the match, not as a move */
     uint32_t ffi_ctx;
     uint32_t local_fn_ctx;
     size_t cur_mod;
@@ -287,18 +364,35 @@ typedef struct Sema {
     NameMap func_names;
     NameMap template_names;
     NameMap trait_names;
+    NameMap proto_names;
+    NameMap const_names;
+    NameMap global_names;
+    NameMap builtin_names;
+    NameMap top_decls; /* TopDeclNode lists */
+    TypeMap type_map;
+    BuiltinId builtin_ids[BI_COUNT];
+    ImplIndex impl_index;
+    SemaScratch *scratch;
+    uint8_t *type_state; /* TYPE_CONSTRUCTIBLE for scanned types */
+    size_t type_state_cap;
+    size_t types_scanned;
+    bool types_resolved; /* all declared fields and payloads are resolved */
     TraitDecl *cur_trait;
     ImplDecl *cur_impl;
     size_t assoc_depth;
     TraitDecl *builtin_send;
     TraitDecl *builtin_share;
+    TraitDecl *builtin_copy;
+    const struct ActiveMatch *active_matches;
     InstMap struct_insts;
     InstMap enum_insts;
     InstMap func_insts;
     DiagCode const_error; /* DIAG_NONE => E0352; E0358 for global initializers */
     bool in_global_init;
     bool has_spawn;
+    struct EffectCalls *effect_calls; /* records calls when set */
     bool has_drop; /* any `drop` declaration in the program */
+    bool has_box;  /* any recursive boxed aggregate in the program */
     uint32_t allow_global_borrow_init; /* UINT32_MAX unless validating a reference global */
     FunctionDecl *pending_init_fn;
     uint32_t lambda_seq;
@@ -438,15 +532,24 @@ static void *name_map_get(const NameMap *m, Ident name) {
 
 static size_t sema_module_of_offset(const Sema *s, size_t offset) {
     const SourceMap *map = s->prog->srcmap;
-    size_t i;
+    size_t lo = 0;
+    size_t hi;
     if (map == NULL || map->nmods == 0) {
         return 0;
     }
-    for (i = 0; i < map->nmods; i++) {
-        const SourceModule *m = &map->mods[i];
-        if (offset >= m->base && offset < m->base + m->src->len) {
-            return i;
+    /* Module bases ascend; find the last module starting at or before it. */
+    hi = map->nmods;
+    while (hi - lo > 1u) {
+        size_t mid = lo + (hi - lo) / 2u;
+        if (map->mods[mid].base <= offset) {
+            lo = mid;
+        } else {
+            hi = mid;
         }
+    }
+    if (offset >= map->mods[lo].base &&
+        offset < map->mods[lo].base + map->mods[lo].src->len) {
+        return lo;
     }
     return map->nmods - 1u;
 }
@@ -470,6 +573,30 @@ static bool require_visible(Sema *s, size_t decl_offset, bool is_pub,
     diag_set(s->diag, E0371, ref_off,
              "module-private declaration is not visible outside its module");
     return false;
+}
+
+/* A struct with a `pub` field is sealed: other modules may read its marked
+ * fields and nothing else, so its invariants cannot be broken from outside. */
+static bool struct_is_foreign_sealed(const Sema *s, const StructDecl *sd) {
+    return sd->is_sealed && !decl_visible_from(s, sd->name_offset, false);
+}
+
+static bool require_field_access(Sema *s, const StructDecl *sd, size_t field,
+                                 bool writes, size_t ref_off) {
+    if (!struct_is_foreign_sealed(s, sd)) {
+        return true;
+    }
+    if (!sd->fields[field].is_pub) {
+        diag_set(s->diag, E0371, ref_off,
+                 "field is private to the module that defines its struct");
+        return false;
+    }
+    if (writes) {
+        diag_set(s->diag, E0371, ref_off,
+                 "a sealed struct can only be modified in its defining module");
+        return false;
+    }
+    return true;
 }
 
 static void inst_map_grow(Sema *s, InstMap *m) {
@@ -567,6 +694,151 @@ static void *inst_map_get(const InstMap *m, const void *tmpl,
     return NULL;
 }
 
+static uint64_t hash_mix(uint64_t h, uint64_t v) {
+    h ^= v;
+    h *= UINT64_C(0x9E3779B97F4A7C15);
+    return h ^ (h >> 32);
+}
+
+/* Content hash of an interned type; UINT64_MAX for kinds that are found
+ * through declarations instead. */
+static bool type_content_hash(const TypeDef *td, uint64_t *out) {
+    uint64_t h = hash_mix(UINT64_C(0x51ED270B), (uint64_t)td->kind);
+    size_t i;
+    switch (td->kind) {
+    case TY_REF_SHARED:
+    case TY_REF_MUT:
+    case TY_SLICE_SHARED:
+    case TY_SLICE_MUT:
+    case TY_PTR:
+    case TY_PTR_MUT:
+    case TY_CHAN:
+    case TY_MUTEX:
+    case TY_ATOMIC:
+        h = hash_mix(h, td->base);
+        break;
+    case TY_ARRAY:
+        h = hash_mix(hash_mix(h, td->base), td->array_len);
+        break;
+    case TY_FN:
+    case TY_FN_PTR:
+        h = hash_mix(h, td->kind == TY_FN ? td->fn_ret : td->base);
+        for (i = 0; i < td->nfn_params; i++) {
+            h = hash_mix(h, td->fn_params[i]);
+        }
+        break;
+    case TY_CTOR:
+        h = hash_mix(h, td->ctor_arity);
+        h = hash_mix(h, td->st != NULL ? (uint64_t)(uintptr_t)td->st
+                                       : (uint64_t)(uintptr_t)td->en);
+        break;
+    default:
+        return false;
+    }
+    *out = h;
+    return true;
+}
+
+static bool type_content_equal(const TypeDef *a, const TypeDef *b) {
+    if (a->kind != b->kind) {
+        return false;
+    }
+    switch (a->kind) {
+    case TY_ARRAY:
+        return a->base == b->base && a->array_len == b->array_len;
+    case TY_FN:
+    case TY_FN_PTR:
+        return (a->kind == TY_FN ? a->fn_ret == b->fn_ret
+                                 : a->base == b->base) &&
+               a->nfn_params == b->nfn_params &&
+               (a->nfn_params == 0 ||
+                memcmp(a->fn_params, b->fn_params,
+                       a->nfn_params * sizeof(TypeId)) == 0);
+    case TY_CTOR:
+        return a->ctor_arity == b->ctor_arity && a->st == b->st &&
+               a->en == b->en;
+    default:
+        return a->base == b->base;
+    }
+}
+
+static void type_map_grow(Sema *s) {
+    TypeMap *m = &s->type_map;
+    size_t cap = m->cap == 0 ? 64u : m->cap * 2u;
+    TypeId *fresh = (TypeId *)arena_alloc(s->arena, cap * sizeof(TypeId));
+    TypeId *old = m->slots;
+    size_t old_cap = m->cap;
+    size_t i;
+    if (cap < m->cap) {
+        internal_error_fatal("type table capacity overflow");
+    }
+    memset(fresh, 0, cap * sizeof(TypeId));
+    m->slots = fresh;
+    m->cap = cap;
+    for (i = 0; i < old_cap; i++) {
+        uint64_t h = 0;
+        size_t j;
+        if (old[i] == 0u ||
+            !type_content_hash(&s->prog->types[old[i]], &h)) {
+            continue;
+        }
+        j = (size_t)h & (cap - 1u);
+        while (fresh[j] != 0u) {
+            j = (j + 1u) & (cap - 1u);
+        }
+        fresh[j] = old[i];
+    }
+}
+
+/* Finds the interned type equal to `want`, or TID_INVALID. */
+static TypeId type_map_find(Sema *s, const TypeDef *want) {
+    TypeMap *m = &s->type_map;
+    uint64_t h = 0;
+    size_t j;
+    if (m->indexed < AEGIR_BUILTIN_TYPE_COUNT) {
+        m->indexed = AEGIR_BUILTIN_TYPE_COUNT;
+    }
+    for (; m->indexed < s->prog->ntypes; m->indexed++) {
+        const TypeDef *td = &s->prog->types[m->indexed];
+        if (!type_content_hash(td, &h)) {
+            continue;
+        }
+        if ((m->len + 1u) * 2u > m->cap) {
+            type_map_grow(s);
+        }
+        j = (size_t)h & (m->cap - 1u);
+        while (m->slots[j] != 0u &&
+               !type_content_equal(&s->prog->types[m->slots[j]], td)) {
+            j = (j + 1u) & (m->cap - 1u);
+        }
+        if (m->slots[j] == 0u) {
+            m->slots[j] = (TypeId)m->indexed;
+            m->len++;
+        }
+    }
+    if (m->cap == 0 || !type_content_hash(want, &h)) {
+        return TID_INVALID;
+    }
+    j = (size_t)h & (m->cap - 1u);
+    while (m->slots[j] != 0u) {
+        if (type_content_equal(&s->prog->types[m->slots[j]], want)) {
+            return m->slots[j];
+        }
+        j = (j + 1u) & (m->cap - 1u);
+    }
+    return TID_INVALID;
+}
+
+static TypeId type_map_find_base(Sema *s, TypeKind kind, TypeId base,
+                                 uint32_t array_len) {
+    TypeDef want;
+    memset(&want, 0, sizeof(want));
+    want.kind = kind;
+    want.base = base;
+    want.array_len = array_len;
+    return type_map_find(s, &want);
+}
+
 static DiagCode const_error_code(const Sema *s) {
     return s->const_error != DIAG_NONE ? s->const_error : E0352;
 }
@@ -580,6 +852,120 @@ static const TypeDef *type_def(const Sema *s, TypeId id) {
 
 static TypeKind type_kind(const Sema *s, TypeId id) {
     return type_def(s, id)->kind;
+}
+
+static MarkSet *marks_begin(const Sema *s) {
+    MarkSet *m = s->scratch->free_marks;
+    if (m != NULL) {
+        s->scratch->free_marks = m->next;
+    } else {
+        m = (MarkSet *)calloc(1u, sizeof(MarkSet));
+        if (m == NULL) {
+            internal_error_fatal("out of memory checking types");
+        }
+    }
+    if (m->cap < s->prog->ntypes) {
+        size_t cap = s->prog->ntypes + s->prog->ntypes / 2u + 64u;
+        uint8_t *fresh = (uint8_t *)realloc(m->marks, cap);
+        if (fresh == NULL) {
+            internal_error_fatal("out of memory checking types");
+        }
+        memset(fresh + m->cap, 0, cap - m->cap);
+        m->marks = fresh;
+        m->cap = cap;
+    }
+    m->incomplete = false;
+    m->next = NULL;
+    return m;
+}
+
+static void marks_set(MarkSet *m, TypeId id, uint8_t value) {
+    if (m->marks[id] == 0u) {
+        if (m->ntouched == m->touched_cap) {
+            size_t cap = m->touched_cap == 0 ? 64u : m->touched_cap * 2u;
+            TypeId *fresh = (TypeId *)realloc(m->touched,
+                                              cap * sizeof(TypeId));
+            if (fresh == NULL) {
+                internal_error_fatal("out of memory checking types");
+            }
+            m->touched = fresh;
+            m->touched_cap = cap;
+        }
+        m->touched[m->ntouched++] = id;
+    }
+    m->marks[id] = value;
+}
+
+static void marks_end(const Sema *s, MarkSet *m) {
+    size_t i;
+    for (i = 0; i < m->ntouched; i++) {
+        m->marks[m->touched[i]] = 0u;
+    }
+    m->ntouched = 0;
+    m->next = s->scratch->free_marks;
+    s->scratch->free_marks = m;
+}
+
+static void scratch_free(SemaScratch *scratch) {
+    while (scratch->free_marks != NULL) {
+        MarkSet *m = scratch->free_marks;
+        scratch->free_marks = m->next;
+        free(m->marks);
+        free(m->touched);
+        free(m);
+    }
+    free(scratch->type_memo);
+}
+
+/* Remembered answers of reachability queries over the type graph. A type only
+ * ever gains content, so `yes` is final at once and `no` is final when the
+ * walk met no type that is still being resolved. */
+#define TM_REF 1u
+#define TM_MUT_REF 4u
+#define TM_DROP 16u
+#define TM_BOX 64u
+#define TM_STR 256u
+#define TM_YES 1u /* TM_x: known yes; TM_x << 1: known no */
+#define TM_NO 2u
+
+static uint8_t type_memo_get(const Sema *s, TypeId id, uint16_t which) {
+    const SemaScratch *sc = s->scratch;
+    if ((size_t)id >= sc->memo_cap) {
+        return 0u;
+    }
+    return (uint8_t)((sc->type_memo[id] / which) & 3u);
+}
+
+static void type_memo_put(const Sema *s, TypeId id, uint16_t which,
+                          uint8_t answer) {
+    SemaScratch *sc = s->scratch;
+    if ((size_t)id >= sc->memo_cap) {
+        size_t cap = s->prog->ntypes + s->prog->ntypes / 2u + 64u;
+        uint16_t *fresh = (uint16_t *)realloc(sc->type_memo,
+                                              cap * sizeof(uint16_t));
+        if (fresh == NULL) {
+            internal_error_fatal("out of memory checking types");
+        }
+        memset(fresh + sc->memo_cap, 0,
+               (cap - sc->memo_cap) * sizeof(uint16_t));
+        sc->type_memo = fresh;
+        sc->memo_cap = cap;
+    }
+    sc->type_memo[id] = (uint16_t)(sc->type_memo[id] |
+                                   (uint16_t)(which * answer));
+}
+
+/* Record a finished walk: the root's `yes`, or `no` for all visited types. */
+static void type_memo_finish(const Sema *s, const MarkSet *m, TypeId root,
+                             uint16_t which, bool yes) {
+    size_t i;
+    if (yes) {
+        type_memo_put(s, root, which, TM_YES);
+    } else if (!m->incomplete) {
+        for (i = 0; i < m->ntouched; i++) {
+            type_memo_put(s, m->touched[i], which, TM_NO);
+        }
+    }
 }
 
 static bool type_is_integer_id(const Sema *s, TypeId id) {
@@ -613,6 +999,26 @@ static bool type_is_slice_mut_id(const Sema *s, TypeId id) {
     return type_kind(s, id) == TY_SLICE_MUT;
 }
 
+/*
+ * True when a reference or slice variable of type `have` may be passed where a
+ * parameter expects `want`: the same type, or a mutable view reborrowed as
+ * shared for the call (§07.2).
+ */
+static bool view_arg_matches(const Sema *s, TypeId have, TypeId want) {
+    return have == want ||
+           (typekind_is_shared_reborrow(type_kind(s, have),
+                                        type_kind(s, want)) &&
+            s->prog->types[have].base == s->prog->types[want].base);
+}
+
+static void set_real(Expr *e, TypeId t);
+
+/* Record the parameter type of a checked view argument and its reborrow. */
+static void set_view_arg(Expr *arg, TypeId have, TypeId want) {
+    arg->shared_view = have == want ? 0u : (uint32_t)want;
+    set_real(arg, want);
+}
+
 static bool type_is_ptr_id(const Sema *s, TypeId id) {
     TypeKind k = type_kind(s, id);
     return k == TY_PTR || k == TY_PTR_MUT;
@@ -627,7 +1033,7 @@ static bool type_is_fn_ptr_id(const Sema *s, TypeId id) {
 }
 
 static bool type_needs_ffi_unchecked_depth(const Sema *s, TypeId id,
-                                           uint8_t *visiting) {
+                                           MarkSet *visiting) {
     TypeKind k;
     const TypeDef *td;
     size_t i;
@@ -644,18 +1050,16 @@ static bool type_needs_ffi_unchecked_depth(const Sema *s, TypeId id,
     if (k == TY_STRUCT) {
         const StructDecl *sd = td->st;
         if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL) ||
-            visiting[id] != 0u) {
+            visiting->marks[id] != 0u) {
             return false;
         }
-        visiting[id] = 1u;
+        marks_set(visiting, id, 1u);
         for (i = 0; i < sd->nfields; i++) {
             if (type_needs_ffi_unchecked_depth(
                     s, sd->fields[i].type.resolved, visiting)) {
-                visiting[id] = 0u;
                 return true;
             }
         }
-        visiting[id] = 0u;
         return false;
     }
     if (k == TY_ARRAY) {
@@ -665,18 +1069,15 @@ static bool type_needs_ffi_unchecked_depth(const Sema *s, TypeId id,
 }
 
 static bool type_needs_ffi_unchecked(const Sema *s, TypeId id) {
-    uint8_t *visiting;
+    MarkSet *visiting;
     bool out;
     if (s == NULL || s->prog == NULL || id == TID_INVALID ||
         (size_t)id >= s->prog->ntypes) {
         return false;
     }
-    visiting = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
-    if (visiting == NULL) {
-        internal_error_fatal("out of memory checking FFI types");
-    }
+    visiting = marks_begin(s);
     out = type_needs_ffi_unchecked_depth(s, id, visiting);
-    free(visiting);
+    marks_end(s, visiting);
     return out;
 }
 
@@ -684,9 +1085,10 @@ static bool type_is_fn_id(const Sema *s, TypeId id) {
     return type_kind(s, id) == TY_FN;
 }
 
+/* Function values are Send, so a closure cannot carry a buf, which is not. */
 static bool type_is_capture_ok(const Sema *s, TypeId id) {
     TypeKind k = type_kind(s, id);
-    return typekind_is_copy_value(k) || k == TY_FN;
+    return (typekind_is_copy_value(k) && k != TY_BUF) || k == TY_FN;
 }
 
 static bool type_is_fn_param_ok(const Sema *s, TypeId id) {
@@ -759,6 +1161,310 @@ static bool sema_defer_check_ref(Sema *s, uint32_t slot, TypeId ty,
     return false;
 }
 
+/* ------------------------------------------------------------------ */
+/* Implementation index                                               */
+/* ------------------------------------------------------------------ */
+
+typedef enum ImplKeyKind {
+    IK_TRAIT = 1,       /* trait, target head, first trait argument head */
+    IK_TRAIT_ALL,       /* trait */
+    IK_INHERENT,        /* method name, target head */
+    IK_INHERENT_ALL,    /* method name */
+    IK_TRAIT_METHOD,    /* method name, target head */
+    IK_ASSOC,           /* associated type name, target head */
+    IK_MARKER           /* target head of a Send/Share implementation */
+} ImplKeyKind;
+
+/* Head of a type that a type parameter can stand for. */
+#define HEAD_ANY UINT64_C(1)
+#define HEAD_NONE UINT64_C(2)
+
+#define IMPL_ITER_MAX 4u
+
+/* Merges buckets in declaration order. */
+typedef struct ImplIter {
+    const ImplBucket *lists[IMPL_ITER_MAX];
+    size_t pos[IMPL_ITER_MAX];
+    size_t n;
+} ImplIter;
+
+static int generic_param_index(GenericParamDecl *params, size_t n,
+                               Ident name);
+static bool type_decl_lookup(const Sema *s, Ident name, StructDecl **out_s,
+                             EnumDecl **out_e, bool *out_is_struct);
+
+static uint64_t head_of_decl(const void *decl) {
+    return hash_mix(UINT64_C(0xDEC1), (uint64_t)(uintptr_t)decl);
+}
+
+static uint64_t head_of_builtin(TypeId id) {
+    return hash_mix(UINT64_C(0xB171), (uint64_t)id);
+}
+
+/* Outermost shape of a written type; HEAD_ANY when a type parameter or a form
+ * the index does not model decides it. */
+static uint64_t head_of_typeref(const Sema *s, const ImplDecl *impl,
+                                const TypeRef *tr) {
+    uint64_t head;
+    if (tr->is_projection || tr->is_slice || tr->is_ptr || tr->is_fn ||
+        (tr->is_ref && tr->is_array)) {
+        return HEAD_ANY;
+    }
+    if (tr->is_named) {
+        StructDecl *sd = NULL;
+        EnumDecl *ed = NULL;
+        bool is_struct = false;
+        if (generic_param_index(impl->type_params, impl->ntype_params,
+                                tr->name) >= 0) {
+            return HEAD_ANY;
+        }
+        if (ident_eq_cstr(tr->name, "Thread", 6)) {
+            head = head_of_builtin(TID_THREAD);
+        } else if (ident_eq_cstr(tr->name, "buf", 3)) {
+            head = head_of_builtin(TID_BUF);
+        } else if (type_decl_lookup(s, tr->name, &sd, &ed, &is_struct)) {
+            head = head_of_decl(is_struct ? (const void *)sd
+                                          : (const void *)ed);
+        } else {
+            return HEAD_ANY;
+        }
+    } else if (tr->ntype_args != 0) {
+        return HEAD_ANY;
+    } else {
+        head = head_of_builtin((TypeId)tr->builtin);
+    }
+    if (tr->is_ref) {
+        head = hash_mix(head, tr->ref_mut ? (uint64_t)TY_REF_MUT
+                                          : (uint64_t)TY_REF_SHARED);
+    } else if (tr->is_array) {
+        head = hash_mix(hash_mix(head, (uint64_t)TY_ARRAY), tr->array_len);
+    }
+    return head;
+}
+
+static uint64_t head_of_type(const Sema *s, TypeId id) {
+    const TypeDef *td;
+    if ((size_t)id >= s->prog->ntypes) {
+        return HEAD_NONE;
+    }
+    if (id < AEGIR_BUILTIN_TYPE_COUNT) {
+        return head_of_builtin(id);
+    }
+    td = &s->prog->types[id];
+    switch (td->kind) {
+    case TY_STRUCT:
+        return td->st == NULL ? HEAD_NONE
+                              : head_of_decl(td->st->origin != NULL
+                                                 ? td->st->origin : td->st);
+    case TY_ENUM:
+        return td->en == NULL ? HEAD_NONE
+                              : head_of_decl(td->en->origin != NULL
+                                                 ? td->en->origin : td->en);
+    case TY_CTOR:
+        return head_of_decl(td->st != NULL ? (const void *)td->st
+                                           : (const void *)td->en);
+    case TY_REF_SHARED:
+    case TY_REF_MUT:
+        return hash_mix(head_of_type(s, td->base), (uint64_t)td->kind);
+    case TY_ARRAY:
+        return hash_mix(hash_mix(head_of_type(s, td->base),
+                                 (uint64_t)TY_ARRAY),
+                        td->array_len);
+    default:
+        return HEAD_NONE;
+    }
+}
+
+static uint64_t impl_key(ImplKeyKind kind, uint64_t subject, uint64_t head,
+                         uint64_t arg) {
+    uint64_t h = hash_mix(hash_mix((uint64_t)kind, subject), head);
+    h = hash_mix(h, arg);
+    return h == 0u ? 1u : h;
+}
+
+static ImplBucket *impl_bucket_slot(const ImplIndex *ix, uint64_t key) {
+    size_t i = (size_t)key & (ix->cap - 1u);
+    while (ix->slots[i].key != 0u && ix->slots[i].key != key) {
+        i = (i + 1u) & (ix->cap - 1u);
+    }
+    return &ix->slots[i];
+}
+
+static void impl_index_add(Sema *s, uint64_t key, ImplDecl *impl) {
+    ImplIndex *ix = &s->impl_index;
+    ImplBucket *b;
+    if ((ix->len + 1u) * 2u > ix->cap) {
+        ImplIndex grown;
+        size_t i;
+        grown.cap = ix->cap == 0 ? 64u : ix->cap * 2u;
+        grown.len = ix->len;
+        grown.slots = (ImplBucket *)arena_alloc(
+            s->arena, grown.cap * sizeof(ImplBucket));
+        memset(grown.slots, 0, grown.cap * sizeof(ImplBucket));
+        for (i = 0; i < ix->cap; i++) {
+            if (ix->slots[i].key != 0u) {
+                *impl_bucket_slot(&grown, ix->slots[i].key) = ix->slots[i];
+            }
+        }
+        *ix = grown;
+    }
+    b = impl_bucket_slot(ix, key);
+    if (b->key == 0u) {
+        b->key = key;
+        ix->len++;
+    }
+    if (b->len > 0 && b->items[b->len - 1u] == impl) {
+        return;
+    }
+    if (b->len == b->cap) {
+        size_t cap = b->cap == 0 ? 2u : b->cap * 2u;
+        b->items = (ImplDecl **)arena_grow(s->arena, b->items, b->len, cap,
+                                           sizeof(ImplDecl *));
+        b->cap = cap;
+    }
+    b->items[b->len++] = impl;
+}
+
+static uint64_t ptr_key(const void *p) {
+    return (uint64_t)(uintptr_t)p;
+}
+
+static uint64_t impl_arg_head(const Sema *s, const ImplDecl *impl) {
+    return impl->ntrait_args == 0
+               ? HEAD_ANY : head_of_typeref(s, impl, &impl->trait_args[0]);
+}
+
+/* File an implementation once its trait is known. */
+static void impl_index_trait(Sema *s, ImplDecl *impl) {
+    const TraitDecl *td = impl->trait;
+    uint64_t head = head_of_typeref(s, impl, &impl->target);
+    size_t i;
+    impl_index_add(s, impl_key(IK_TRAIT, ptr_key(td), head,
+                               impl_arg_head(s, impl)), impl);
+    impl_index_add(s, impl_key(IK_TRAIT_ALL, ptr_key(td), 0, 0), impl);
+    for (i = 0; i < td->nmethods; i++) {
+        impl_index_add(s, impl_key(IK_TRAIT_METHOD,
+                                   ident_hash(td->methods[i]->name), head, 0),
+                       impl);
+    }
+    for (i = 0; i < impl->nassoc_bindings; i++) {
+        impl_index_add(s, impl_key(IK_ASSOC,
+                                   ident_hash(impl->assoc_bindings[i].name),
+                                   head, 0),
+                       impl);
+    }
+}
+
+static void impl_index_inherent(Sema *s, ImplDecl *impl) {
+    uint64_t head = head_of_typeref(s, impl, &impl->target);
+    size_t i;
+    for (i = 0; i < impl->nmethods; i++) {
+        uint64_t name = ident_hash(impl->methods[i]->name);
+        impl_index_add(s, impl_key(IK_INHERENT, name, head, 0), impl);
+        impl_index_add(s, impl_key(IK_INHERENT_ALL, name, 0, 0), impl);
+    }
+}
+
+static void impl_iter_add(const Sema *s, ImplIter *it, uint64_t key) {
+    const ImplBucket *b;
+    if (s->impl_index.cap == 0) {
+        return;
+    }
+    b = impl_bucket_slot(&s->impl_index, key);
+    if (b->key != 0u && b->len > 0) {
+        it->lists[it->n] = b;
+        it->pos[it->n] = 0;
+        it->n++;
+    }
+}
+
+static ImplDecl *impl_iter_next(ImplIter *it) {
+    ImplDecl *best = NULL;
+    size_t i;
+    for (i = 0; i < it->n; i++) {
+        if (it->pos[i] < it->lists[i]->len) {
+            ImplDecl *cand = it->lists[i]->items[it->pos[i]];
+            if (best == NULL || cand->index < best->index) {
+                best = cand;
+            }
+        }
+    }
+    for (i = 0; best != NULL && i < it->n; i++) {
+        if (it->pos[i] < it->lists[i]->len &&
+            it->lists[i]->items[it->pos[i]] == best) {
+            it->pos[i]++;
+        }
+    }
+    return best;
+}
+
+/* Implementations found by a name or trait whose target can match `head`. */
+static void impl_iter_head(const Sema *s, ImplIter *it, ImplKeyKind kind,
+                           uint64_t subject, uint64_t head) {
+    it->n = 0;
+    impl_iter_add(s, it, impl_key(kind, subject, head, 0));
+    impl_iter_add(s, it, impl_key(kind, subject, HEAD_ANY, 0));
+}
+
+static void impl_iter_marker(const Sema *s, ImplIter *it, TypeId ty) {
+    impl_iter_head(s, it, IK_MARKER, 0, head_of_type(s, ty));
+}
+
+static void impl_iter_method(const Sema *s, ImplIter *it, bool inherent,
+                             Ident method, TypeId ty) {
+    impl_iter_head(s, it, inherent ? IK_INHERENT : IK_TRAIT_METHOD,
+                   ident_hash(method), head_of_type(s, ty));
+    if (!inherent && type_kind(s, ty) == TY_REF_SHARED) {
+        /* A `&Self` method is found through the referent's type. */
+        impl_iter_add(s, it, impl_key(IK_TRAIT_METHOD, ident_hash(method),
+                                      head_of_type(s, type_def(s, ty)->base),
+                                      0));
+    }
+}
+
+static void impl_iter_trait_heads(const Sema *s, ImplIter *it,
+                                  const TraitDecl *td, uint64_t head,
+                                  uint64_t arg) {
+    uint64_t subject = ptr_key(td);
+    it->n = 0;
+    if (head == HEAD_ANY || (arg == HEAD_ANY && td->ntype_params > 0)) {
+        impl_iter_add(s, it, impl_key(IK_TRAIT_ALL, subject, 0, 0));
+        return;
+    }
+    impl_iter_add(s, it, impl_key(IK_TRAIT, subject, head, arg));
+    impl_iter_add(s, it, impl_key(IK_TRAIT, subject, HEAD_ANY, arg));
+    if (arg != HEAD_ANY) {
+        impl_iter_add(s, it, impl_key(IK_TRAIT, subject, head, HEAD_ANY));
+        impl_iter_add(s, it, impl_key(IK_TRAIT, subject, HEAD_ANY, HEAD_ANY));
+    }
+}
+
+/* Implementations of `td` that can match a concrete type and arguments. */
+static void impl_iter_trait(const Sema *s, ImplIter *it, const TraitDecl *td,
+                            TypeId ty, const TypeId *args, size_t nargs) {
+    impl_iter_trait_heads(s, it, td, head_of_type(s, ty),
+                          nargs == 0 ? HEAD_ANY : head_of_type(s, args[0]));
+}
+
+/* Implementations of `td` whose target can overlap `impl`'s. */
+static void impl_iter_trait_tr(const Sema *s, ImplIter *it,
+                               const TraitDecl *td, const ImplDecl *impl) {
+    impl_iter_trait_heads(s, it, td, head_of_typeref(s, impl, &impl->target),
+                          impl_arg_head(s, impl));
+}
+
+static void impl_iter_inherent_tr(const Sema *s, ImplIter *it, Ident method,
+                                  const ImplDecl *impl) {
+    uint64_t head = head_of_typeref(s, impl, &impl->target);
+    if (head == HEAD_ANY) {
+        it->n = 0;
+        impl_iter_add(s, it, impl_key(IK_INHERENT_ALL, ident_hash(method),
+                                      0, 0));
+        return;
+    }
+    impl_iter_head(s, it, IK_INHERENT, ident_hash(method), head);
+}
+
 static TraitDecl *trait_lookup_name(const Sema *s, Ident name);
 static bool match_impl_target_concrete(const Sema *s, const ImplDecl *impl,
                                        TypeId ty, TypeId *bindings);
@@ -816,14 +1522,15 @@ static bool marker_impl_matches(const Sema *s, const ImplDecl *impl,
 
 static bool marker_explicit_state(const Sema *s, TypeId ty, bool want_share,
                                   bool *out_pos, bool *out_neg) {
-    size_t i;
+    ImplIter it;
+    ImplDecl *impl;
     *out_pos = false;
     *out_neg = false;
     if (s == NULL || s->prog == NULL) {
         return false;
     }
-    for (i = 0; i < s->prog->nimpls; i++) {
-        ImplDecl *impl = s->prog->impls[i];
+    impl_iter_marker(s, &it, ty);
+    while ((impl = impl_iter_next(&it)) != NULL) {
         bool pos = false;
         bool neg = false;
         bool is_share_trait;
@@ -836,7 +1543,8 @@ static bool marker_explicit_state(const Sema *s, TypeId ty, bool want_share,
                 *out_neg = true;
             }
         } else if (pos) {
-            if (!is_share_trait || want_share) {
+            /* Share implies Send, not the other way round. */
+            if (is_share_trait || !want_share) {
                 *out_pos = true;
             }
         }
@@ -845,7 +1553,7 @@ static bool marker_explicit_state(const Sema *s, TypeId ty, bool want_share,
 }
 
 static bool type_is_send_id_depth(const Sema *s, TypeId id,
-                                  uint8_t *visiting, size_t depth) {
+                                  MarkSet *visiting, size_t depth) {
     TypeKind k;
     size_t i;
     bool pos = false;
@@ -853,107 +1561,105 @@ static bool type_is_send_id_depth(const Sema *s, TypeId id,
     if (depth > 128u || id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
         return false;
     }
-    if (visiting[id] == 1u) {
+    if (visiting->marks[id] == 1u) {
         return true;
     }
-    if (visiting[id] == 2u) {
+    if (visiting->marks[id] == 2u) {
         return true;
     }
-    if (visiting[id] == 3u) {
+    if (visiting->marks[id] == 3u) {
         return false;
     }
-    visiting[id] = 1u;
+    marks_set(visiting, id, 1u);
     (void)marker_explicit_state(s, id, false, &pos, &neg);
     if (neg) {
-        visiting[id] = 3u;
+        marks_set(visiting, id, 3u);
         return false;
     }
     if (pos) {
-        visiting[id] = 2u;
+        marks_set(visiting, id, 2u);
         return true;
     }
     k = type_kind(s, id);
     if (k == TY_THREAD || k == TY_REF_SHARED || k == TY_REF_MUT ||
         k == TY_VOID || k == TY_BUF || k == TY_SLICE_SHARED ||
         k == TY_SLICE_MUT || k == TY_PTR || k == TY_PTR_MUT) {
-        visiting[id] = 3u;
+        marks_set(visiting, id, 3u);
         return false;
     }
     if (k == TY_ARRAY) {
         bool ok = type_is_send_id_depth(s, type_def(s, id)->base, visiting,
                                         depth + 1u);
-        visiting[id] = ok ? 2u : 3u;
+        marks_set(visiting, id, ok ? 2u : 3u);
         return ok;
     }
     if (k == TY_STRUCT) {
         const StructDecl *sd = type_def(s, id)->st;
         if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL)) {
-            visiting[id] = 3u;
+            marks_set(visiting, id, 3u);
             return false;
         }
         for (i = 0; i < sd->nfields; i++) {
             if (!type_is_send_id_depth(s, sd->fields[i].type.resolved,
                                        visiting, depth + 1u)) {
-                visiting[id] = 3u;
+                marks_set(visiting, id, 3u);
                 return false;
             }
         }
-        visiting[id] = 2u;
+        marks_set(visiting, id, 2u);
         return true;
     }
     if (k == TY_ENUM) {
         const EnumDecl *ed = type_def(s, id)->en;
         if (ed == NULL || (ed->nvariants > 0 && ed->variants == NULL)) {
-            visiting[id] = 3u;
+            marks_set(visiting, id, 3u);
             return false;
         }
         for (i = 0; i < ed->nvariants; i++) {
             size_t pi;
             if (ed->variants[i].npayload > 0 &&
                 ed->variants[i].payload == NULL) {
-                visiting[id] = 3u;
+                marks_set(visiting, id, 3u);
                 return false;
             }
             for (pi = 0; pi < ed->variants[i].npayload; pi++) {
                 if (!type_is_send_id_depth(
                         s, ed->variants[i].payload[pi].resolved, visiting,
                         depth + 1u)) {
-                    visiting[id] = 3u;
+                    marks_set(visiting, id, 3u);
                     return false;
                 }
             }
         }
-        visiting[id] = 2u;
+        marks_set(visiting, id, 2u);
         return true;
     }
     {
         bool ok = typekind_is_copy_value(k) || k == TY_FN;
-        visiting[id] = ok ? 2u : 3u;
+        marks_set(visiting, id, ok ? 2u : 3u);
         return ok;
     }
 }
 
 static bool type_is_send_id(const Sema *s, TypeId id) {
-    uint8_t *visiting;
+    MarkSet *visiting;
     bool ok;
     if (s == NULL || s->prog == NULL ||
         (size_t)id >= s->prog->ntypes) {
         return false;
     }
-    visiting = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
-    if (visiting == NULL) {
-        internal_error_fatal("out of memory checking Send type");
-    }
+    visiting = marks_begin(s);
     ok = type_is_send_id_depth(s, id, visiting, 0);
-    free(visiting);
+    marks_end(s, visiting);
     return ok;
 }
 
 static bool type_contains_ref_depth(const Sema *s, TypeId id,
-                                   bool want_mut, uint8_t *visiting) {
+                                   bool want_mut, MarkSet *visiting) {
     const TypeDef *td;
     size_t i;
     if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        visiting->incomplete = true;
         return false;
     }
     td = &s->prog->types[id];
@@ -963,62 +1669,79 @@ static bool type_contains_ref_depth(const Sema *s, TypeId id,
     if (td->kind == TY_ARRAY) {
         return type_contains_ref_depth(s, td->base, want_mut, visiting);
     }
-    if (visiting[id] != 0u) {
+    if (td->kind != TY_STRUCT && td->kind != TY_ENUM) {
         return false;
     }
-    visiting[id] = 1u;
+    if (visiting->marks[id] != 0u) {
+        return false;
+    }
+    switch (type_memo_get(s, id, want_mut ? TM_MUT_REF : TM_REF)) {
+    case TM_YES:
+        return true;
+    case TM_NO:
+        return false;
+    default:
+        break;
+    }
+    marks_set(visiting, id, 1u);
     if (td->kind == TY_STRUCT) {
         const StructDecl *sd = td->st;
         if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL)) {
-            visiting[id] = 0u;
+            visiting->incomplete = true;
             return false;
         }
         for (i = 0; i < sd->nfields; i++) {
             if (type_contains_ref_depth(s, sd->fields[i].type.resolved,
                                         want_mut, visiting)) {
-                visiting[id] = 0u;
                 return true;
             }
         }
     } else if (td->kind == TY_ENUM) {
         const EnumDecl *ed = td->en;
         if (ed == NULL || (ed->nvariants > 0 && ed->variants == NULL)) {
-            visiting[id] = 0u;
+            visiting->incomplete = true;
             return false;
         }
         for (i = 0; i < ed->nvariants; i++) {
             size_t pi;
             if (ed->variants[i].npayload > 0 &&
                 ed->variants[i].payload == NULL) {
+                visiting->incomplete = true;
                 continue;
             }
             for (pi = 0; pi < ed->variants[i].npayload; pi++) {
                 if (type_contains_ref_depth(
                         s, ed->variants[i].payload[pi].resolved, want_mut,
                         visiting)) {
-                    visiting[id] = 0u;
                     return true;
                 }
             }
         }
     }
-    visiting[id] = 0u;
     return false;
 }
 
 static bool type_contains_ref_any(const Sema *s, TypeId id, bool want_mut) {
-    uint8_t *visiting;
+    MarkSet *visiting;
     bool out;
     if (s == NULL || s->prog == NULL || id == TID_INVALID ||
         (size_t)id >= s->prog->ntypes) {
         return false;
     }
-    visiting = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
-    if (visiting == NULL) {
-        internal_error_fatal("out of memory checking reference types");
+    switch (s->prog->types[id].kind) {
+    case TY_REF_SHARED:
+    case TY_REF_MUT:
+    case TY_STRUCT:
+    case TY_ENUM:
+    case TY_ARRAY:
+        break;
+    default:
+        return false;
     }
+    visiting = marks_begin(s);
     out = type_contains_ref_depth(s, id, want_mut, visiting);
-    free(visiting);
+    type_memo_finish(s, visiting, id, want_mut ? TM_MUT_REF : TM_REF, out);
+    marks_end(s, visiting);
     return out;
 }
 
@@ -1031,7 +1754,7 @@ static bool type_contains_mut_ref(const Sema *s, TypeId id) {
 }
 
 static bool type_is_share_id_depth(const Sema *s, TypeId id,
-                                   uint8_t *visiting, size_t depth) {
+                                   MarkSet *visiting, size_t depth) {
     TypeKind k;
     size_t i;
     bool pos = false;
@@ -1039,99 +1762,96 @@ static bool type_is_share_id_depth(const Sema *s, TypeId id,
     if (depth > 128u || id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
         return false;
     }
-    if (visiting[id] == 1u) {
+    if (visiting->marks[id] == 1u) {
         return true;
     }
-    if (visiting[id] == 2u) {
+    if (visiting->marks[id] == 2u) {
         return true;
     }
-    if (visiting[id] == 3u) {
+    if (visiting->marks[id] == 3u) {
         return false;
     }
-    visiting[id] = 1u;
+    marks_set(visiting, id, 1u);
     (void)marker_explicit_state(s, id, true, &pos, &neg);
     if (neg) {
-        visiting[id] = 3u;
+        marks_set(visiting, id, 3u);
         return false;
     }
     if (pos) {
-        visiting[id] = 2u;
+        marks_set(visiting, id, 2u);
         return true;
     }
     k = type_kind(s, id);
     if (k == TY_THREAD || k == TY_REF_SHARED || k == TY_REF_MUT ||
         k == TY_VOID || k == TY_BUF || k == TY_SLICE_SHARED ||
         k == TY_SLICE_MUT || k == TY_PTR || k == TY_PTR_MUT) {
-        visiting[id] = 3u;
+        marks_set(visiting, id, 3u);
         return false;
     }
     if (k == TY_ARRAY) {
         bool ok = type_is_share_id_depth(s, type_def(s, id)->base, visiting,
                                          depth + 1u);
-        visiting[id] = ok ? 2u : 3u;
+        marks_set(visiting, id, ok ? 2u : 3u);
         return ok;
     }
     if (k == TY_STRUCT) {
         const StructDecl *sd = type_def(s, id)->st;
         if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL)) {
-            visiting[id] = 3u;
+            marks_set(visiting, id, 3u);
             return false;
         }
         for (i = 0; i < sd->nfields; i++) {
             if (!type_is_share_id_depth(s, sd->fields[i].type.resolved,
                                         visiting, depth + 1u)) {
-                visiting[id] = 3u;
+                marks_set(visiting, id, 3u);
                 return false;
             }
         }
-        visiting[id] = 2u;
+        marks_set(visiting, id, 2u);
         return true;
     }
     if (k == TY_ENUM) {
         const EnumDecl *ed = type_def(s, id)->en;
         if (ed == NULL || (ed->nvariants > 0 && ed->variants == NULL)) {
-            visiting[id] = 3u;
+            marks_set(visiting, id, 3u);
             return false;
         }
         for (i = 0; i < ed->nvariants; i++) {
             size_t pi;
             if (ed->variants[i].npayload > 0 &&
                 ed->variants[i].payload == NULL) {
-                visiting[id] = 3u;
+                marks_set(visiting, id, 3u);
                 return false;
             }
             for (pi = 0; pi < ed->variants[i].npayload; pi++) {
                 if (!type_is_share_id_depth(
                         s, ed->variants[i].payload[pi].resolved, visiting,
                         depth + 1u)) {
-                    visiting[id] = 3u;
+                    marks_set(visiting, id, 3u);
                     return false;
                 }
             }
         }
-        visiting[id] = 2u;
+        marks_set(visiting, id, 2u);
         return true;
     }
     {
         bool ok = typekind_is_copy_value(k) || k == TY_FN;
-        visiting[id] = ok ? 2u : 3u;
+        marks_set(visiting, id, ok ? 2u : 3u);
         return ok;
     }
 }
 
 static bool type_is_share_id(const Sema *s, TypeId id) {
-    uint8_t *visiting;
+    MarkSet *visiting;
     bool ok;
     if (s == NULL || s->prog == NULL ||
         (size_t)id >= s->prog->ntypes) {
         return false;
     }
-    visiting = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
-    if (visiting == NULL) {
-        internal_error_fatal("out of memory checking Share type");
-    }
+    visiting = marks_begin(s);
     ok = type_is_share_id_depth(s, id, visiting, 0);
-    free(visiting);
+    marks_end(s, visiting);
     return ok;
 }
 
@@ -1234,7 +1954,7 @@ static bool type_is_result_like_enum(const Sema *s, TypeId id,
 }
 
 static bool type_reaches_id(const Sema *s, TypeId from, TypeId target,
-                            uint8_t *seen) {
+                            MarkSet *seen) {
     const TypeDef *td;
     size_t i;
     if (from == TID_INVALID || (size_t)from >= s->prog->ntypes) {
@@ -1243,10 +1963,10 @@ static bool type_reaches_id(const Sema *s, TypeId from, TypeId target,
     if (from == target) {
         return true;
     }
-    if (seen[from] != 0u) {
+    if (seen->marks[from] != 0u) {
         return false;
     }
-    seen[from] = 1u;
+    marks_set(seen, from, 1u);
     td = &s->prog->types[from];
     if (td->kind == TY_STRUCT) {
         const StructDecl *sd = td->st;
@@ -1284,192 +2004,340 @@ static bool type_reaches_id(const Sema *s, TypeId from, TypeId target,
     return false;
 }
 
-static bool type_kind_is_constructible_base(TypeKind k) {
-    return typekind_is_copy_value(k) || k == TY_REF_SHARED ||
-           k == TY_REF_MUT || k == TY_FN_PTR || k == TY_FN;
-}
+/* ------------------------------------------------------------------ */
+/* Aggregate constructibility and cycles                              */
+/* ------------------------------------------------------------------ */
 
-/* Least fixed point of finite-value constructibility. A recursive aggregate
- * SCC is accepted only when it has a finite construction base (a non-recursive
- * enum variant such as Option::None); otherwise it has infinite construction
- * depth and is E0328. */
-static void compute_type_inhabited(const Sema *s, uint8_t *inhabited) {
-    size_t i;
-    size_t iter;
-    bool changed = true;
-    for (i = 0; i < s->prog->ntypes; i++) {
-        const TypeDef *td = &s->prog->types[i];
-        if (td->kind == TY_ARRAY) {
-            if ((size_t)td->base < s->prog->ntypes &&
-                s->prog->types[td->base].kind != TY_VOID) {
-                inhabited[i] = 1u;
-            }
-        } else if (td->kind == TY_STRUCT || td->kind == TY_ENUM) {
-            inhabited[i] = 0u;
-        } else {
-            inhabited[i] = type_kind_is_constructible_base(td->kind) ? 1u : 0u;
-        }
-    }
-    for (iter = 0; iter <= s->prog->ntypes && changed; iter++) {
-        changed = false;
-        for (i = 0; i < s->prog->ntypes; i++) {
-            const TypeDef *td = &s->prog->types[i];
-            if (inhabited[i] != 0u) {
-                continue;
-            }
-            if (td->kind == TY_STRUCT) {
-                const StructDecl *sd = td->st;
-                size_t fi;
-                bool all = true;
-                if (sd == NULL ||
-                    (sd->nfields > 0 && sd->fields == NULL)) {
-                    continue;
-                }
-                for (fi = 0; fi < sd->nfields; fi++) {
-                    TypeId ft = sd->fields[fi].type.resolved;
-                    if (ft == TID_INVALID || (size_t)ft >= s->prog->ntypes ||
-                        inhabited[ft] == 0u) {
-                        all = false;
-                        break;
-                    }
-                }
-                if (all) {
-                    inhabited[i] = 1u;
-                    changed = true;
-                }
-            } else if (td->kind == TY_ENUM) {
-                const EnumDecl *ed = td->en;
-                size_t vi;
-                bool any = false;
-                if (ed == NULL ||
-                    (ed->nvariants > 0 && ed->variants == NULL)) {
-                    continue;
-                }
-                for (vi = 0; vi < ed->nvariants && !any; vi++) {
-                    size_t pi;
-                    bool all = true;
-                    if (ed->variants[vi].npayload > 0 &&
-                        ed->variants[vi].payload == NULL) {
-                        continue;
-                    }
-                    for (pi = 0; pi < ed->variants[vi].npayload; pi++) {
-                        TypeId pt =
-                            ed->variants[vi].payload[pi].resolved;
-                        if (pt == TID_INVALID ||
-                            (size_t)pt >= s->prog->ntypes ||
-                            inhabited[pt] == 0u) {
-                            all = false;
-                            break;
-                        }
-                    }
-                    if (all) {
-                        any = true;
-                    }
-                }
-                if (any) {
-                    inhabited[i] = 1u;
-                    changed = true;
-                }
-            }
-        }
-    }
-}
+/* One node on the traversal stack of the aggregate graph. `part`/`sub` walk
+ * the fields of a struct, the payloads of an enum, or an array element. */
+typedef struct TypeVisit {
+    TypeId id;
+    size_t part;
+    size_t sub;
+} TypeVisit;
 
-static bool check_aggregate_cycles(Sema *s) {
-    uint8_t *inhabited;
-    uint8_t *seen;
-    size_t i;
-    if (s->prog->ntypes == 0) {
+/* Work arrays cover the types added since the last scan, indexed by
+ * `id - base`; every earlier type is final. */
+typedef struct TypeScan {
+    TypeId base;
+    uint32_t *order; /* discovery number; 0 = not visited */
+    uint32_t *low;
+    uint8_t *flags; /* TS_* */
+    TypeVisit *visits; /* depth-first path */
+    size_t nvisits;
+    TypeId *pending; /* visited types whose component is still open */
+    size_t npending;
+    uint32_t next;
+    TypeId bad; /* smallest type that can never be constructed */
+} TypeScan;
+
+#define TS_PENDING 1u
+#define TS_INHABITED 2u
+#define TS_OPEN 4u /* contains a type that never resolved */
+#define TS_SELF 8u /* contains itself directly */
+
+/* Next type contained by value; false when all parts were returned. Contained
+ * types that are not resolved yet are returned as TID_INVALID. */
+static bool type_visit_next(const Sema *s, TypeVisit *v, TypeId *out) {
+    const TypeDef *td = &s->prog->types[v->id];
+    if (td->kind == TY_STRUCT) {
+        if (td->st == NULL || (td->st->nfields > 0 && td->st->fields == NULL)) {
+            *out = TID_INVALID;
+            return v->part++ == 0;
+        }
+        if (v->part == td->st->nfields) {
+            return false;
+        }
+        *out = td->st->fields[v->part++].type.resolved;
         return true;
     }
-    inhabited = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
-    seen = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
-    if (inhabited == NULL || seen == NULL) {
-        free(inhabited);
-        free(seen);
-        internal_error_fatal("out of memory checking aggregate cycles");
+    if (td->kind == TY_ENUM) {
+        if (td->en == NULL ||
+            (td->en->nvariants > 0 && td->en->variants == NULL)) {
+            *out = TID_INVALID;
+            return v->part++ == 0;
+        }
+        while (v->part < td->en->nvariants) {
+            const VariantDecl *vd = &td->en->variants[v->part];
+            if (v->sub < vd->npayload) {
+                *out = vd->payload == NULL ? TID_INVALID
+                                           : vd->payload[v->sub].resolved;
+                v->sub++;
+                return true;
+            }
+            v->part++;
+            v->sub = 0;
+        }
+        return false;
     }
-    compute_type_inhabited(s, inhabited);
-    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
-        const TypeDef *td = &s->prog->types[i];
-        if (inhabited[i] != 0u) {
+    if (td->kind == TY_ARRAY && v->part == 0) {
+        *out = td->base;
+        v->part++;
+        return true;
+    }
+    return false;
+}
+
+static bool type_is_constructed(const Sema *s, const TypeScan *scan,
+                                TypeId id) {
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    return id < scan->base ? s->type_state[id] == TYPE_CONSTRUCTIBLE
+                           : (scan->flags[id - scan->base] & TS_INHABITED) != 0u;
+}
+
+/* Can a value of this type be built from the types already known to be
+ * constructible? */
+static bool type_is_constructible(const Sema *s, const TypeScan *scan,
+                                  TypeId id) {
+    const TypeDef *td = &s->prog->types[id];
+    size_t i;
+    size_t pi;
+    if (td->kind == TY_ARRAY) {
+        return (size_t)td->base < s->prog->ntypes &&
+               s->prog->types[td->base].kind != TY_VOID;
+    }
+    if (td->kind == TY_STRUCT) {
+        if (td->st == NULL || (td->st->nfields > 0 && td->st->fields == NULL)) {
+            return false;
+        }
+        for (i = 0; i < td->st->nfields; i++) {
+            if (!type_is_constructed(s, scan,
+                                     td->st->fields[i].type.resolved)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (td->kind == TY_ENUM) {
+        if (td->en == NULL ||
+            (td->en->nvariants > 0 && td->en->variants == NULL)) {
+            return false;
+        }
+        for (i = 0; i < td->en->nvariants; i++) {
+            const VariantDecl *vd = &td->en->variants[i];
+            if (vd->npayload > 0 && vd->payload == NULL) {
+                continue;
+            }
+            for (pi = 0; pi < vd->npayload; pi++) {
+                if (!type_is_constructed(s, scan, vd->payload[pi].resolved)) {
+                    break;
+                }
+            }
+            if (pi == vd->npayload) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return typekind_is_copy_value(td->kind) || td->kind == TY_REF_SHARED ||
+           td->kind == TY_REF_MUT || td->kind == TY_FN_PTR ||
+           td->kind == TY_FN;
+}
+
+/* Finish the strongly connected component on top of the pending stack. */
+static void type_scan_component(Sema *s, TypeScan *scan, TypeId root) {
+    size_t first = scan->npending;
+    size_t i;
+    uint8_t seen = 0u;
+    bool cyclic;
+    bool changed = true;
+    do {
+        first--;
+        seen |= scan->flags[scan->pending[first] - scan->base];
+    } while (scan->pending[first] != root);
+    cyclic = scan->npending - first > 1u || (seen & TS_SELF) != 0u;
+    while (changed) {
+        changed = false;
+        for (i = scan->npending; i-- > first;) {
+            TypeId id = scan->pending[i];
+            uint8_t *flags = &scan->flags[id - scan->base];
+            if ((*flags & TS_INHABITED) == 0u &&
+                type_is_constructible(s, scan, id)) {
+                *flags = (uint8_t)(*flags | TS_INHABITED);
+                changed = cyclic;
+            }
+        }
+    }
+    for (i = first; i < scan->npending; i++) {
+        TypeId id = scan->pending[i];
+        uint8_t *flags = &scan->flags[id - scan->base];
+        *flags = (uint8_t)((*flags & ~TS_PENDING) | (seen & TS_OPEN));
+        s->type_state[id] = (*flags & TS_INHABITED) != 0u
+                                ? TYPE_CONSTRUCTIBLE : 0u;
+        if (cyclic && (*flags & (TS_INHABITED | TS_OPEN)) == 0u &&
+            id < scan->bad) {
+            scan->bad = id;
+        }
+    }
+    scan->npending = first;
+}
+
+/* Tarjan's algorithm from one root, on an explicit stack. */
+static void type_scan_from(Sema *s, TypeScan *scan, TypeId root) {
+    TypeId base = scan->base;
+    if (scan->order[root - base] != 0u) {
+        return;
+    }
+    memset(&scan->visits[0], 0, sizeof(TypeVisit));
+    scan->visits[0].id = root;
+    scan->nvisits = 1;
+    while (scan->nvisits > 0) {
+        TypeVisit *v = &scan->visits[scan->nvisits - 1u];
+        TypeId id = v->id;
+        TypeId to = TID_INVALID;
+        size_t k = id - base;
+        if (scan->order[k] == 0u) {
+            scan->order[k] = scan->next;
+            scan->low[k] = scan->next++;
+            scan->flags[k] = TS_PENDING;
+            scan->pending[scan->npending++] = id;
+        }
+        if (type_visit_next(s, v, &to)) {
+            if (to == TID_INVALID || (size_t)to >= s->prog->ntypes) {
+                scan->flags[k] = (uint8_t)(scan->flags[k] | TS_OPEN);
+            } else if (to == id) {
+                scan->flags[k] = (uint8_t)(scan->flags[k] | TS_SELF);
+            } else if (to >= base && scan->order[to - base] == 0u) {
+                v = &scan->visits[scan->nvisits++];
+                memset(v, 0, sizeof(*v));
+                v->id = to;
+            } else if (to >= base) {
+                uint8_t f = scan->flags[to - base];
+                if ((f & TS_PENDING) == 0u) {
+                    scan->flags[k] = (uint8_t)(scan->flags[k] | (f & TS_OPEN));
+                } else if (scan->order[to - base] < scan->low[k]) {
+                    scan->low[k] = scan->order[to - base];
+                }
+            }
             continue;
         }
-        if (td->kind == TY_STRUCT) {
-            const StructDecl *sd = td->st;
-            size_t fi;
-            if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL)) {
-                continue;
-            }
-            for (fi = 0; fi < sd->nfields; fi++) {
-                TypeId ft = sd->fields[fi].type.resolved;
-                if (ft == TID_INVALID) {
-                    continue;
-                }
-                memset(seen, 0, s->prog->ntypes);
-                if (type_reaches_id(s, ft, (TypeId)i, seen)) {
-                    free(inhabited);
-                    free(seen);
-                    diag_set(s->diag, E0328,
-                             sd->fields[fi].type.span.offset,
-                             "recursive aggregate type has infinite size");
-                    return false;
-                }
-            }
-        } else if (td->kind == TY_ENUM) {
-            const EnumDecl *ed = td->en;
-            size_t vi;
-            if (ed == NULL ||
-                (ed->nvariants > 0 && ed->variants == NULL)) {
-                continue;
-            }
-            for (vi = 0; vi < ed->nvariants; vi++) {
-                size_t pi;
-                for (pi = 0; pi < ed->variants[vi].npayload; pi++) {
-                    TypeId pt = ed->variants[vi].payload[pi].resolved;
-                    if (pt == TID_INVALID) {
-                        continue;
-                    }
-                    memset(seen, 0, s->prog->ntypes);
-                    if (type_reaches_id(s, pt, (TypeId)i, seen)) {
-                        free(inhabited);
-                        free(seen);
-                        diag_set(
-                            s->diag, E0328,
-                            ed->variants[vi].payload[pi].span.offset,
-                            "recursive aggregate type has infinite size");
-                        return false;
-                    }
-                }
+        scan->nvisits--;
+        if (scan->low[k] == scan->order[k]) {
+            type_scan_component(s, scan, id);
+        }
+        if (scan->nvisits > 0) {
+            size_t up = scan->visits[scan->nvisits - 1u].id - base;
+            scan->flags[up] = (uint8_t)(scan->flags[up] |
+                                        (scan->flags[k] & TS_OPEN));
+            if ((scan->flags[k] & TS_PENDING) != 0u &&
+                scan->low[k] < scan->low[up]) {
+                scan->low[up] = scan->low[k];
             }
         }
     }
-    free(inhabited);
-    free(seen);
+}
+
+/* Report the first part of `id` that leads back to it. */
+static void report_infinite_type(Sema *s, TypeId id) {
+    TypeVisit v;
+    TypeId to = TID_INVALID;
+    memset(&v, 0, sizeof(v));
+    v.id = id;
+    while (type_visit_next(s, &v, &to)) {
+        const TypeDef *td = &s->prog->types[id];
+        MarkSet *seen;
+        bool cyclic;
+        if (to == TID_INVALID) {
+            continue;
+        }
+        seen = marks_begin(s);
+        cyclic = type_reaches_id(s, to, id, seen);
+        marks_end(s, seen);
+        if (cyclic) {
+            const TypeRef *part =
+                td->kind == TY_STRUCT
+                    ? &td->st->fields[v.part - 1u].type
+                    : &td->en->variants[v.part].payload[v.sub - 1u];
+            diag_set(s->diag, E0328, part->span.offset,
+                     "recursive aggregate type has infinite size");
+            return;
+        }
+    }
+    internal_error_fatal("infinite type without a cycle");
+}
+
+/* A recursive aggregate is accepted only when it has a finite construction
+ * base (a non-recursive enum variant such as Option::None); otherwise it has
+ * infinite construction depth and is E0328. Runs once when all declarations
+ * are resolved and then for the types each later instantiation adds. */
+static bool check_aggregate_cycles(Sema *s) {
+    TypeScan scan;
+    size_t n = s->prog->ntypes - s->types_scanned;
+    size_t i;
+    if (!s->types_resolved || n == 0) {
+        return true;
+    }
+    if (s->type_state_cap < s->prog->ntypes) {
+        size_t cap = s->prog->ntypes * 2u;
+        s->type_state = (uint8_t *)arena_grow(s->arena, s->type_state,
+                                              s->types_scanned, cap, 1u);
+        s->type_state_cap = cap;
+    }
+    memset(&scan, 0, sizeof(scan));
+    scan.base = (TypeId)s->types_scanned;
+    scan.next = 1u;
+    scan.bad = TID_INVALID;
+    scan.order = (uint32_t *)xcalloc_or_fatal(n, sizeof(uint32_t));
+    scan.low = (uint32_t *)xcalloc_or_fatal(n, sizeof(uint32_t));
+    scan.flags = (uint8_t *)xcalloc_or_fatal(n, sizeof(uint8_t));
+    scan.pending = (TypeId *)xcalloc_or_fatal(n, sizeof(TypeId));
+    scan.visits = (TypeVisit *)xcalloc_or_fatal(n, sizeof(TypeVisit));
+    for (i = s->types_scanned; i < s->prog->ntypes; i++) {
+        type_scan_from(s, &scan, (TypeId)i);
+    }
+    s->types_scanned = s->prog->ntypes;
+    free(scan.order);
+    free(scan.low);
+    free(scan.flags);
+    free(scan.pending);
+    free(scan.visits);
+    if (scan.bad != TID_INVALID) {
+        report_infinite_type(s, scan.bad);
+        return false;
+    }
     return true;
 }
 
 /* Depth-first reachability: does `id` own a value with a declared destructor?
  * `seen` marks stay set, so shared and recursive types are visited once. */
 static bool type_contains_drop_depth(const Sema *s, TypeId id,
-                                     uint8_t *seen) {
+                                     MarkSet *seen) {
     const TypeDef *td;
     size_t i;
-    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes ||
-        seen[id] != 0u) {
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        seen->incomplete = true;
         return false;
     }
-    seen[id] = 1u;
     td = &s->prog->types[id];
+    if ((td->kind != TY_STRUCT && td->kind != TY_ENUM &&
+         td->kind != TY_ARRAY) || seen->marks[id] != 0u) {
+        return false;
+    }
+    switch (type_memo_get(s, id, TM_DROP)) {
+    case TM_YES:
+        return true;
+    case TM_NO:
+        return false;
+    default:
+        break;
+    }
+    marks_set(seen, id, 1u);
     if (td->kind == TY_STRUCT) {
         const StructDecl *sd = td->st;
         if (sd == NULL) {
+            seen->incomplete = true;
             return false;
         }
         if (sd->drop_fn != NULL) {
             return true;
         }
+        if (sd->origin != NULL && sd->origin->drop_fn != NULL) {
+            seen->incomplete = true; /* destructor instance is on its way */
+        }
         if (sd->fields == NULL) {
+            seen->incomplete = seen->incomplete || sd->nfields > 0;
             return false;
         }
         for (i = 0; i < sd->nfields; i++) {
@@ -1483,11 +2351,14 @@ static bool type_contains_drop_depth(const Sema *s, TypeId id,
     if (td->kind == TY_ENUM) {
         const EnumDecl *ed = td->en;
         if (ed == NULL || ed->variants == NULL) {
+            seen->incomplete = true;
             return false;
         }
         for (i = 0; i < ed->nvariants; i++) {
             size_t pi;
             if (ed->variants[i].payload == NULL) {
+                seen->incomplete = seen->incomplete ||
+                                   ed->variants[i].npayload > 0;
                 continue;
             }
             for (pi = 0; pi < ed->variants[i].npayload; pi++) {
@@ -1507,8 +2378,268 @@ static bool type_contains_drop_depth(const Sema *s, TypeId id,
 
 /* A type is drop-managed when it declares a destructor or transitively owns a
  * value that does. */
-static bool type_needs_drop(const Sema *s, TypeId id) {
+static bool type_is_recursive_depth(const Sema *s, TypeId root, TypeId id,
+                                    uint8_t *seen) {
+    const TypeDef *td;
+    size_t i;
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    td = &s->prog->types[id];
+    if (td->kind == TY_STRUCT && td->st != NULL && td->st->fields != NULL) {
+        if (seen[id]) {
+            return false;
+        }
+        seen[id] = 1u;
+        for (i = 0; i < td->st->nfields; i++) {
+            TypeId fty = td->st->fields[i].type.resolved;
+            if (fty == root || type_is_recursive_depth(s, root, fty, seen)) {
+                return true;
+            }
+        }
+    } else if (td->kind == TY_ENUM && td->en != NULL &&
+               td->en->variants != NULL) {
+        if (seen[id]) {
+            return false;
+        }
+        seen[id] = 1u;
+        for (i = 0; i < td->en->nvariants; i++) {
+            size_t pi;
+            const VariantDecl *vd = &td->en->variants[i];
+            if (vd->payload == NULL) {
+                continue;
+            }
+            for (pi = 0; pi < vd->npayload; pi++) {
+                TypeId pty = vd->payload[pi].resolved;
+                if (pty == root ||
+                    type_is_recursive_depth(s, root, pty, seen)) {
+                    return true;
+                }
+            }
+        }
+    } else if (td->kind == TY_ARRAY) {
+        return td->base == root ||
+               type_is_recursive_depth(s, root, td->base, seen);
+    }
+    return false;
+}
+
+static bool type_is_recursive_sema(const Sema *s, TypeId id) {
     uint8_t *seen;
+    bool out;
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    if (s->prog->types[id].kind != TY_STRUCT &&
+        s->prog->types[id].kind != TY_ENUM) {
+        return false;
+    }
+    seen = (uint8_t *)xcalloc_or_fatal(
+        s->prog->ntypes == 0 ? 1u : s->prog->ntypes, sizeof(uint8_t));
+    out = type_is_recursive_depth(s, id, id, seen);
+    free(seen);
+    return out;
+}
+
+static bool type_contains_box_depth(const Sema *s, TypeId id, MarkSet *seen) {
+    const TypeDef *td;
+    size_t i;
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        seen->incomplete = true;
+        return false;
+    }
+    td = &s->prog->types[id];
+    if ((td->kind != TY_STRUCT && td->kind != TY_ENUM &&
+         td->kind != TY_ARRAY) || seen->marks[id] != 0u) {
+        return false;
+    }
+    switch (type_memo_get(s, id, TM_BOX)) {
+    case TM_YES:
+        return true;
+    case TM_NO:
+        return false;
+    default:
+        break;
+    }
+    marks_set(seen, id, 1u);
+    if (td->kind == TY_STRUCT) {
+        const StructDecl *sd = td->st;
+        if (sd == NULL || sd->fields == NULL) {
+            seen->incomplete = true;
+            return false;
+        }
+        if (type_is_recursive_sema(s, id)) {
+            return true;
+        }
+        for (i = 0; i < sd->nfields; i++) {
+            if (type_contains_box_depth(s, sd->fields[i].type.resolved, seen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (td->kind == TY_ENUM) {
+        const EnumDecl *ed = td->en;
+        if (ed == NULL || ed->variants == NULL) {
+            seen->incomplete = true;
+            return false;
+        }
+        if (type_is_recursive_sema(s, id)) {
+            return true;
+        }
+        for (i = 0; i < ed->nvariants; i++) {
+            size_t pi;
+            if (ed->variants[i].payload == NULL) {
+                seen->incomplete = seen->incomplete ||
+                                   ed->variants[i].npayload > 0;
+                continue;
+            }
+            for (pi = 0; pi < ed->variants[i].npayload; pi++) {
+                if (type_contains_box_depth(
+                        s, ed->variants[i].payload[pi].resolved, seen)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    return type_contains_box_depth(s, td->base, seen);
+}
+
+static bool type_has_box(const Sema *s, TypeId id) {
+    MarkSet *seen;
+    bool out;
+    TypeKind k;
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    k = s->prog->types[id].kind;
+    if (k != TY_STRUCT && k != TY_ENUM && k != TY_ARRAY) {
+        return false;
+    }
+    /* Recursive boxes are rare; skip early when none have been seen yet. */
+    switch (type_memo_get(s, id, TM_BOX)) {
+    case TM_YES:
+        return true;
+    case TM_NO:
+        return false;
+    default:
+        break;
+    }
+    seen = marks_begin(s);
+    out = type_contains_box_depth(s, id, seen);
+    type_memo_finish(s, seen, id, TM_BOX, out);
+    marks_end(s, seen);
+    return out;
+}
+
+static bool type_contains_str_depth(const Sema *s, TypeId id, MarkSet *seen) {
+    const TypeDef *td;
+    size_t i;
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    td = &s->prog->types[id];
+    if (td->kind == TY_STR) {
+        return true;
+    }
+    if ((td->kind != TY_STRUCT && td->kind != TY_ENUM &&
+         td->kind != TY_ARRAY) || seen->marks[id] != 0u) {
+        return false;
+    }
+    switch (type_memo_get(s, id, TM_STR)) {
+    case TM_YES:
+        return true;
+    case TM_NO:
+        return false;
+    default:
+        break;
+    }
+    marks_set(seen, id, 1u);
+    if (td->kind == TY_STRUCT) {
+        const StructDecl *sd = td->st;
+        if (sd == NULL || sd->fields == NULL) {
+            seen->incomplete = true;
+            return false;
+        }
+        for (i = 0; i < sd->nfields; i++) {
+            if (type_contains_str_depth(s, sd->fields[i].type.resolved, seen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if (td->kind == TY_ENUM) {
+        const EnumDecl *ed = td->en;
+        if (ed == NULL || ed->variants == NULL) {
+            seen->incomplete = true;
+            return false;
+        }
+        for (i = 0; i < ed->nvariants; i++) {
+            size_t pi;
+            if (ed->variants[i].payload == NULL) {
+                seen->incomplete = seen->incomplete ||
+                                   ed->variants[i].npayload > 0;
+                continue;
+            }
+            for (pi = 0; pi < ed->variants[i].npayload; pi++) {
+                if (type_contains_str_depth(
+                        s, ed->variants[i].payload[pi].resolved, seen)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    return type_contains_str_depth(s, td->base, seen);
+}
+
+static bool type_has_str(const Sema *s, TypeId id) {
+    MarkSet *seen;
+    bool out;
+    TypeKind k;
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    k = s->prog->types[id].kind;
+    if (k == TY_STR) {
+        return true;
+    }
+    if (k != TY_STRUCT && k != TY_ENUM && k != TY_ARRAY) {
+        return false;
+    }
+    switch (type_memo_get(s, id, TM_STR)) {
+    case TM_YES:
+        return true;
+    case TM_NO:
+        return false;
+    default:
+        break;
+    }
+    seen = marks_begin(s);
+    out = type_contains_str_depth(s, id, seen);
+    type_memo_finish(s, seen, id, TM_STR, out);
+    marks_end(s, seen);
+    return out;
+}
+
+static bool type_needs_drop(const Sema *s, TypeId id);
+
+static bool type_needs_flag(const Sema *s, TypeId id) {
+    return type_needs_drop(s, id) || type_has_box(s, id) ||
+           (!type_is_copy_id(s, id) && type_has_str(s, id));
+}
+
+static bool type_needs_copy_str_rc(const Sema *s, TypeId id) {
+    return type_is_copy_id(s, id) && type_has_str(s, id);
+}
+
+static bool type_needs_cleanup(const Sema *s, TypeId id) {
+    return type_needs_flag(s, id) || type_has_str(s, id);
+}
+
+static bool type_needs_drop(const Sema *s, TypeId id) {
+    MarkSet *seen;
     bool out;
     TypeKind k;
     if (!s->has_drop || id == TID_INVALID ||
@@ -1519,12 +2650,18 @@ static bool type_needs_drop(const Sema *s, TypeId id) {
     if (k != TY_STRUCT && k != TY_ENUM && k != TY_ARRAY) {
         return false;
     }
-    seen = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
-    if (seen == NULL) {
-        internal_error_fatal("out of memory checking aggregate drop types");
+    switch (type_memo_get(s, id, TM_DROP)) {
+    case TM_YES:
+        return true;
+    case TM_NO:
+        return false;
+    default:
+        break;
     }
+    seen = marks_begin(s);
     out = type_contains_drop_depth(s, id, seen);
-    free(seen);
+    type_memo_finish(s, seen, id, TM_DROP, out);
+    marks_end(s, seen);
     return out;
 }
 
@@ -1671,9 +2808,7 @@ static Expr *clone_expr(Sema *s, const Expr *in) {
     if (in == NULL) {
         return NULL;
     }
-    e = (Expr *)arena_alloc(s->arena, sizeof(Expr));
-    memset(e, 0, sizeof(*e));
-    e->kind = in->kind;
+    e = ast_expr_new(s->arena, in->kind);
     e->span = in->span;
     switch (in->kind) {
     case EX_INT:
@@ -1959,9 +3094,7 @@ static Stmt *clone_stmt(Sema *s, const Stmt *in) {
     if (in == NULL) {
         return NULL;
     }
-    st = (Stmt *)arena_alloc(s->arena, sizeof(Stmt));
-    memset(st, 0, sizeof(*st));
-    st->kind = in->kind;
+    st = ast_stmt_new(s->arena, in->kind);
     st->span = in->span;
     switch (in->kind) {
     case ST_BLOCK:
@@ -2172,171 +3305,66 @@ static MatchArm *clone_match_arms(Sema *s, const MatchArm *in, size_t n) {
 
 static TypeId intern_ref(Sema *s, TypeId inner, bool is_mut) {
     TypeKind want = is_mut ? TY_REF_MUT : TY_REF_SHARED;
-    size_t i;
-    TypeDef td;
-    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
-        if (s->prog->types[i].kind == want &&
-            s->prog->types[i].base == inner) {
-            return (TypeId)i;
-        }
+    TypeId found = type_map_find_base(s, want, inner, 0);
+    if (found != TID_INVALID) {
+        return found;
     }
-    if (s->prog->ntypes == s->prog->types_cap) {
-        size_t new_cap = s->prog->types_cap == 0 ? 16 : s->prog->types_cap * 2;
-        if (new_cap < s->prog->types_cap) {
-            internal_error_fatal("type table vector overflow");
-        }
-        s->prog->types = (TypeDef *)arena_grow(
-            s->arena, s->prog->types, s->prog->ntypes, new_cap,
-            sizeof(TypeDef));
-        s->prog->types_cap = new_cap;
-    }
-    memset(&td, 0, sizeof(td));
-    td.kind = want;
-    td.base = inner;
-    s->prog->types[s->prog->ntypes] = td;
-    return (TypeId)s->prog->ntypes++;
+    return sema_add_type(s, want, inner, 0, NULL, NULL);
 }
 
 static TypeId intern_slice(Sema *s, TypeId inner, bool is_mut) {
     TypeKind want = is_mut ? TY_SLICE_MUT : TY_SLICE_SHARED;
-    size_t i;
-    TypeDef td;
-    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
-        if (s->prog->types[i].kind == want &&
-            s->prog->types[i].base == inner) {
-            return (TypeId)i;
-        }
+    TypeId found = type_map_find_base(s, want, inner, 0);
+    if (found != TID_INVALID) {
+        return found;
     }
-    if (s->prog->ntypes == s->prog->types_cap) {
-        size_t new_cap = s->prog->types_cap == 0 ? 16 : s->prog->types_cap * 2;
-        if (new_cap < s->prog->types_cap) {
-            internal_error_fatal("type table vector overflow");
-        }
-        s->prog->types = (TypeDef *)arena_grow(
-            s->arena, s->prog->types, s->prog->ntypes, new_cap,
-            sizeof(TypeDef));
-        s->prog->types_cap = new_cap;
-    }
-    memset(&td, 0, sizeof(td));
-    td.kind = want;
-    td.base = inner;
-    s->prog->types[s->prog->ntypes] = td;
-    return (TypeId)s->prog->ntypes++;
+    return sema_add_type(s, want, inner, 0, NULL, NULL);
 }
 
 static TypeId intern_ptr(Sema *s, TypeId inner, bool is_mut) {
     TypeKind want = is_mut ? TY_PTR_MUT : TY_PTR;
-    size_t i;
-    TypeDef td;
-    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
-        if (s->prog->types[i].kind == want &&
-            s->prog->types[i].base == inner) {
-            return (TypeId)i;
-        }
+    TypeId found = type_map_find_base(s, want, inner, 0);
+    if (found != TID_INVALID) {
+        return found;
     }
-    if (s->prog->ntypes == s->prog->types_cap) {
-        size_t new_cap = s->prog->types_cap == 0 ? 16 : s->prog->types_cap * 2;
-        if (new_cap < s->prog->types_cap) {
-            internal_error_fatal("type table vector overflow");
-        }
-        s->prog->types = (TypeDef *)arena_grow(
-            s->arena, s->prog->types, s->prog->ntypes, new_cap,
-            sizeof(TypeDef));
-        s->prog->types_cap = new_cap;
-    }
-    memset(&td, 0, sizeof(td));
-    td.kind = want;
-    td.base = inner;
-    s->prog->types[s->prog->ntypes] = td;
-    return (TypeId)s->prog->ntypes++;
-}
-
-static bool type_find_fn_ptr(const Sema *s, TypeId ret, const TypeId *params,
-                             size_t nparams) {
-    size_t i;
-    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
-        const TypeDef *td = &s->prog->types[i];
-        size_t j;
-        if (td->kind != TY_FN_PTR || td->base != ret ||
-            (size_t)td->nfn_params != nparams) {
-            continue;
-        }
-        for (j = 0; j < nparams; j++) {
-            if (td->fn_params[j] != params[j]) {
-                break;
-            }
-        }
-        if (j == nparams) {
-            return true;
-        }
-    }
-    return false;
+    return sema_add_type(s, want, inner, 0, NULL, NULL);
 }
 
 static TypeId intern_fn_ptr(Sema *s, TypeId ret, const TypeId *params,
                             size_t nparams) {
-    size_t i;
-    TypeDef td;
+    TypeDef want;
     TypeId id;
-    if (type_find_fn_ptr(s, ret, params, nparams)) {
-        for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
-            const TypeDef *cur = &s->prog->types[i];
-            size_t j;
-            if (cur->kind != TY_FN_PTR || cur->base != ret ||
-                (size_t)cur->nfn_params != nparams) {
-                continue;
-            }
-            for (j = 0; j < nparams; j++) {
-                if (cur->fn_params[j] != params[j]) {
-                    break;
-                }
-            }
-            if (j == nparams) {
-                return (TypeId)i;
-            }
-        }
-    }
-    if (s->prog->ntypes == s->prog->types_cap) {
-        size_t new_cap = s->prog->types_cap == 0 ? 16 : s->prog->types_cap * 2;
-        if (new_cap < s->prog->types_cap) {
-            internal_error_fatal("type table vector overflow");
-        }
-        s->prog->types = (TypeDef *)arena_grow(
-            s->arena, s->prog->types, s->prog->ntypes, new_cap,
-            sizeof(TypeDef));
-        s->prog->types_cap = new_cap;
-    }
-    memset(&td, 0, sizeof(td));
-    td.kind = TY_FN_PTR;
-    td.base = ret;
-    td.nfn_params = (uint32_t)nparams;
+    TypeId *copy = NULL;
     if (nparams > 0) {
-        TypeId *copy = (TypeId *)arena_alloc(s->arena,
-                                             nparams * sizeof(TypeId));
-        if (copy == NULL) {
-            internal_error_fatal("out of memory interning function pointer type");
-        }
+        copy = (TypeId *)arena_alloc(s->arena, nparams * sizeof(TypeId));
         memcpy(copy, params, nparams * sizeof(TypeId));
-        td.fn_params = copy;
     }
-    id = (TypeId)s->prog->ntypes;
-    s->prog->types[s->prog->ntypes++] = td;
+    memset(&want, 0, sizeof(want));
+    want.kind = TY_FN_PTR;
+    want.base = ret;
+    want.nfn_params = (uint32_t)nparams;
+    want.fn_params = copy;
+    id = type_map_find(s, &want);
+    if (id != TID_INVALID) {
+        return id;
+    }
+    id = sema_add_type(s, TY_FN_PTR, ret, 0, NULL, NULL);
+    s->prog->types[id].nfn_params = (uint32_t)nparams;
+    s->prog->types[id].fn_params = copy;
     return id;
 }
 
 static TypeId intern_handle_type(Sema *s, TypeKind kind, TypeId payload) {
-    size_t i;
+    TypeId found;
     if (kind == TY_CHAN && payload == TID_I64) {
         return TID_CHAN;
     }
     if (kind == TY_ATOMIC && payload == TID_I64) {
         return TID_ATOMIC;
     }
-    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
-        if (s->prog->types[i].kind == kind &&
-            s->prog->types[i].base == payload) {
-            return (TypeId)i;
-        }
+    found = type_map_find_base(s, kind, payload, 0);
+    if (found != TID_INVALID) {
+        return found;
     }
     return sema_add_type(s, kind, payload, 0, NULL, NULL);
 }
@@ -3527,6 +4555,8 @@ static bool impl_bounds_hold(Sema *s, ImplDecl *impl, const TypeId *bindings,
 static bool require_trait_impl_ex(Sema *s, TypeId ty, Ident trait_name,
                                   const TypeId *trait_args, size_t ntrait_args,
                                   size_t off, TraitSolve *ts, bool emit) {
+    ImplIter it;
+    ImplDecl *impl;
     TraitDecl *td;
     size_t i;
     int nmatch = 0;
@@ -3551,9 +4581,11 @@ static bool require_trait_impl_ex(Sema *s, TypeId ty, Ident trait_name,
         }
         return false;
     }
-    if (td == s->builtin_send || td == s->builtin_share) {
-        bool marker_ok = td == s->builtin_send ? type_is_send_id(s, ty)
-                                               : type_is_share_id(s, ty);
+    if (td == s->builtin_send || td == s->builtin_share ||
+        td == s->builtin_copy) {
+        bool marker_ok = td == s->builtin_send    ? type_is_send_id(s, ty)
+                         : td == s->builtin_share ? type_is_share_id(s, ty)
+                                                  : type_is_copy_id(s, ty);
         if (!marker_ok && emit) {
             diag_set(s->diag, E0363, off,
                      "type does not implement required trait");
@@ -3605,8 +4637,8 @@ static bool require_trait_impl_ex(Sema *s, TypeId ty, Ident trait_name,
         }
         sema_pop_bind(s);
     }
-    for (i = 0; i < s->prog->nimpls; i++) {
-        ImplDecl *impl = s->prog->impls[i];
+    impl_iter_trait(s, &it, td, ty, trait_args, ntrait_args);
+    while ((impl = impl_iter_next(&it)) != NULL) {
         TypeId bindings[AEGIR_MAX_GENERIC_PARAMS];
         if (impl->is_inherent || impl->trait != td) {
             continue;
@@ -3797,6 +4829,8 @@ static bool symbolic_satisfies_trait(Sema *s, ImplDecl *outer,
                                      const TypeRef *arg,
                                      const TraitBoundRef *bound,
                                      size_t off, size_t depth) {
+    ImplIter it;
+    ImplDecl *cand_impl;
     Ident trait_name = bound->name;
     TraitDecl *want = trait_lookup_name(s, trait_name);
     TPat *pat;
@@ -3876,8 +4910,12 @@ static bool symbolic_satisfies_trait(Sema *s, ImplDecl *outer,
                 return false;
             }
         }
-        for (ii = 0; ii < s->prog->nimpls; ii++) {
-            ImplDecl *cand_impl = s->prog->impls[ii];
+        impl_iter_trait_heads(s, &it, want, head_of_typeref(s, outer, arg),
+                              want->ntype_params == 0
+                                  ? HEAD_ANY
+                                  : head_of_typeref(s, outer,
+                                                    &bound->type_args[0]));
+        while ((cand_impl = impl_iter_next(&it)) != NULL) {
             size_t ti;
             if (cand_impl->is_inherent || cand_impl->trait != want) {
                 continue;
@@ -4024,20 +5062,17 @@ static uint32_t ident_hash32(Ident name) {
 
 static TypeId intern_ctor_type(Sema *s, bool is_struct, void *decl,
                                uint8_t arity, Ident name) {
-    size_t i;
     TypeId tid;
     TypeDef *td;
-    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
-        const TypeDef *existing = &s->prog->types[i];
-        if (existing->kind != TY_CTOR || existing->ctor_arity != arity) {
-            continue;
-        }
-        if (is_struct && existing->st == (StructDecl *)decl) {
-            return (TypeId)i;
-        }
-        if (!is_struct && existing->en == (EnumDecl *)decl) {
-            return (TypeId)i;
-        }
+    TypeDef want;
+    memset(&want, 0, sizeof(want));
+    want.kind = TY_CTOR;
+    want.ctor_arity = arity;
+    want.st = is_struct ? (StructDecl *)decl : NULL;
+    want.en = is_struct ? NULL : (EnumDecl *)decl;
+    tid = type_map_find(s, &want);
+    if (tid != TID_INVALID) {
+        return tid;
     }
     tid = sema_add_type(s, TY_CTOR, 0, 0,
                         is_struct ? (StructDecl *)decl : NULL,
@@ -4263,7 +5298,8 @@ static bool resolve_projection_with_trait(Sema *s, TypeId ty,
                                           const TypeId *req_args, size_t nreq,
                                           Ident assoc, size_t off,
                                           TypeId *out) {
-    size_t i;
+    ImplIter it;
+    ImplDecl *impl;
     size_t nmatch = 0;
     ImplDecl *chosen = NULL;
     TypeId chosen_bindings[AEGIR_MAX_GENERIC_PARAMS];
@@ -4276,8 +5312,8 @@ static bool resolve_projection_with_trait(Sema *s, TypeId ty,
         diag_set(s->diag, E0421, off, "wrong number of trait arguments");
         return false;
     }
-    for (i = 0; i < s->prog->nimpls; i++) {
-        ImplDecl *impl = s->prog->impls[i];
+    impl_iter_trait(s, &it, decl_trait, ty, req_args, nreq);
+    while ((impl = impl_iter_next(&it)) != NULL) {
         TypeId bindings[AEGIR_MAX_GENERIC_PARAMS];
         TraitSolve ts;
         if (impl->is_inherent || impl->trait != decl_trait) {
@@ -4321,13 +5357,15 @@ static bool resolve_projection_with_trait(Sema *s, TypeId ty,
 static bool resolve_projection_for_any_impl(Sema *s, TypeId base_ty,
                                             Ident assoc, size_t off,
                                             TypeId *out) {
-    size_t i;
+    ImplIter it;
+    ImplDecl *impl;
     size_t nmatch = 0;
     ImplDecl *chosen = NULL;
     TypeId chosen_bindings[AEGIR_MAX_GENERIC_PARAMS];
     memset(chosen_bindings, 0, sizeof(chosen_bindings));
-    for (i = 0; i < s->prog->nimpls; i++) {
-        ImplDecl *impl = s->prog->impls[i];
+    impl_iter_head(s, &it, IK_ASSOC, ident_hash(assoc),
+                   head_of_type(s, base_ty));
+    while ((impl = impl_iter_next(&it)) != NULL) {
         TypeId bindings[AEGIR_MAX_GENERIC_PARAMS];
         TraitSolve ts;
         if (impl->is_inherent || impl->trait == NULL ||
@@ -4660,6 +5698,8 @@ static bool instantiate_struct(Sema *s, StructDecl *tmpl,
     memset(sd, 0, sizeof(*sd));
     sd->name = tmpl->name;
     sd->name_offset = tmpl->name_offset;
+    sd->is_pub = tmpl->is_pub;
+    sd->is_sealed = tmpl->is_sealed;
     sd->nfields = tmpl->nfields;
     sd->type_params = tmpl->type_params;
     sd->ntype_params = tmpl->ntype_params;
@@ -4993,7 +6033,7 @@ static const StructDecl *struct_of_type(const Sema *s, TypeId id) {
 }
 
 static bool type_is_ffi_safe_depth(const Sema *s, TypeId id,
-                                   uint8_t *visiting) {
+                                   MarkSet *visiting) {
     TypeKind k;
     const TypeDef *td;
     const StructDecl *sd;
@@ -5025,8 +6065,8 @@ static bool type_is_ffi_safe_depth(const Sema *s, TypeId id,
             return true;
         }
         if (bk == TY_STRUCT) {
-            if (visiting[td->base] != 0u) {
-                return true;
+            if (visiting->marks[td->base] != 0u) {
+                return true; /* in progress or known safe */
             }
             return type_is_ffi_safe_depth(s, td->base, visiting);
         }
@@ -5054,37 +6094,36 @@ static bool type_is_ffi_safe_depth(const Sema *s, TypeId id,
     }
     if (k == TY_STRUCT) {
         sd = td->st;
+        if (visiting->marks[id] == 2u) {
+            return true;
+        }
         if (sd == NULL || (sd->nfields > 0 && sd->fields == NULL) ||
-            visiting[id] != 0u) {
+            visiting->marks[id] != 0u) {
             return false;
         }
-        visiting[id] = 1u;
+        marks_set(visiting, id, 1u);
         for (i = 0; i < sd->nfields; i++) {
             if (!type_is_ffi_safe_depth(s, sd->fields[i].type.resolved,
                                         visiting)) {
-                visiting[id] = 0u;
                 return false;
             }
         }
-        visiting[id] = 0u;
+        marks_set(visiting, id, 2u);
         return true;
     }
     return false;
 }
 
 static bool type_is_ffi_safe(Sema *s, TypeId id) {
-    uint8_t *visiting;
+    MarkSet *visiting;
     bool ok;
     if (id == TID_INVALID || (size_t)id >= s->prog->ntypes ||
         s->prog->ntypes == 0) {
         return false;
     }
-    visiting = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
-    if (visiting == NULL) {
-        internal_error_fatal("out of memory checking FFI type");
-    }
+    visiting = marks_begin(s);
     ok = type_is_ffi_safe_depth(s, id, visiting);
-    free(visiting);
+    marks_end(s, visiting);
     return ok;
 }
 
@@ -5193,50 +6232,24 @@ static bool range_ok(TypeId t, bool neg, uint64_t mag) {
     }
 }
 
-static bool function_name_exists(const Sema *s, Ident name, size_t upto) {
-    size_t i;
-    for (i = 0; i < BI_COUNT; i++) {
-        if (ident_eq_cstr(name, SEMA_BUILTINS[i].name,
-                          SEMA_BUILTINS[i].name_len)) {
-            return true;
-        }
+static bool builtin_lookup(const Sema *s, Ident name, BuiltinId *out_id) {
+    const BuiltinId *hit =
+        (const BuiltinId *)name_map_get(&s->builtin_names, name);
+    if (hit == NULL) {
+        return false;
     }
-    for (i = 0; i < upto && i < s->prog->nfuncs; i++) {
-        if (ident_eq(s->prog->funcs[i]->name, name)) {
-            return true;
-        }
-    }
-    return false;
+    *out_id = *hit;
+    return true;
 }
 
+/* True for builtins and every declared function name, templates included.
+ * Instances, implementation methods and lambdas add no spellable name. */
 static bool function_name_any(const Sema *s, Ident name) {
-    size_t i;
-    if (function_name_exists(s, name, 0)) {
-        return true;
-    }
-    for (i = 0; i < s->prog->nfuncs; i++) {
-        if (ident_eq(s->prog->funcs[i]->name, name)) {
-            return true;
-        }
-    }
-    for (i = 0; i < s->prog->nprotos; i++) {
-        if (ident_eq(s->prog->protos[i]->name, name)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool builtin_lookup(Ident name, BuiltinId *out_id) {
-    size_t i;
-    for (i = 0; i < BI_COUNT; i++) {
-        if (ident_eq_cstr(name, SEMA_BUILTINS[i].name,
-                          SEMA_BUILTINS[i].name_len)) {
-            *out_id = (BuiltinId)i;
-            return true;
-        }
-    }
-    return false;
+    BuiltinId bid;
+    return builtin_lookup(s, name, &bid) ||
+           name_map_get(&s->func_names, name) != NULL ||
+           name_map_get(&s->template_names, name) != NULL ||
+           name_map_get(&s->proto_names, name) != NULL;
 }
 
 static FunctionDecl *function_lookup(const Sema *s, Ident name) {
@@ -5248,25 +6261,11 @@ static FunctionDecl *function_template_lookup(const Sema *s, Ident name) {
 }
 
 static ConstDecl *const_lookup(const Sema *s, Ident name) {
-    size_t i;
-    for (i = 0; i < s->prog->nconsts; i++) {
-        ConstDecl *cd = s->prog->consts[i];
-        if (ident_eq(cd->name, name)) {
-            return cd;
-        }
-    }
-    return NULL;
+    return (ConstDecl *)name_map_get(&s->const_names, name);
 }
 
 static GlobalDecl *global_lookup(const Sema *s, Ident name) {
-    size_t i;
-    for (i = 0; i < s->prog->nglobals; i++) {
-        GlobalDecl *gd = s->prog->globals[i];
-        if (ident_eq(gd->name, name)) {
-            return gd;
-        }
-    }
-    return NULL;
+    return (GlobalDecl *)name_map_get(&s->global_names, name);
 }
 
 typedef enum TopDeclKind {
@@ -5282,20 +6281,19 @@ typedef enum TopDeclKind {
  * definition paired with one non-generic prototype. */
 static bool top_decl_conflict(const Sema *s, Ident name, size_t offset,
                               TopDeclKind kind, bool generic) {
-    size_t i;
+    const TopDeclNode *node;
+    BuiltinId bid;
     int n_def = 0;
     int n_proto_g = 0;
     int n_proto_n = 0;
     int n_generic = 0;
     int n_other = 0;
-    for (i = 0; i < BI_COUNT; i++) {
-        if (ident_eq_cstr(name, SEMA_BUILTINS[i].name,
-                          SEMA_BUILTINS[i].name_len)) {
-            return true;
-        }
+    if (builtin_lookup(s, name, &bid)) {
+        return true;
     }
-    for (i = 0; i < s->prog->nitems; i++) {
-        TopItem *it = &s->prog->items[i];
+    for (node = (const TopDeclNode *)name_map_get(&s->top_decls, name);
+         node != NULL; node = node->next) {
+        const TopItem *it = node->item;
         Ident n;
         size_t off;
         if (it->kind == TOP_FUNCTION) {
@@ -6194,6 +7192,7 @@ static void typevec_append(Sema *s, TypeId t) {
     TypeVec *v = &s->local_types;
     TypeVec *ss = &s->slot_scope;
     TypeVec *rs = &s->slot_ref_scope;
+    TypeVec *rc = &s->slot_ref_src;
     U32Vec *m = &s->moved;
     U8Vec *e = &s->ref_ext;
     if (v->len == v->cap) {
@@ -6241,7 +7240,17 @@ static void typevec_append(Sema *s, TypeId t) {
                                          new_cap, sizeof(TypeId));
         rs->cap = new_cap;
     }
+    if (rc->len == rc->cap) {
+        size_t new_cap = rc->cap == 0 ? 8 : rc->cap * 2;
+        if (new_cap < rc->cap) {
+            internal_error_fatal("slot reference source vector overflow");
+        }
+        rc->items = (TypeId *)arena_grow(s->arena, rc->items, rc->len,
+                                         new_cap, sizeof(TypeId));
+        rc->cap = new_cap;
+    }
     v->items[v->len++] = t;
+    rc->items[rc->len++] = 0;
     ss->items[ss->len++] = 0;
     rs->items[rs->len++] = 0;
     m->items[m->len++] = 0;
@@ -6428,7 +7437,9 @@ static void remove_borrow_id(Sema *s, uint32_t id) {
     size_t i;
     for (i = 0; i < s->nborrows; i++) {
         if (s->borrows[i].id == id) {
-            s->borrows[i] = s->borrows[s->nborrows - 1];
+            /* Callers truncate to a saved length, so keep the order. */
+            memmove(&s->borrows[i], &s->borrows[i + 1u],
+                    (s->nborrows - i - 1u) * sizeof(BorrowRec));
             s->nborrows--;
             return;
         }
@@ -6445,6 +7456,90 @@ static void clear_temp_borrows(Sema *s) {
             }
             w++;
         }
+    }
+    s->nborrows = w;
+}
+
+/* End the temporary borrows created since `mark` (a `next_borrow_id` value).
+ * Older ones belong to an enclosing expression that is still being built. */
+static void clear_temp_borrows_since(Sema *s, uint32_t mark) {
+    size_t i;
+    size_t w = 0;
+    for (i = 0; i < s->nborrows; i++) {
+        const BorrowRec *br = &s->borrows[i];
+        if (br->is_match || br->is_lexical || br->id < mark) {
+            if (w != i) {
+                s->borrows[w] = *br;
+            }
+            w++;
+        }
+    }
+    s->nborrows = w;
+}
+
+/* The arms of a match read a temporary scrutinee, so what it borrows stays
+ * borrowed until the match ends. */
+static void hold_scrutinee_borrows(Sema *s, uint32_t mark, uint32_t slot) {
+    size_t i;
+    for (i = 0; i < s->nborrows; i++) {
+        BorrowRec *br = &s->borrows[i];
+        if (!br->is_match && !br->is_lexical && br->id >= mark) {
+            br->is_match = true;
+            br->has_owner = true;
+            br->owner_slot = slot;
+            br->scope_depth = (uint32_t)s->scope_count;
+        }
+    }
+}
+
+/* Lift the borrows with ids in [from, to) while an arm that binds no reference
+ * runs: nothing in it can reach the scrutinee any more. Returns the lifted
+ * targets in record order for resume_borrows. */
+static uint32_t *suspend_borrows(Sema *s, uint32_t from, uint32_t to) {
+    uint32_t *targets = NULL;
+    size_t n = 0;
+    size_t i;
+    for (i = 0; i < s->nborrows; i++) {
+        BorrowRec *br = &s->borrows[i];
+        if (br->id < from || br->id >= to || br->is_lexical) {
+            continue;
+        }
+        if (targets == NULL) {
+            targets = (uint32_t *)xmalloc_or_fatal(
+                (s->nborrows - i) * sizeof(uint32_t));
+        }
+        targets[n++] = br->target_slot;
+        br->target_slot = BORROW_SUSPENDED;
+    }
+    return targets;
+}
+
+static void resume_borrows(Sema *s, uint32_t *targets, uint32_t from,
+                           uint32_t to) {
+    size_t n = 0;
+    size_t i;
+    for (i = 0; targets != NULL && i < s->nborrows; i++) {
+        BorrowRec *br = &s->borrows[i];
+        if (br->id >= from && br->id < to &&
+            br->target_slot == BORROW_SUSPENDED) {
+            br->target_slot = targets[n++];
+        }
+    }
+    free(targets);
+}
+
+static void release_scrutinee_borrows(Sema *s, uint32_t slot) {
+    size_t i;
+    size_t w = 0;
+    for (i = 0; i < s->nborrows; i++) {
+        const BorrowRec *br = &s->borrows[i];
+        if (br->is_match && br->has_owner && br->owner_slot == slot) {
+            continue;
+        }
+        if (w != i) {
+            s->borrows[w] = *br;
+        }
+        w++;
     }
     s->nborrows = w;
 }
@@ -6487,6 +7582,30 @@ static RefOrigin ref_origin_local(const Sema *s, uint32_t scope) {
     return o;
 }
 
+/* The innermost reference-typed base of the field path `e`, or NULL when the
+ * path stays inside one local variable. */
+static const Expr *borrow_path_ref_base(const Sema *s, const Expr *e) {
+    while (e != NULL) {
+        if (e->kind == EX_GROUP) {
+            e = e->u.group.inner;
+        } else if (e->kind == EX_FIELD) {
+            e = e->u.field.base;
+            if (e != NULL && type_is_ref_id(s, e->resolved_type)) {
+                return e;
+            }
+        } else {
+            return NULL;
+        }
+    }
+    return NULL;
+}
+
+static bool expr_is_slot_ref(const Sema *s, const Expr *e) {
+    return e->kind == EX_CALL && e->call_is_builtin &&
+           e->call_target == (uint32_t)BI_SLOT_LOAD &&
+           type_is_ref_id(s, e->resolved_type);
+}
+
 static RefOrigin expr_ref_origin(Sema *s, const Expr *e) {
     RefOrigin out;
     out = ref_origin_none();
@@ -6516,8 +7635,18 @@ static RefOrigin expr_ref_origin(Sema *s, const Expr *e) {
             }
         }
         return out;
-    case EX_BORROW:
-        return ref_origin_local(s, (uint32_t)s->scope_count);
+    case EX_BORROW: {
+        /* A field reached through a reference lives where that reference
+         * points, not in this function. */
+        const Expr *via = borrow_path_ref_base(s, e->u.borrow.operand);
+        if (via != NULL) {
+            out = expr_ref_origin(s, via);
+        }
+        if (!out.has_ref) {
+            out = ref_origin_local(s, (uint32_t)s->scope_count);
+        }
+        return out;
+    }
     case EX_FIELD:
         if (!type_contains_ref(s, e->resolved_type)) {
             return out;
@@ -6583,11 +7712,33 @@ static RefOrigin expr_ref_origin(Sema *s, const Expr *e) {
         if (!type_contains_ref(s, e->resolved_type)) {
             return out;
         }
+        if (expr_is_slot_ref(s, e)) {
+            /* The enclosing `unchecked` block vouches for the buffer. */
+            out.has_ref = true;
+            return out;
+        }
         {
             size_t i;
             for (i = 0; i < e->u.call.nargs; i++) {
                 ref_origin_merge(&out,
                     expr_ref_origin(s, e->u.call.args[i]));
+            }
+            if (!out.has_ref) {
+                out = ref_origin_local(s, (uint32_t)s->scope_count);
+            }
+        }
+        return out;
+    case EX_METHOD_CALL:
+        if (!type_contains_ref(s, e->resolved_type)) {
+            return out;
+        }
+        {
+            size_t i;
+            ref_origin_merge(&out,
+                             expr_ref_origin(s, e->u.method_call.receiver));
+            for (i = 0; i < e->u.method_call.nargs; i++) {
+                ref_origin_merge(&out,
+                    expr_ref_origin(s, e->u.method_call.args[i]));
             }
             if (!out.has_ref) {
                 out = ref_origin_local(s, (uint32_t)s->scope_count);
@@ -6651,7 +7802,7 @@ static bool expr_place_has_call(const Expr *e) {
     if (e == NULL) {
         return false;
     }
-    if (e->kind == EX_CALL) {
+    if (e->kind == EX_CALL || e->kind == EX_METHOD_CALL) {
         return true;
     }
     if (e->kind == EX_FIELD) {
@@ -6672,8 +7823,9 @@ static bool consume_mut_ref_value(Sema *s, Expr *e, size_t off) {
     if (root == NULL || !type_is_ref_mut_id(s, e->resolved_type)) {
         return true;
     }
-    if (root->kind == EX_BORROW) {
-        return true;
+    if (root->kind == EX_BORROW || root->kind == EX_CALL ||
+        root->kind == EX_METHOD_CALL) {
+        return true; /* a new reference; its borrows are tracked by origin */
     }
     if (expr_ref_holder_slot(s, root, &holder)) {
         uint32_t hscope;
@@ -6690,7 +7842,45 @@ static bool consume_mut_ref_value(Sema *s, Expr *e, size_t off) {
     return false;
 }
 
-static void promote_stored_refs(Sema *s, Expr *e) {
+static bool expr_ref_holder_slot(Sema *s, const Expr *e, uint32_t *out);
+
+/* Scope a stored borrow of the reference variable `holder` must cover. A
+ * stored reborrow can leave the current block through an assignment, so it
+ * lasts as long as the holder unless a new local owns it; pinning extends the
+ * local case when that local is copied out. */
+static uint32_t stored_reborrow_scope(const Sema *s, uint32_t holder) {
+    return s->nll_collecting_local ? (uint32_t)s->scope_count
+                                   : slot_scope_get(s, holder);
+}
+
+static void promote_stored_refs(Sema *s, const Expr *e);
+
+/* Record that the value of `e` keeps the root of a borrowed place borrowed. */
+static void promote_borrow_place(Sema *s, const Expr *e) {
+    const Expr *op = e->u.borrow.operand;
+    uint32_t root;
+    if (op == NULL) {
+        return;
+    }
+    if (op->kind == EX_VAR) {
+        add_lexical_borrow(s, op->local_slot, e->u.borrow.is_mut);
+    } else if (op->kind == EX_SLICE && op->slice_from_array) {
+        add_lexical_borrow(s, op->local_slot, e->u.borrow.is_mut);
+    } else if (expr_ref_holder_slot(s, op, &root)) {
+        if (borrow_path_ref_base(s, op) != NULL) {
+            add_lexical_borrow_at(s, root, e->u.borrow.is_mut,
+                                  stored_reborrow_scope(s, root));
+        } else {
+            add_lexical_borrow(s, root, e->u.borrow.is_mut);
+        }
+    } else {
+        promote_stored_refs(s, borrow_path_ref_base(s, op));
+    }
+}
+
+static void promote_call_arg(Sema *s, const Expr *arg);
+
+static void promote_stored_refs(Sema *s, const Expr *e) {
     if (e == NULL || e->resolved_type == TID_INVALID) {
         return;
     }
@@ -6698,17 +7888,13 @@ static void promote_stored_refs(Sema *s, Expr *e) {
     case EX_GROUP:
         promote_stored_refs(s, e->u.group.inner);
         break;
-    case EX_BORROW: {
-        Expr *op = e->u.borrow.operand;
-        if (op != NULL && op->kind == EX_VAR) {
-            add_lexical_borrow(s, op->local_slot, e->u.borrow.is_mut);
-        }
+    case EX_BORROW:
+        promote_borrow_place(s, e);
         break;
-    }
     case EX_STRUCT_LIT: {
         size_t i;
         for (i = 0; i < e->u.struct_lit.nfields; i++) {
-            Expr *v = e->u.struct_lit.fields[i].value;
+            const Expr *v = e->u.struct_lit.fields[i].value;
             if (v != NULL &&
                 type_contains_ref(s, v->resolved_type)) {
                 promote_stored_refs(s, v);
@@ -6719,7 +7905,7 @@ static void promote_stored_refs(Sema *s, Expr *e) {
     case EX_VARIANT: {
         size_t i;
         for (i = 0; i < e->u.variant.nargs; i++) {
-            Expr *a = e->u.variant.args[i];
+            const Expr *a = e->u.variant.args[i];
             if (a != NULL && type_contains_ref(s, a->resolved_type)) {
                 promote_stored_refs(s, a);
             }
@@ -6729,7 +7915,7 @@ static void promote_stored_refs(Sema *s, Expr *e) {
     case EX_ARRAY_LIT: {
         size_t i;
         for (i = 0; i < e->u.array_lit.count; i++) {
-            Expr *a = e->u.array_lit.items[i];
+            const Expr *a = e->u.array_lit.items[i];
             if (a != NULL && type_contains_ref(s, a->resolved_type)) {
                 promote_stored_refs(s, a);
             }
@@ -6759,22 +7945,16 @@ static void promote_stored_refs(Sema *s, Expr *e) {
         {
             size_t i;
             for (i = 0; i < e->u.call.nargs; i++) {
-                Expr *arg = e->u.call.args[i];
-                Expr *root;
-                if (arg == NULL ||
-                    !type_contains_ref(s, arg->resolved_type)) {
-                    continue;
-                }
-                root = unwrap_group_expr(arg);
-                if (root != NULL && type_is_ref_mut_id(s, root->resolved_type) &&
-                    root->kind != EX_BORROW) {
-                    uint32_t holder;
-                    if (expr_ref_holder_slot(s, root, &holder)) {
-                        uint32_t hscope = slot_scope_get(s, holder);
-                        add_lexical_borrow_at(s, holder, true, hscope);
-                    }
-                }
-                promote_stored_refs(s, arg);
+                promote_call_arg(s, e->u.call.args[i]);
+            }
+        }
+        break;
+    case EX_METHOD_CALL:
+        if (type_contains_ref(s, e->resolved_type)) {
+            size_t i;
+            promote_call_arg(s, e->u.method_call.receiver);
+            for (i = 0; i < e->u.method_call.nargs; i++) {
+                promote_call_arg(s, e->u.method_call.args[i]);
             }
         }
         break;
@@ -6784,7 +7964,7 @@ static void promote_stored_refs(Sema *s, Expr *e) {
             promote_stored_refs(s, e->u.match_e.scrutinee);
         }
         for (i = 0; i < e->u.match_e.narms; i++) {
-            Expr *v = e->u.match_e.arms[i].value;
+            const Expr *v = e->u.match_e.arms[i].value;
             if (v != NULL && type_contains_ref(s, v->resolved_type)) {
                 promote_stored_refs(s, v);
             }
@@ -6802,13 +7982,62 @@ static void promote_stored_refs(Sema *s, Expr *e) {
     }
 }
 
+static void promote_call_arg(Sema *s, const Expr *arg) {
+    const Expr *root;
+    uint32_t holder;
+    if (arg == NULL || !type_contains_ref(s, arg->resolved_type)) {
+        return;
+    }
+    root = arg;
+    while (root->kind == EX_GROUP) {
+        root = root->u.group.inner;
+    }
+    /* A `&mut` view passed as shared stays borrowed as shared. */
+    if (root->kind != EX_BORROW &&
+        (arg->shared_view != 0 ||
+         type_is_ref_mut_id(s, root->resolved_type)) &&
+        expr_ref_holder_slot(s, root, &holder)) {
+        add_lexical_borrow_at(s, holder, arg->shared_view == 0,
+                              stored_reborrow_scope(s, holder));
+    }
+    promote_stored_refs(s, arg);
+}
+
+/* The value held by `owner_slot` is copied into a longer-lived place, so its
+ * borrows no longer end with the last use of that variable. */
+static void nll_pin_rhs_borrow_owners(Sema *s, const Expr *e);
+
 static void nll_pin_borrow_owner(Sema *s, uint32_t owner_slot) {
+    const ActiveMatch *am;
     size_t i;
+    while ((size_t)owner_slot < s->slot_ref_src.len &&
+           s->slot_ref_src.items[owner_slot] != 0) {
+        owner_slot = (uint32_t)s->slot_ref_src.items[owner_slot] - 1u;
+    }
+    for (am = s->active_matches; am != NULL; am = am->outer) {
+        if (am->slot == owner_slot) {
+            nll_pin_rhs_borrow_owners(s, am->scrutinee);
+            break;
+        }
+    }
     for (i = 0; i < s->nborrows; i++) {
         BorrowRec *br = &s->borrows[i];
-        if (br->is_lexical && br->has_owner &&
-            br->owner_slot == owner_slot) {
-            br->release_after_stmt = UINT32_MAX;
+        if (!br->has_owner || br->owner_slot != owner_slot) {
+            continue;
+        }
+        if (br->is_match) {
+            /* Borrow of a temporary scrutinee: outlives the match now. */
+            br->is_match = false;
+            br->is_lexical = true;
+            br->has_owner = false;
+        }
+        br->release_after_stmt = UINT32_MAX;
+        if ((size_t)br->target_slot < s->local_types.len &&
+            type_is_ref_like_id(s, s->local_types.items[br->target_slot])) {
+            uint32_t depth = slot_scope_get(s, br->target_slot);
+            if (depth < br->scope_depth) {
+                br->scope_depth = depth;
+            }
         }
     }
 }
@@ -6827,6 +8056,10 @@ static void nll_pin_rhs_borrow_owners(Sema *s, const Expr *e) {
             type_contains_ref(s, e->resolved_type)) {
             nll_pin_borrow_owner(s, e->local_slot);
         }
+        break;
+    case EX_BORROW:
+        nll_pin_rhs_borrow_owners(
+            s, borrow_path_ref_base(s, e->u.borrow.operand));
         break;
     case EX_FIELD:
         if (type_contains_ref(s, e->resolved_type)) {
@@ -6880,6 +8113,14 @@ static void nll_pin_rhs_borrow_owners(Sema *s, const Expr *e) {
                 if (a != NULL && type_contains_ref(s, a->resolved_type)) {
                     nll_pin_rhs_borrow_owners(s, a);
                 }
+            }
+        }
+        break;
+    case EX_METHOD_CALL:
+        if (type_contains_ref(s, e->resolved_type)) {
+            nll_pin_rhs_borrow_owners(s, e->u.method_call.receiver);
+            for (i = 0; i < e->u.method_call.nargs; i++) {
+                nll_pin_rhs_borrow_owners(s, e->u.method_call.args[i]);
             }
         }
         break;
@@ -6991,42 +8232,36 @@ static bool resolve_base_type(Sema *s, TypeRef *tr, bool allow_ref,
 }
 
 static TypeId intern_array(Sema *s, TypeId elem, uint32_t len) {
-    size_t i;
-    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
-        if (s->prog->types[i].kind == TY_ARRAY &&
-            s->prog->types[i].base == elem &&
-            s->prog->types[i].array_len == len) {
-            return (TypeId)i;
-        }
+    TypeId found = type_map_find_base(s, TY_ARRAY, elem, len);
+    if (found != TID_INVALID) {
+        return found;
     }
     return sema_add_type(s, TY_ARRAY, elem, len, NULL, NULL);
 }
 
 static TypeId intern_fn_type(Sema *s, TypeId ret, const TypeId *params,
                              size_t nparams) {
-    size_t i;
-    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
-        const TypeDef *td = &s->prog->types[i];
-        if (td->kind == TY_FN && td->fn_ret == ret &&
-            td->nfn_params == nparams &&
-            (nparams == 0 ||
-             memcmp(td->fn_params, params,
-                    nparams * sizeof(TypeId)) == 0)) {
-            return (TypeId)i;
-        }
+    TypeDef want;
+    TypeId id;
+    TypeId *copy = NULL;
+    if (nparams > 0) {
+        copy = (TypeId *)arena_alloc(s->arena, nparams * sizeof(TypeId));
+        memcpy(copy, params, nparams * sizeof(TypeId));
     }
-    {
-        TypeId id = sema_add_type(s, TY_FN, ret, 0, NULL, NULL);
-        TypeDef *td = &s->prog->types[id];
-        td->fn_ret = ret;
-        td->nfn_params = (uint32_t)nparams;
-        if (nparams > 0) {
-            td->fn_params = (TypeId *)arena_alloc(
-                s->arena, nparams * sizeof(TypeId));
-            memcpy(td->fn_params, params, nparams * sizeof(TypeId));
-        }
+    memset(&want, 0, sizeof(want));
+    want.kind = TY_FN;
+    want.fn_ret = ret;
+    want.nfn_params = (uint32_t)nparams;
+    want.fn_params = copy;
+    id = type_map_find(s, &want);
+    if (id != TID_INVALID) {
         return id;
     }
+    id = sema_add_type(s, TY_FN, ret, 0, NULL, NULL);
+    s->prog->types[id].fn_ret = ret;
+    s->prog->types[id].nfn_params = (uint32_t)nparams;
+    s->prog->types[id].fn_params = copy;
+    return id;
 }
 
 static bool resolve_type(Sema *s, TypeRef *tr, bool allow_ref) {
@@ -7212,6 +8447,35 @@ static bool resolve_type(Sema *s, TypeRef *tr, bool allow_ref) {
 }
 
 static bool synth(Sema *s, Expr *e, SType *out);
+
+/* True when `e` is the place, or part of the path to the place, that the
+   current argument views as shared. */
+static bool in_shared_view(const Sema *s, const Expr *e) {
+    const Expr *place = s->shared_view_field;
+    while (place != NULL && place != e) {
+        if (place->kind == EX_GROUP) {
+            place = place->u.group.inner;
+        } else if (place->kind == EX_FIELD) {
+            place = place->u.field.base;
+        } else {
+            return false;
+        }
+    }
+    return place != NULL;
+}
+
+/* Read a place passed as a reference argument. A `&mut` field seen only
+   through `&T` may be read through a shared holder, and while its holder has
+   other shared borrows. */
+static bool synth_view_arg(Sema *s, Expr *arg, const Expr *root, TypeId want,
+                           SType *out) {
+    const Expr *saved = s->shared_view_field;
+    bool ok;
+    s->shared_view_field = type_is_ref_mut_id(s, want) ? NULL : root;
+    ok = synth(s, arg, out);
+    s->shared_view_field = saved;
+    return ok;
+}
 static FunctionDecl *trait_method_lookup(const TraitDecl *td, Ident name);
 static bool synth_method_call(Sema *s, Expr *e, SType *out);
 static bool check_expr(Sema *s, Expr *e, TypeId want, DiagCode mismatch,
@@ -7334,6 +8598,9 @@ static bool consume_value(Sema *s, Expr *e) {
         }
         base->local_slot = slot;
         s->moved.items[slot] |= fbit;
+        if (type_needs_flag(s, fty)) {
+            e->moved_box = true;
+        }
         return true;
     }
     default:
@@ -8061,7 +9328,7 @@ static int synth_handle_builtin(Sema *s, Expr *e, SType *out) {
     TypeId t = TID_INVALID;
     TypeId ret = TID_VOID;
     TypeId aux = 0;
-    if (!builtin_lookup(e->u.call.callee, &bid)) {
+    if (!builtin_lookup(s, e->u.call.callee, &bid)) {
         return -1;
     }
     switch (bid) {
@@ -8451,6 +9718,141 @@ static bool synth_indirect_call(Sema *s, Expr *e, TypeId fn_ty,
     return true;
 }
 
+/* A slot outlives every borrow the checker can see and may be moved to another
+ * thread with its buffer, so it cannot hold references, slices or threads. */
+static bool type_is_storable(const Sema *s, TypeId id, MarkSet *seen) {
+    const TypeDef *td;
+    size_t i;
+    if (id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
+        return false;
+    }
+    td = &s->prog->types[id];
+    switch (td->kind) {
+    case TY_VOID:
+    case TY_REF_SHARED:
+    case TY_REF_MUT:
+    case TY_SLICE_SHARED:
+    case TY_SLICE_MUT:
+    case TY_THREAD:
+        return false;
+    case TY_ARRAY:
+        return type_is_storable(s, td->base, seen);
+    case TY_STRUCT:
+        if (seen->marks[id] != 0u) {
+            return true;
+        }
+        marks_set(seen, id, 1u);
+        for (i = 0; td->st != NULL && i < td->st->nfields; i++) {
+            if (!type_is_storable(s, td->st->fields[i].type.resolved,
+                                  seen)) {
+                return false;
+            }
+        }
+        return td->st != NULL;
+    case TY_ENUM:
+        if (seen->marks[id] != 0u) {
+            return true;
+        }
+        marks_set(seen, id, 1u);
+        for (i = 0; td->en != NULL && i < td->en->nvariants; i++) {
+            size_t pi;
+            for (pi = 0; pi < td->en->variants[i].npayload; pi++) {
+                if (!type_is_storable(
+                        s, td->en->variants[i].payload[pi].resolved, seen)) {
+                    return false;
+                }
+            }
+        }
+        return td->en != NULL;
+    default:
+        return true;
+    }
+}
+
+/* Resolve the element type of a raw slot operation. A type argument spelled
+ * `&T` or `&mut T` asks `slot_load` for a reference to the slot; it is
+ * reported in `*slot_ref` when the caller allows it. */
+static bool resolve_slot_type(Sema *s, Expr *e, bool need_copy,
+                              TypeId *slot_ref, TypeId *out) {
+    TypeRef *tr = &e->u.call.type_args[0];
+    MarkSet *seen;
+    TypeId t;
+    bool ok;
+    if (slot_ref != NULL && tr->is_ref) {
+        TypeRef elem = *tr;
+        elem.is_ref = false;
+        elem.ref_mut = false;
+        elem.span = tr->base_span;
+        elem.resolved = TID_INVALID;
+        if (!resolve_type(s, &elem, false)) {
+            return false;
+        }
+        t = elem.resolved;
+        *slot_ref = intern_ref(s, t, tr->ref_mut);
+        tr->resolved = *slot_ref;
+    } else {
+        if (!resolve_type(s, tr, false)) {
+            return false;
+        }
+        t = tr->resolved;
+    }
+    seen = marks_begin(s);
+    ok = type_is_storable(s, t, seen);
+    marks_end(s, seen);
+    if (!ok) {
+        diag_set(s->diag, E0343, e->u.call.callee.offset,
+                 "slot type cannot contain a reference, slice, or Thread");
+        return false;
+    }
+    if (need_copy && !type_is_copy_id(s, t)) {
+        diag_set(s->diag, E0343, e->u.call.callee.offset,
+                 "slot type must be Copy");
+        return false;
+    }
+    *out = t;
+    return true;
+}
+
+/* `buf_reserve[T](b, n)`, `buf_free[T](b, lo, hi)` and `buf_free[T](b)`. */
+static bool synth_typed_buf_call(Sema *s, Expr *e, BuiltinId bid,
+                                 SType *out) {
+    size_t want = bid == BI_BUF_RESERVE ? 2u
+                  : e->u.call.nargs == 1u ? 1u : 3u;
+    size_t i;
+    TypeId t;
+    if (e->u.call.ntype_args != 1) {
+        diag_set(s->diag, E0342, e->u.call.callee.offset,
+                 "wrong number of type arguments");
+        return false;
+    }
+    if (!resolve_slot_type(s, e, false, NULL, &t)) {
+        return false;
+    }
+    if (e->u.call.nargs != want) {
+        diag_set(s->diag, E0305, e->u.call.callee.offset, NULL);
+        return false;
+    }
+    for (i = 0; i < want; i++) {
+        if (!check_expr(s, e->u.call.args[i], i == 0 ? TID_BUF : TID_I64,
+                        E0306, SIZE_MAX)) {
+            return false;
+        }
+    }
+    e->call_is_builtin = true;
+    e->call_target = (uint32_t)bid;
+    e->call_type_id = (uint32_t)t;
+    e->call_cb_slot = UINT32_MAX;
+    if (bid == BI_BUF_FREE && want == 3u && type_needs_cleanup(s, t)) {
+        /* Buffer, low bound, and running index of the destroy loop. */
+        e->call_cb_slot = alloc_slot(s, TID_BUF);
+        (void)alloc_slot(s, TID_I64);
+        (void)alloc_slot(s, TID_I64);
+    }
+    set_real(e, TID_VOID);
+    *out = make_real(TID_VOID);
+    return true;
+}
+
 static bool synth_call(Sema *s, Expr *e, SType *out) {
     BuiltinId bid = BI_COUNT;
     bool is_builtin;
@@ -8490,18 +9892,19 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                 Expr *arg = e->u.call.args[ai];
                 TypeId want = ftd->fn_params[ai];
                 bool handled = false;
+                arg->shared_view = 0;
                 if (type_is_ref_like_id(s, want) && arg->kind == EX_VAR) {
                     ScopeEntry *ent = lookup_scope_value(s, arg->u.var.name);
                     if (ent != NULL && ent->cd == NULL &&
-                        ent->type == want && type_is_ref_like_id(s, ent->type)) {
-                        bool arg_mut = type_is_mutable_view_id(s, ent->type);
+                        view_arg_matches(s, ent->type, want)) {
+                        bool arg_mut = type_is_mutable_view_id(s, want);
                         if (arg_mut ? has_borrow_any(s, ent->slot)
                                     : has_mut_borrow(s, ent->slot)) {
                             diag_set(s->diag, E0402, arg->span.offset, NULL);
                             return false;
                         }
                         arg->local_slot = ent->slot;
-                        set_real(arg, want);
+                        set_view_arg(arg, ent->type, want);
                         (void)add_borrow(s, ent->slot, arg_mut, false);
                         handled = true;
                     }
@@ -8514,10 +9917,11 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                          (root->kind == EX_UNARY &&
                           root->u.unary.op == UNARY_DEREF))) {
                         SType arg_st;
-                        if (!synth(s, arg, &arg_st)) {
+                        if (!synth_view_arg(s, arg, root, want, &arg_st)) {
                             return false;
                         }
-                        if (arg_st.kind == SK_REAL && arg_st.type == want) {
+                        if (arg_st.kind == SK_REAL &&
+                            view_arg_matches(s, arg_st.type, want)) {
                             bool want_mut = type_is_ref_mut_id(s, want);
                             uint32_t holder;
                             if (expr_ref_holder_slot(s, root, &holder)) {
@@ -8529,7 +9933,7 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                                 }
                                 (void)add_borrow(s, holder, want_mut, false);
                             }
-                            set_real(arg, want);
+                            set_view_arg(arg, arg_st.type, want);
                             handled = true;
                         }
                     }
@@ -8615,25 +10019,37 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
             return false;
         }
     }
+    {
+        BuiltinId raw;
+        if (builtin_lookup(s, e->u.call.callee, &raw) &&
+            (raw == BI_BUF_RESERVE || raw == BI_BUF_FREE ||
+             raw == BI_SLOT_LOAD || raw == BI_SLOT_STORE ||
+             raw == BI_SLOT_GET_OPT || raw == BI_SLOT_TRY_PUSH)) {
+            if (s->unchecked_depth == 0u) {
+                diag_set(s->diag, E0368, e->u.call.callee.offset,
+                         "raw slot operations require an unchecked block");
+                return false;
+            }
+            if ((raw == BI_BUF_RESERVE || raw == BI_BUF_FREE) &&
+                e->u.call.ntype_args != 0) {
+                return synth_typed_buf_call(s, e, raw, out);
+            }
+            e->call_type_id = (uint32_t)TID_VOID;
+        }
+    }
     if (
         (ident_eq_cstr(e->u.call.callee, "slot_load", 9) ||
          ident_eq_cstr(e->u.call.callee, "slot_store", 10))) {
         bool is_load = ident_eq_cstr(e->u.call.callee, "slot_load", 9);
         TypeId t;
-        TypeKind tk;
+        TypeId slot_ref = TID_INVALID;
         if (e->u.call.ntype_args != 1) {
             diag_set(s->diag, E0342, e->u.call.callee.offset,
                      "slot_load/slot_store require exactly one type argument");
             return false;
         }
-        if (!resolve_type(s, &e->u.call.type_args[0], false)) {
-            return false;
-        }
-        t = e->u.call.type_args[0].resolved;
-        tk = type_kind(s, t);
-        if (!typekind_is_copy_scalar(tk)) {
-            diag_set(s->diag, E0343, e->u.call.callee.offset,
-                     "slot type must be a Copy scalar or str");
+        if (!resolve_slot_type(s, e, false, is_load ? &slot_ref : NULL,
+                               &t)) {
             return false;
         }
         nparams = is_load ? 2u : 3u;
@@ -8653,7 +10069,7 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
         e->call_is_builtin = true;
         e->call_target = (uint32_t)(is_load ? BI_SLOT_LOAD : BI_SLOT_STORE);
         e->call_type_id = (uint32_t)t;
-        ret = is_load ? t : TID_VOID;
+        ret = !is_load ? TID_VOID : slot_ref != TID_INVALID ? slot_ref : t;
         set_real(e, ret);
         *out = make_real(ret);
         return true;
@@ -8661,7 +10077,6 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
     if (
         ident_eq_cstr(e->u.call.callee, "slot_get_opt", 12)) {
         TypeId t;
-        TypeKind tk;
         StructDecl *osd = NULL;
         EnumDecl *oed = NULL;
         bool os_struct = false;
@@ -8673,14 +10088,7 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                      "slot_get_opt requires exactly one type argument");
             return false;
         }
-        if (!resolve_type(s, &e->u.call.type_args[0], false)) {
-            return false;
-        }
-        t = e->u.call.type_args[0].resolved;
-        tk = type_kind(s, t);
-        if (!typekind_is_copy_scalar(tk)) {
-            diag_set(s->diag, E0343, e->u.call.callee.offset,
-                     "slot type must be a Copy scalar or str");
+        if (!resolve_slot_type(s, e, true, NULL, &t)) {
             return false;
         }
         if (e->u.call.nargs != 3u) {
@@ -8718,20 +10126,12 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
     if (
         ident_eq_cstr(e->u.call.callee, "slot_try_push", 13)) {
         TypeId t;
-        TypeKind tk;
         if (e->u.call.ntype_args != 1) {
             diag_set(s->diag, E0342, e->u.call.callee.offset,
                      "slot_try_push requires exactly one type argument");
             return false;
         }
-        if (!resolve_type(s, &e->u.call.type_args[0], false)) {
-            return false;
-        }
-        t = e->u.call.type_args[0].resolved;
-        tk = type_kind(s, t);
-        if (!typekind_is_copy_scalar(tk)) {
-            diag_set(s->diag, E0343, e->u.call.callee.offset,
-                     "slot type must be a Copy scalar or str");
+        if (!resolve_slot_type(s, e, true, NULL, &t)) {
             return false;
         }
         if (e->u.call.nargs != 4u) {
@@ -8789,7 +10189,7 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                      "function is not generic");
             return false;
         } else {
-            is_builtin = builtin_lookup(e->u.call.callee, &bid);
+            is_builtin = builtin_lookup(s, e->u.call.callee, &bid);
             if (!is_builtin) {
                 fn = function_lookup(s, e->u.call.callee);
                 if (fn == NULL) {
@@ -8834,6 +10234,7 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
             Expr *arg = e->u.call.args[i];
             TypeId want;
             bool handled_ref = false;
+            arg->shared_view = 0;
             if (is_builtin) {
                 const BuiltinParam *bp = &SEMA_BUILTINS[bid].params[i];
                 if (bp->is_ref) {
@@ -8845,22 +10246,20 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                 want = fn->params[i].type.resolved;
             }
             if (type_is_ref_like_id(s, want) && arg->kind == EX_VAR) {
-                TypeId local_ty;
                 uint32_t slot;
                 ScopeEntry *ent = lookup_scope_value(s, arg->u.var.name);
                 if (ent != NULL && ent->cd == NULL &&
-                    ent->type == want && type_is_ref_like_id(s, ent->type)) {
+                    view_arg_matches(s, ent->type, want)) {
                     bool arg_mut;
-                    local_ty = ent->type;
                     slot = ent->slot;
-                    arg_mut = type_is_mutable_view_id(s, local_ty);
+                    arg_mut = type_is_mutable_view_id(s, want);
                     if (arg_mut ? has_borrow_any(s, slot)
                                 : has_mut_borrow(s, slot)) {
                         diag_set(s->diag, E0402, arg->span.offset, NULL);
                         return false;
                     }
                     arg->local_slot = slot;
-                    set_real(arg, want);
+                    set_view_arg(arg, ent->type, want);
                     (void)add_borrow(s, slot, arg_mut, false);
                     handled_ref = true;
                 }
@@ -8873,10 +10272,11 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                      (root->kind == EX_UNARY &&
                       root->u.unary.op == UNARY_DEREF))) {
                     SType arg_st;
-                    if (!synth(s, arg, &arg_st)) {
+                    if (!synth_view_arg(s, arg, root, want, &arg_st)) {
                         return false;
                     }
-                    if (arg_st.kind == SK_REAL && arg_st.type == want) {
+                    if (arg_st.kind == SK_REAL &&
+                        view_arg_matches(s, arg_st.type, want)) {
                         bool want_mut = type_is_ref_mut_id(s, want);
                         uint32_t holder;
                         if (expr_ref_holder_slot(s, root, &holder)) {
@@ -8888,7 +10288,7 @@ static bool synth_call(Sema *s, Expr *e, SType *out) {
                             }
                             (void)add_borrow(s, holder, want_mut, false);
                         }
-                        set_real(arg, want);
+                        set_view_arg(arg, arg_st.type, want);
                         handled_ref = true;
                     } else {
                         diag_set(s->diag, E0306, arg->span.offset, NULL);
@@ -8926,6 +10326,13 @@ static FunctionDecl *impl_method_for_trait_method(ImplDecl *impl,
     return NULL;
 }
 
+/* True when a trait method takes its receiver as `&Self`. */
+static bool method_takes_self_ref(const FunctionDecl *tm) {
+    return tm->nparams > 0 && tm->params[0].type.is_ref &&
+           tm->params[0].type.is_named &&
+           ident_eq_cstr(tm->params[0].type.name, "Self", 4);
+}
+
 static FunctionDecl *impl_method_lookup_name(ImplDecl *impl, Ident name) {
     size_t i;
     for (i = 0; i < impl->nmethods; i++) {
@@ -8939,6 +10346,8 @@ static FunctionDecl *impl_method_lookup_name(ImplDecl *impl, Ident name) {
 }
 
 static bool synth_method_call(Sema *s, Expr *e, SType *out) {
+    ImplIter it;
+    ImplDecl *impl;
     SType recv_st;
     TypeId recv_ty;
     ImplDecl *sel_impl = NULL;
@@ -8952,6 +10361,8 @@ static bool synth_method_call(Sema *s, Expr *e, SType *out) {
     FunctionDecl *fn = NULL;
     size_t i;
     size_t nparams;
+    size_t borrow_mark = s->nborrows;
+    TypeId self_ty;
     if (s->contract_mode) {
         diag_set(s->diag, E0333, e->u.method_call.method_offset,
                  "contract expressions are pure and cannot call methods");
@@ -8966,9 +10377,10 @@ static bool synth_method_call(Sema *s, Expr *e, SType *out) {
         return false;
     }
     recv_ty = recv_st.type;
+    self_ty = recv_ty;
     /* Inherent methods take precedence over trait methods. */
-    for (i = 0; i < s->prog->nimpls; i++) {
-        ImplDecl *impl = s->prog->impls[i];
+    impl_iter_method(s, &it, true, e->u.method_call.method, recv_ty);
+    while ((impl = impl_iter_next(&it)) != NULL) {
         FunctionDecl *im;
         TypeId bindings[AEGIR_MAX_GENERIC_PARAMS];
         TraitSolve ts;
@@ -9008,11 +10420,12 @@ static bool synth_method_call(Sema *s, Expr *e, SType *out) {
         return false;
     }
     if (nmatch == 0) {
-        for (i = 0; i < s->prog->nimpls; i++) {
-            ImplDecl *impl = s->prog->impls[i];
+        impl_iter_method(s, &it, false, e->u.method_call.method, recv_ty);
+        while ((impl = impl_iter_next(&it)) != NULL) {
             FunctionDecl *tm;
             FunctionDecl *im;
             TypeId bindings[AEGIR_MAX_GENERIC_PARAMS];
+            TypeId target = recv_ty;
             TraitSolve ts;
             if (impl->is_inherent || impl->trait == NULL) {
                 continue;
@@ -9024,7 +10437,13 @@ static bool synth_method_call(Sema *s, Expr *e, SType *out) {
             if (tm == NULL) {
                 continue;
             }
-            if (!match_impl_target_concrete(s, impl, recv_ty, bindings)) {
+            if (method_takes_self_ref(tm)) {
+                if (type_kind(s, recv_ty) != TY_REF_SHARED) {
+                    continue;
+                }
+                target = type_def(s, recv_ty)->base;
+            }
+            if (!match_impl_target_concrete(s, impl, target, bindings)) {
                 continue;
             }
             nstructural++;
@@ -9042,6 +10461,7 @@ static bool synth_method_call(Sema *s, Expr *e, SType *out) {
             if (nmatch == 1) {
                 size_t bi;
                 sel_impl = impl;
+                self_ty = target;
                 sel_tm = tm;
                 sel_im = im;
                 for (bi = 0; bi < impl->ntype_params; bi++) {
@@ -9118,7 +10538,7 @@ static bool synth_method_call(Sema *s, Expr *e, SType *out) {
             return false;
         }
     }
-    if (!instantiate_impl_method(s, sel_impl, sel_im, recv_ty, sel_bind,
+    if (!instantiate_impl_method(s, sel_impl, sel_im, self_ty, sel_bind,
                                  method_args, e->u.method_call.ntype_args,
                                  e->u.method_call.method_offset, &fn)) {
         return false;
@@ -9140,28 +10560,26 @@ static bool synth_method_call(Sema *s, Expr *e, SType *out) {
         return false;
     }
     {
-        size_t borrow_mark = s->nborrows;
         for (i = 1; i < nparams; i++) {
             Expr *arg = e->u.method_call.args[i - 1u];
             TypeId want = fn->params[i].type.resolved;
             bool handled_ref = false;
-            if (type_is_ref_id(s, want) && arg->kind == EX_VAR) {
-                TypeId local_ty;
+            arg->shared_view = 0;
+            if (type_is_ref_like_id(s, want) && arg->kind == EX_VAR) {
                 uint32_t slot;
                 ScopeEntry *ent = lookup_scope_value(s, arg->u.var.name);
                 if (ent != NULL && ent->cd == NULL &&
-                    ent->type == want && type_is_ref_id(s, ent->type)) {
+                    view_arg_matches(s, ent->type, want)) {
                     bool arg_mut;
-                    local_ty = ent->type;
                     slot = ent->slot;
-                    arg_mut = type_is_ref_mut_id(s, local_ty);
+                    arg_mut = type_is_mutable_view_id(s, want);
                     if (arg_mut ? has_borrow_any(s, slot)
                                 : has_mut_borrow(s, slot)) {
                         diag_set(s->diag, E0402, arg->span.offset, NULL);
                         return false;
                     }
                     arg->local_slot = slot;
-                    set_real(arg, want);
+                    set_view_arg(arg, ent->type, want);
                     (void)add_borrow(s, slot, arg_mut, false);
                     handled_ref = true;
                 }
@@ -9174,10 +10592,11 @@ static bool synth_method_call(Sema *s, Expr *e, SType *out) {
                      (root->kind == EX_UNARY &&
                       root->u.unary.op == UNARY_DEREF))) {
                     SType arg_st;
-                    if (!synth(s, arg, &arg_st)) {
+                    if (!synth_view_arg(s, arg, root, want, &arg_st)) {
                         return false;
                     }
-                    if (arg_st.kind == SK_REAL && arg_st.type == want) {
+                    if (arg_st.kind == SK_REAL &&
+                        view_arg_matches(s, arg_st.type, want)) {
                         bool want_mut = type_is_ref_mut_id(s, want);
                         uint32_t holder;
                         if (expr_ref_holder_slot(s, root, &holder)) {
@@ -9189,7 +10608,7 @@ static bool synth_method_call(Sema *s, Expr *e, SType *out) {
                             }
                             (void)add_borrow(s, holder, want_mut, false);
                         }
-                        set_real(arg, want);
+                        set_view_arg(arg, arg_st.type, want);
                         handled_ref = true;
                     } else {
                         diag_set(s->diag, E0306, arg->span.offset, NULL);
@@ -9294,6 +10713,10 @@ static bool synth_field(Sema *s, Expr *e, SType *out) {
     for (i = 0; i < sd->nfields; i++) {
         if (ident_eq(sd->fields[i].name, e->u.field.field)) {
             TypeId fty = sd->fields[i].type.resolved;
+            if (!require_field_access(s, sd, i, false,
+                                      e->u.field.field.offset)) {
+                return false;
+            }
             if (handled_local_struct) {
                 uint32_t fbit =
                     (i < 16u) ? (1u << (uint32_t)i) : SEMA_MOVED_WHOLE;
@@ -9304,7 +10727,8 @@ static bool synth_field(Sema *s, Expr *e, SType *out) {
             }
             if (type_is_ref_id(s, bty) &&
                 !type_is_ref_mut_id(s, bty) &&
-                type_contains_mut_ref(s, fty)) {
+                type_contains_mut_ref(s, fty) &&
+                !(in_shared_view(s, e) && type_is_ref_mut_id(s, fty))) {
                 diag_set(s->diag, E0404,
                          e->u.field.field.offset, NULL);
                 return false;
@@ -9312,7 +10736,8 @@ static bool synth_field(Sema *s, Expr *e, SType *out) {
             if (type_contains_mut_ref(s, fty)) {
                 uint32_t holder;
                 if (expr_ref_holder_slot(s, e->u.field.base, &holder) &&
-                    has_borrow_any(s, holder)) {
+                    (in_shared_view(s, e) ? has_mut_borrow(s, holder)
+                                               : has_borrow_any(s, holder))) {
                     diag_set(s->diag, E0402,
                              e->u.field.field.offset, NULL);
                     return false;
@@ -9328,6 +10753,147 @@ static bool synth_field(Sema *s, Expr *e, SType *out) {
     return false;
 }
 
+/* Resolve the field path `p` of `&p` / `&mut p` without moving anything out of
+ * it. Reports the borrow-checked root variable in `*root`. */
+static bool resolve_borrow_path(Sema *s, Expr *p, bool is_mut, size_t amp,
+                                TypeId *out_ty, uint32_t *root) {
+    const StructDecl *sd;
+    TypeId bty;
+    TypeId sty;
+    size_t i;
+    if (p->kind == EX_GROUP) {
+        if (!resolve_borrow_path(s, p->u.group.inner, is_mut, amp, out_ty,
+                                 root)) {
+            return false;
+        }
+        set_real(p, *out_ty);
+        return true;
+    }
+    if (p->kind == EX_VAR) {
+        ScopeEntry *ent = lookup_scope_value(s, p->u.var.name);
+        if (ent == NULL) {
+            if (const_lookup(s, p->u.var.name) != NULL ||
+                global_lookup(s, p->u.var.name) != NULL) {
+                diag_set(s->diag, E0405, amp,
+                         "cannot borrow a field of a global variable");
+            } else if (function_name_any(s, p->u.var.name)) {
+                diag_set(s->diag, E0316, p->u.var.name.offset, NULL);
+            } else {
+                diag_set(s->diag, E0301, p->u.var.name.offset, NULL);
+            }
+            return false;
+        }
+        if (ent->cd != NULL) {
+            diag_set(s->diag, E0405, amp, "cannot borrow a constant");
+            return false;
+        }
+        if (!sema_defer_check_ref(s, ent->slot, ent->type,
+                                  p->u.var.name.offset)) {
+            return false;
+        }
+        if ((s->moved.items[ent->slot] & SEMA_MOVED_WHOLE) != 0) {
+            diag_set(s->diag, E0401, p->u.var.name.offset, NULL);
+            return false;
+        }
+        p->local_slot = ent->slot;
+        set_real(p, ent->type);
+        *out_ty = ent->type;
+        *root = ent->slot;
+        return true;
+    }
+    if (p->kind == EX_CALL || p->kind == EX_METHOD_CALL) {
+        /* A returned reference; the call has borrowed what it needs. */
+        SType st;
+        if (!synth(s, p, &st)) {
+            return false;
+        }
+        if (st.kind == SK_REAL && type_is_ref_id(s, st.type)) {
+            *out_ty = st.type;
+            *root = UINT32_MAX;
+            return true;
+        }
+    }
+    if (p->kind != EX_FIELD) {
+        diag_set(s->diag, E0405, amp,
+                 "a borrow must name a variable or a field path of one");
+        return false;
+    }
+    if (!resolve_borrow_path(s, p->u.field.base, is_mut, amp, &bty, root)) {
+        return false;
+    }
+    sty = bty;
+    if (type_is_ref_id(s, bty)) {
+        if (is_mut && !type_is_ref_mut_id(s, bty)) {
+            diag_set(s->diag, E0404, amp,
+                     "cannot borrow mutably through a shared reference");
+            return false;
+        }
+        sty = type_def(s, bty)->base;
+    }
+    /* Lowering narrows a reference to the enclosing struct step by step. */
+    (void)intern_ref(s, sty, is_mut);
+    if (type_kind(s, sty) != TY_STRUCT) {
+        diag_set(s->diag, E0322, p->u.field.field.offset, NULL);
+        return false;
+    }
+    sd = struct_of_type(s, sty);
+    if (sd == NULL) {
+        internal_error_fatal("missing struct declaration for field borrow");
+    }
+    for (i = 0; i < sd->nfields; i++) {
+        if (ident_eq(sd->fields[i].name, p->u.field.field)) {
+            const Expr *base = unwrap_group_expr(p->u.field.base);
+            TypeId fty = sd->fields[i].type.resolved;
+            if (!require_field_access(s, sd, i, is_mut,
+                                      p->u.field.field.offset)) {
+                return false;
+            }
+            if (base->kind == EX_VAR && !type_is_ref_id(s, bty)) {
+                uint32_t fbit =
+                    (i < 16u) ? (1u << (uint32_t)i) : SEMA_MOVED_WHOLE;
+                if ((s->moved.items[base->local_slot] & fbit) != 0) {
+                    diag_set(s->diag, E0401, p->span.offset, NULL);
+                    return false;
+                }
+            }
+            p->field_index = (uint32_t)i;
+            set_real(p, fty);
+            *out_ty = fty;
+            return true;
+        }
+    }
+    diag_set(s->diag, E0320, p->u.field.field.offset, NULL);
+    return false;
+}
+
+static bool synth_field_borrow(Sema *s, Expr *e, SType *out) {
+    Expr *op = e->u.borrow.operand;
+    bool is_mut = e->u.borrow.is_mut;
+    TypeId ty = TID_INVALID;
+    TypeId result_ty;
+    uint32_t root = UINT32_MAX;
+    if (!resolve_borrow_path(s, op, is_mut, e->u.borrow.amp_offset, &ty,
+                             &root)) {
+        return false;
+    }
+    if (type_is_ref_like_id(s, ty) || type_kind(s, ty) == TY_ARRAY) {
+        diag_set(s->diag, E0405, e->u.borrow.amp_offset,
+                 "cannot borrow a reference, slice, or array field");
+        return false;
+    }
+    if (root != UINT32_MAX) {
+        if (is_mut ? has_borrow_any(s, root) : has_mut_borrow(s, root)) {
+            diag_set(s->diag, E0402, e->u.borrow.amp_offset, NULL);
+            return false;
+        }
+        (void)add_borrow(s, root, is_mut, false);
+    }
+    result_ty = intern_ref(s, ty, is_mut);
+    set_real(e, result_ty);
+    *out = make_real(result_ty);
+    return true;
+}
+
 static bool synth_borrow(Sema *s, Expr *e, SType *out) {
     Expr *op = e->u.borrow.operand;
     Expr *base_var = op;
@@ -9338,6 +10904,9 @@ static bool synth_borrow(Sema *s, Expr *e, SType *out) {
     if (op != NULL && op->kind == EX_SLICE) {
         ranged = true;
         base_var = op->u.slice.base;
+    }
+    if (op != NULL && op->kind == EX_FIELD) {
+        return synth_field_borrow(s, e, out);
     }
     if (op == NULL || base_var == NULL || base_var->kind != EX_VAR) {
         diag_set(s->diag, E0405, e->u.borrow.amp_offset, NULL);
@@ -9611,6 +11180,11 @@ static bool synth_struct_lit(Sema *s, Expr *e, SType *out) {
     if (sd == NULL) {
         internal_error_fatal("missing struct declaration");
     }
+    if (struct_is_foreign_sealed(s, sd)) {
+        diag_set(s->diag, E0371, e->u.struct_lit.name_offset,
+                 "a sealed struct can only be built in its defining module");
+        return false;
+    }
     if (e->u.struct_lit.nfields > SEMA_MAX_AGG) {
         internal_error_fatal("too many struct literal fields");
     }
@@ -9882,7 +11456,7 @@ static bool synth_unary(Sema *s, Expr *e, SType *out) {
             }
             inner = type_def(s, opst.type)->base;
         }
-        if (!type_is_copy_id(s, inner)) {
+        if (!type_is_copy_id(s, inner) && s->scrutinee != e) {
             diag_set(s->diag, E0407, e->u.unary.op_offset, NULL);
             return false;
         }
@@ -9995,7 +11569,7 @@ static bool synth_spawn(Sema *s, Expr *e, SType *out) {
                  "global initializer cannot spawn threads");
         return false;
     }
-    if (builtin_lookup(e->u.spawn.callee, &bid)) {
+    if (builtin_lookup(s, e->u.spawn.callee, &bid)) {
         (void)bid;
         diag_set(s->diag, E0331, e->u.spawn.callee.offset, NULL);
         return false;
@@ -10077,6 +11651,8 @@ static bool synth_spawn(Sema *s, Expr *e, SType *out) {
 
 static bool find_from_conversion(Sema *s, TypeId from_ty, TypeId to_ty,
                                  size_t off, FunctionDecl **out_fn) {
+    ImplIter it;
+    ImplDecl *impl;
     static const char from_name_bytes[] = "From";
     static const char method_name_bytes[] = "from";
     Ident trait_name;
@@ -10086,7 +11662,6 @@ static bool find_from_conversion(Sema *s, TypeId from_ty, TypeId to_ty,
     ImplDecl *found_impl = NULL;
     FunctionDecl *found_im = NULL;
     TypeId found_bind[AEGIR_MAX_GENERIC_PARAMS];
-    size_t i;
     memset(found_bind, 0, sizeof(found_bind));
     *out_fn = NULL;
     trait_name.data = from_name_bytes;
@@ -10108,8 +11683,8 @@ static bool find_from_conversion(Sema *s, TypeId from_ty, TypeId to_ty,
                  "prelude From trait has an invalid method signature");
         return false;
     }
-    for (i = 0; i < s->prog->nimpls; i++) {
-        ImplDecl *impl = s->prog->impls[i];
+    impl_iter_trait(s, &it, td, to_ty, &from_ty, 1u);
+    while ((impl = impl_iter_next(&it)) != NULL) {
         TypeId bindings[AEGIR_MAX_GENERIC_PARAMS];
         FunctionDecl *im;
         TraitSolve ts;
@@ -10376,7 +11951,7 @@ static bool lambda_walk_capture(LambdaWalk *w, Ident name, size_t off) {
     }
     if (!type_is_capture_ok(w->s, ent->type)) {
         diag_set(w->s->diag, E0411, off,
-                 "lambda capture requires a Copy scalar, str, or function value");
+                 "lambda capture requires a Copy scalar, str, handle, or function value");
         return false;
     }
     for (i = 0; i < w->ncaps; i++) {
@@ -10692,6 +12267,8 @@ static bool sema_check_lambda_body(Sema *s, FunctionDecl *lf) {
     U8Vec saved_ref_ext = s->ref_ext;
     TypeVec saved_slot_scope = s->slot_scope;
     TypeVec saved_slot_ref_scope = s->slot_ref_scope;
+    TypeVec saved_slot_ref_src = s->slot_ref_src;
+    const ActiveMatch *saved_matches = s->active_matches;
     BorrowRec *saved_borrows = s->borrows;
     size_t saved_nborrows = s->nborrows;
     size_t saved_borrows_cap = s->borrows_cap;
@@ -10699,10 +12276,9 @@ static bool sema_check_lambda_body(Sema *s, FunctionDecl *lf) {
     NllBlockCtx *saved_nll_ctx = s->nll_ctx;
     bool saved_has_goto = s->cur_fn_has_goto;
     bool saved_nll_collect = s->nll_collecting_local;
-    size_t saved_loop_top = s->loop_top;
-    uint32_t saved_loop_depth = s->loop_depth;
-    size_t saved_defer_top = s->defer_top;
-    size_t saved_goto_top = s->goto_top;
+    const size_t flow_off = offsetof(Sema, loop_limits);
+    const size_t flow_size = offsetof(Sema, thread_scope_top) - flow_off;
+    void *saved_flow = xmalloc_or_fatal(flow_size);
     uint32_t saved_unchecked = s->unchecked_depth;
     bool saved_contract_mode = s->contract_mode;
     bool saved_contract_ensures = s->contract_ensures;
@@ -10714,12 +12290,14 @@ static bool sema_check_lambda_body(Sema *s, FunctionDecl *lf) {
 
     memcpy(saved_contract_counts, s->contract_counts,
            sizeof(saved_contract_counts));
+    memcpy(saved_flow, (const char *)s + flow_off, flow_size);
     s->cur_fn = lf;
     s->cur_ret = lf->ret_type_id;
     s->loop_depth = 0;
     s->loop_top = 0;
     s->defer_top = 0;
     s->goto_top = 0;
+    s->carry_top = 0;
     s->unchecked_depth = 0;
     s->contract_mode = false;
     s->contract_ensures = false;
@@ -10729,6 +12307,8 @@ static bool sema_check_lambda_body(Sema *s, FunctionDecl *lf) {
     memset(&s->ref_ext, 0, sizeof(s->ref_ext));
     memset(&s->slot_scope, 0, sizeof(s->slot_scope));
     memset(&s->slot_ref_scope, 0, sizeof(s->slot_ref_scope));
+    memset(&s->slot_ref_src, 0, sizeof(s->slot_ref_src));
+    s->active_matches = NULL;
     s->borrows = NULL;
     s->nborrows = 0;
     s->borrows_cap = 0;
@@ -10757,7 +12337,7 @@ static bool sema_check_lambda_body(Sema *s, FunctionDecl *lf) {
         }
         for (pi = 0; pi < lf->nparams; pi++) {
             TypeId pt = lf->params[pi].type.resolved;
-            if (type_needs_drop(s, pt)) {
+            if (type_needs_flag(s, pt)) {
                 lf->param_drop_flags[pi] = alloc_slot(s, TID_BOOL);
             }
         }
@@ -10791,6 +12371,8 @@ static bool sema_check_lambda_body(Sema *s, FunctionDecl *lf) {
     s->ref_ext = saved_ref_ext;
     s->slot_scope = saved_slot_scope;
     s->slot_ref_scope = saved_slot_ref_scope;
+    s->slot_ref_src = saved_slot_ref_src;
+    s->active_matches = saved_matches;
     s->borrows = saved_borrows;
     s->nborrows = saved_nborrows;
     s->borrows_cap = saved_borrows_cap;
@@ -10798,10 +12380,8 @@ static bool sema_check_lambda_body(Sema *s, FunctionDecl *lf) {
     s->nll_ctx = saved_nll_ctx;
     s->cur_fn_has_goto = saved_has_goto;
     s->nll_collecting_local = saved_nll_collect;
-    s->loop_top = saved_loop_top;
-    s->loop_depth = saved_loop_depth;
-    s->defer_top = saved_defer_top;
-    s->goto_top = saved_goto_top;
+    memcpy((char *)s + flow_off, saved_flow, flow_size);
+    free(saved_flow);
     s->unchecked_depth = saved_unchecked;
     s->contract_mode = saved_contract_mode;
     s->contract_ensures = saved_contract_ensures;
@@ -11077,7 +12657,7 @@ static bool synth(Sema *s, Expr *e, SType *out) {
         }
         {
             BuiltinId fbid = BI_COUNT;
-            if (builtin_lookup(e->u.var.name, &fbid)) {
+            if (builtin_lookup(s, e->u.var.name, &fbid)) {
                 diag_set(s->diag, E0316, e->u.var.name.offset, NULL);
                 return false;
             }
@@ -12146,7 +13726,7 @@ static bool contract_prewalk(Sema *s, FunctionDecl *fn, Expr *e,
                                   pty, fn->old_slots[idx]);
                     }
                     e->kind = EX_VAR;
-                    memset(&e->u, 0, sizeof(e->u));
+                    memset(&e->u.var, 0, sizeof(e->u.var));
                     e->u.var.name = sid;
                     found = true;
                     break;
@@ -12722,6 +14302,7 @@ static bool check_block_items(Sema *s, Stmt *block) {
     size_t i;
     size_t n = block->u.block.count;
     size_t goto_mark = s->goto_top;
+    size_t carry_mark = s->carry_top;
     uint32_t stack_last[64];
     uint8_t stack_pin[64];
     uint32_t *last_use = stack_last;
@@ -12758,6 +14339,7 @@ static bool check_block_items(Sema *s, Stmt *block) {
     }
     s->nll_ctx = ctx.prev;
     s->goto_top = goto_mark;
+    s->carry_top = carry_mark;
     if (heap_alloc) {
         free(last_use);
         free(pinned);
@@ -12805,7 +14387,9 @@ static bool check_local_decl(Sema *s, Stmt *st) {
         Expr *root = unwrap_group_expr(st->u.local.init);
         if (root != NULL && root->kind == EX_BORROW) {
             Expr *op = root->u.borrow.operand;
-            if (op == NULL || op->kind != EX_VAR) {
+            RefOrigin bo = expr_ref_origin(s, root);
+            if (op == NULL ||
+                (op->kind != EX_VAR && op->kind != EX_FIELD)) {
                 diag_set(s->diag, E0408,
                          st->u.local.init->span.offset,
                          "reference initializer has no valid target");
@@ -12821,9 +14405,11 @@ static bool check_local_decl(Sema *s, Stmt *st) {
                 s->nll_collecting_local = prev_collect;
                 return false;
             }
-            add_lexical_borrow(s, op->local_slot,
-                               root->u.borrow.is_mut);
-            ext = false;
+            promote_borrow_place(s, root);
+            ext = !bo.local;
+            if (bo.local) {
+                local_ref_scope = bo.local_scope;
+            }
         } else if (type_is_ref_mut_id(s, t)) {
             diag_set(s->diag, E0402,
                      st->u.local.init->span.offset,
@@ -12947,7 +14533,7 @@ static bool check_local_decl(Sema *s, Stmt *st) {
     scope_add(s, &s->scopes[s->scope_count - 1], st->u.local.name, t, slot);
     st->u.local.slot = slot;
     st->u.local.drop_flag_slot = UINT32_MAX;
-    if (type_needs_drop(s, t)) {
+    if (type_needs_flag(s, t)) {
         st->u.local.drop_flag_slot = alloc_slot(s, TID_BOOL);
     }
     return true;
@@ -13159,6 +14745,10 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
         }
         for (i = 0; i < sd->nfields; i++) {
             if (ident_eq(sd->fields[i].name, target->u.field.field)) {
+                if (!require_field_access(s, sd, i, true,
+                                          target->u.field.field.offset)) {
+                    return false;
+                }
                 found = true;
                 target->field_index = (uint32_t)i;
                 *out_type = sd->fields[i].type.resolved;
@@ -13325,6 +14915,44 @@ static bool check_lvalue(Sema *s, Expr *target, TypeId *out_type) {
     }
 }
 
+/* A variable that may hold a reference to local storage of scope `scope`. It
+ * keeps the mark when it is assigned again, because the assignment may not run
+ * on every path. */
+static void ref_slot_takes_local(Sema *s, uint32_t slot, uint32_t scope) {
+    set_ref_slot_external(s, slot, false);
+    if (slot_ref_scope_get(s, slot) < scope) {
+        slot_ref_scope_set(s, slot, scope);
+    }
+}
+
+/* Next round of a loop starts with the values the last one left behind, but
+ * the borrow checker reads the body once. A variable declared outside the loop
+ * therefore cannot take a reference whose borrow began inside it. */
+static bool carried_borrow_ok(Sema *s, const Stmt *st) {
+    const CarryRegion *r;
+    uint32_t slot;
+    size_t i;
+    if (s->carry_top == 0) {
+        return true;
+    }
+    r = &s->carry[s->carry_top - 1u];
+    if (!expr_ref_holder_slot(s, st->u.assign.target, &slot) ||
+        (size_t)slot >= r->outer_slots) {
+        return true;
+    }
+    for (i = 0; i < s->nborrows; i++) {
+        const BorrowRec *br = &s->borrows[i];
+        if (br->id >= r->first_borrow && br->is_lexical &&
+            br->release_after_stmt == UINT32_MAX &&
+            (size_t)br->target_slot < r->outer_slots) {
+            diag_set(s->diag, E0408, st->u.assign.value->span.offset,
+                     "a reference taken inside a loop cannot be kept for its next round");
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool check_ref_assignment_storage(Sema *s, Stmt *st,
                                          TypeId target_type) {
     Expr *target = st->u.assign.target;
@@ -13352,6 +14980,9 @@ static bool check_ref_assignment_storage(Sema *s, Stmt *st,
         }
         s->nll_collecting_local = prev_collect;
     }
+    if (!carried_borrow_ok(s, st)) {
+        return false;
+    }
     o = expr_ref_origin(s, rhs);
     if (o.has_ref && o.local) {
         if (target->kind == EX_VAR) {
@@ -13366,7 +14997,7 @@ static bool check_ref_assignment_storage(Sema *s, Stmt *st,
                          "reference may outlive its target");
                 return false;
             }
-            set_ref_slot_external(s, slot, false);
+            ref_slot_takes_local(s, slot, o.local_scope);
             return true;
         }
         if (target->kind == EX_FIELD) {
@@ -13384,7 +15015,7 @@ static bool check_ref_assignment_storage(Sema *s, Stmt *st,
                          "reference may outlive its target");
                 return false;
             }
-            set_ref_slot_external(s, bslot, false);
+            ref_slot_takes_local(s, bslot, o.local_scope);
             return true;
         }
         if (target->kind == EX_INDEX) {
@@ -13402,7 +15033,7 @@ static bool check_ref_assignment_storage(Sema *s, Stmt *st,
                          "reference may outlive its target");
                 return false;
             }
-            set_ref_slot_external(s, bslot, false);
+            ref_slot_takes_local(s, bslot, o.local_scope);
             return true;
         }
         diag_set(s->diag, E0408, rhs->span.offset,
@@ -13411,9 +15042,6 @@ static bool check_ref_assignment_storage(Sema *s, Stmt *st,
     }
     if (o.has_ref) {
         if (target->kind == EX_VAR) {
-            if (!target->is_global && !type_is_ref_id(s, target_type)) {
-                set_ref_slot_external(s, target->local_slot, true);
-            }
             return true;
         }
         if (target->kind == EX_FIELD) {
@@ -13439,10 +15067,6 @@ static bool check_ref_assignment_storage(Sema *s, Stmt *st,
         diag_set(s->diag, E0408, rhs->span.offset,
                  "cannot store a reference value through a reference");
         return false;
-    }
-    if (target->kind == EX_VAR && !target->is_global &&
-        !type_is_ref_id(s, target_type)) {
-        set_ref_slot_external(s, target->local_slot, true);
     }
     return true;
 }
@@ -13524,14 +15148,14 @@ static bool check_assign(Sema *s, Stmt *st) {
         }
         if (st->u.assign.target->kind == EX_UNARY &&
             st->u.assign.target->u.unary.op == UNARY_DEREF &&
-            type_needs_drop(s, target_type)) {
+            type_needs_cleanup(s, target_type)) {
             st->u.assign.temp_slot = alloc_slot(s, target_type);
             st->u.assign.temp_slot2 = alloc_slot(
                 s, st->u.assign.target->u.unary.operand->resolved_type);
         }
         if (st->u.assign.target->kind == EX_VAR &&
             st->u.assign.target->is_global &&
-            type_needs_drop(s, target_type)) {
+            type_needs_cleanup(s, target_type)) {
             st->u.assign.temp_slot = alloc_slot(s, target_type);
         }
         if (st->u.assign.target->kind == EX_VAR &&
@@ -13544,7 +15168,7 @@ static bool check_assign(Sema *s, Stmt *st) {
             return false;
         }
         if (st->u.assign.target->kind == EX_FIELD &&
-            type_needs_drop(s, target_type)) {
+            type_needs_cleanup(s, target_type)) {
             const Expr *base = st->u.assign.target->u.field.base;
             st->u.assign.temp_slot = alloc_slot(s, target_type);
             if (type_is_ref_id(s, base->resolved_type)) {
@@ -13690,7 +15314,7 @@ static void match_cov_add_int(MatchCoverage *cov, uint64_t bits) {
 }
 
 static bool check_match_pattern(Sema *s, MatchArm *arm,
-                                MatchCoverage *cov) {
+                                MatchCoverage *cov, bool owned) {
     bool guarded = arm->guard != NULL;
     switch (arm->pat_kind) {
     case PAT_WILDCARD:
@@ -13775,7 +15399,8 @@ static bool check_match_pattern(Sema *s, MatchArm *arm,
             return false;
         }
         for (bi = 0; bi < vd->npayload; bi++) {
-            if (type_contains_mut_ref(s, vd->payload[bi].resolved)) {
+            if (!owned &&
+                type_contains_mut_ref(s, vd->payload[bi].resolved)) {
                 size_t off = (bi < arm->nbinds)
                                  ? arm->binds[bi].offset
                                  : arm->variant_span.offset;
@@ -13809,7 +15434,7 @@ static bool match_binds_drop_payload(const Sema *s, TypeId sty,
                                      const MatchArm *arms, size_t narms) {
     const EnumDecl *ed;
     size_t ai;
-    if (type_kind(s, sty) != TY_ENUM || !type_needs_drop(s, sty)) {
+    if (type_kind(s, sty) != TY_ENUM || !type_needs_flag(s, sty)) {
         return false;
     }
     ed = enum_of_type(s, sty);
@@ -13828,7 +15453,7 @@ static bool match_binds_drop_payload(const Sema *s, TypeId sty,
                 continue;
             }
             for (pi = 0; pi < vd->npayload; pi++) {
-                if (type_needs_drop(s, vd->payload[pi].resolved)) {
+                if (type_needs_flag(s, vd->payload[pi].resolved)) {
                     return true;
                 }
             }
@@ -13837,12 +15462,55 @@ static bool match_binds_drop_payload(const Sema *s, TypeId sty,
     return false;
 }
 
+/* Reading an enum through a reference copies it, so a match may do that as
+ * long as no arm would take a non-Copy payload away from the owner. */
+static bool match_peeks_through_ref(const Sema *s, const Expr *scr, TypeId sty,
+                                    const MatchArm *arms, size_t narms) {
+    const EnumDecl *ed;
+    size_t ai;
+    if (type_kind(s, sty) != TY_ENUM) {
+        return false;
+    }
+    while (scr->kind == EX_GROUP) {
+        scr = scr->u.group.inner;
+    }
+    if (!(scr->kind == EX_UNARY && scr->u.unary.op == UNARY_DEREF &&
+          type_is_ref_id(s, scr->u.unary.operand->resolved_type)) &&
+        !(scr->kind == EX_FIELD && borrow_path_ref_base(s, scr) != NULL)) {
+        return false;
+    }
+    ed = enum_of_type(s, sty);
+    for (ai = 0; ai < narms; ai++) {
+        size_t vi;
+        if (arms[ai].pat_kind != PAT_ENUM || arms[ai].nbinds == 0) {
+            continue;
+        }
+        for (vi = 0; vi < ed->nvariants; vi++) {
+            const VariantDecl *vd = &ed->variants[vi];
+            size_t pi;
+            if (!ident_eq(vd->name, arms[ai].variant)) {
+                continue;
+            }
+            for (pi = 0; pi < vd->npayload; pi++) {
+                if (!type_is_copy_id(s, vd->payload[pi].resolved) ||
+                    type_contains_mut_ref(s, vd->payload[pi].resolved)) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 static bool prepare_match_scrutinee(Sema *s, Expr *scr, size_t kw_offset,
                                     TypeId *out_ty, uint32_t *out_slot,
                                     bool *out_is_temp,
                                     uint32_t *out_borrow_id,
                                     const MatchArm *arms, size_t narms,
-                                    uint32_t *out_flag) {
+                                    uint32_t *out_flag, bool *out_owned) {
+    uint32_t mark = s->next_borrow_id;
+    bool peek = false;
+    *out_owned = false;
     *out_borrow_id = UINT32_MAX;
     *out_flag = UINT32_MAX;
     if (scr == NULL) {
@@ -13879,6 +15547,7 @@ static bool prepare_match_scrutinee(Sema *s, Expr *scr, size_t kw_offset,
                 *out_slot = alloc_slot(s, ty);
                 *out_flag = alloc_slot(s, TID_BOOL);
                 *out_is_temp = true;
+                *out_owned = true;
                 return true;
             }
             *out_slot = slot;
@@ -13889,7 +15558,12 @@ static bool prepare_match_scrutinee(Sema *s, Expr *scr, size_t kw_offset,
     }
     {
         SType st;
-        if (!synth(s, scr, &st)) {
+        const Expr *outer = s->scrutinee;
+        bool ok;
+        s->scrutinee = unwrap_group_expr(scr);
+        ok = synth(s, scr, &st);
+        s->scrutinee = outer;
+        if (!ok) {
             return false;
         }
         if (st.kind == SK_INTLIT || st.kind == SK_UNTYPED) {
@@ -13902,7 +15576,8 @@ static bool prepare_match_scrutinee(Sema *s, Expr *scr, size_t kw_offset,
                      "match scrutinee must be an enum, bool, or integer");
             return false;
         } else if (st.kind == SK_REAL) {
-            if (!consume_value(s, scr)) {
+            peek = match_peeks_through_ref(s, scr, st.type, arms, narms);
+            if (!peek && !consume_value(s, scr)) {
                 return false;
             }
         }
@@ -13912,16 +15587,21 @@ static bool prepare_match_scrutinee(Sema *s, Expr *scr, size_t kw_offset,
         }
         *out_ty = st.type;
         *out_slot = alloc_slot(s, st.type);
-        if (type_needs_drop(s, st.type)) {
+        if (!peek && type_needs_flag(s, st.type)) {
             *out_flag = alloc_slot(s, TID_BOOL);
         }
+        if (!type_contains_ref(s, st.type)) {
+            clear_temp_borrows_since(s, mark);
+        }
         *out_is_temp = true;
+        *out_owned = !peek;
         return true;
     }
 }
 
 static void match_arm_bind(Sema *s, MatchArm *arm, TypeId scrut_ty,
-                           RefOrigin scr_orig, bool owned) {
+                           uint32_t scrut_slot, RefOrigin scr_orig,
+                           bool owned) {
     const EnumDecl *ed;
     const VariantDecl *vd;
     size_t bi;
@@ -13952,6 +15632,7 @@ static void match_arm_bind(Sema *s, MatchArm *arm, TypeId scrut_ty,
                                   : (uint32_t)s->scope_count;
             set_ref_slot_external(s, bslot, !local);
             slot_ref_scope_set(s, bslot, rscope);
+            s->slot_ref_src.items[bslot] = (TypeId)scrut_slot + 1u;
         } else {
             slot_ref_scope_set(s, bslot, (uint32_t)s->scope_count);
         }
@@ -13961,7 +15642,7 @@ static void match_arm_bind(Sema *s, MatchArm *arm, TypeId scrut_ty,
                   bslot);
     }
     for (bi = 0; owned && bi < arm->nbinds; bi++) {
-        if (type_needs_drop(s, vd->payload[bi].resolved)) {
+        if (type_needs_flag(s, vd->payload[bi].resolved)) {
             arm->bind_flag_slots[bi] = alloc_slot(s, TID_BOOL);
         }
     }
@@ -13972,6 +15653,7 @@ static void match_arm_bind(Sema *s, MatchArm *arm, TypeId scrut_ty,
  * every later arm. */
 static bool check_match_guard(Sema *s, MatchArm *arm, size_t pre_len,
                               uint32_t *pre_snap) {
+    uint32_t mark = s->next_borrow_id;
     size_t i;
     if (!check_expr(s, arm->guard, TID_BOOL, E0307, SIZE_MAX)) {
         return false;
@@ -13986,7 +15668,7 @@ static bool check_match_guard(Sema *s, MatchArm *arm, size_t pre_len,
     for (i = 0; i < pre_len; i++) {
         pre_snap[i] |= s->moved.items[i];
     }
-    clear_temp_borrows(s);
+    clear_temp_borrows_since(s, mark);
     return true;
 }
 
@@ -14015,6 +15697,22 @@ static RefOrigin match_scrutinee_origin(Sema *s, Expr *scr,
     return o;
 }
 
+static bool arm_binds_ref(const Sema *s, const MatchArm *arm,
+                          TypeId scrut_ty) {
+    const VariantDecl *vd;
+    size_t bi;
+    if (arm->pat_kind != PAT_ENUM) {
+        return false;
+    }
+    vd = &enum_of_type(s, scrut_ty)->variants[arm->variant_index];
+    for (bi = 0; bi < arm->nbinds; bi++) {
+        if (type_contains_ref(s, vd->payload[bi].resolved)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool check_match(Sema *s, Stmt *st) {
     Expr *scr = st->u.match_s.scrutinee;
     TypeId sty = TID_INVALID;
@@ -14028,13 +15726,25 @@ static bool check_match(Sema *s, Stmt *st) {
     uint32_t *pre_snap;
     uint32_t *accum;
     size_t ai;
+    uint32_t mark = s->next_borrow_id;
+    uint32_t arms_mark;
+    bool owned = false;
+    ActiveMatch active;
     bool ok = false;
 
     if (!prepare_match_scrutinee(s, scr, st->u.match_s.kw_offset, &sty,
                                  &sslot, &is_temp, &match_borrow_id,
                                  st->u.match_s.arms, st->u.match_s.narms,
-                                 &flag_slot)) {
+                                 &flag_slot, &owned)) {
         return false;
+    }
+    arms_mark = s->next_borrow_id;
+    if (is_temp) {
+        hold_scrutinee_borrows(s, mark, sslot);
+        active.slot = sslot;
+        active.scrutinee = scr;
+        active.outer = s->active_matches;
+        s->active_matches = &active;
     }
     st->u.match_s.scrutinee_slot = sslot;
     st->u.match_s.scrutinee_flag_slot = flag_slot;
@@ -14049,23 +15759,31 @@ static bool check_match(Sema *s, Stmt *st) {
     for (ai = 0; ai < st->u.match_s.narms; ai++) {
         MatchArm *arm = &st->u.match_s.arms[ai];
         size_t bi;
+        bool body_ok;
         moved_restore(s, pre_len, pre_snap);
-        if (!check_match_pattern(s, arm, &cov)) {
+        if (!check_match_pattern(s, arm, &cov, owned)) {
             goto cleanup;
         }
         push_scope(s);
-        match_arm_bind(s, arm, sty, scr_orig, flag_slot != UINT32_MAX);
+        match_arm_bind(s, arm, sty, sslot, scr_orig,
+                       flag_slot != UINT32_MAX);
         if (arm->guard != NULL) {
             if (!check_match_guard(s, arm, pre_len, pre_snap)) {
                 pop_scope(s);
                 goto cleanup;
             }
         }
-        if (!check_stmt(s, arm->body)) {
-            pop_scope(s);
-            goto cleanup;
+        if (is_temp && !arm_binds_ref(s, arm, sty)) {
+            uint32_t *lifted = suspend_borrows(s, mark, arms_mark);
+            body_ok = check_stmt(s, arm->body);
+            resume_borrows(s, lifted, mark, arms_mark);
+        } else {
+            body_ok = check_stmt(s, arm->body);
         }
         pop_scope(s);
+        if (!body_ok) {
+            goto cleanup;
+        }
         for (bi = 0; bi < pre_len; bi++) {
             accum[bi] |= s->moved.items[bi];
         }
@@ -14083,10 +15801,47 @@ cleanup:
     free(pre_snap);
     free(accum);
     match_cov_free(&cov);
+    if (is_temp) {
+        s->active_matches = active.outer;
+        release_scrutinee_borrows(s, sslot);
+    }
     if (match_borrow_id != UINT32_MAX) {
         remove_borrow_id(s, match_borrow_id);
     }
     return ok;
+}
+
+/* Set the temporary borrows of one finished arm aside: the arms are
+ * alternatives, so they do not conflict with each other, but an arm that
+ * yields a reference keeps its borrows while the match result is in use. */
+static void stash_arm_borrows(Sema *s, uint32_t mark, bool keep,
+                              BorrowRec **stash, size_t *nstash,
+                              size_t *cap) {
+    size_t i;
+    if (keep) {
+        for (i = 0; i < s->nborrows; i++) {
+            const BorrowRec *br = &s->borrows[i];
+            if (br->is_match || br->is_lexical || br->id < mark) {
+                continue;
+            }
+            if (*nstash == *cap) {
+                size_t new_cap = *cap == 0 ? 8u : *cap * 2u;
+                BorrowRec *tmp = NULL;
+                if (new_cap > *cap &&
+                    new_cap <= SIZE_MAX / sizeof(BorrowRec)) {
+                    tmp = (BorrowRec *)realloc(*stash,
+                                               new_cap * sizeof(BorrowRec));
+                }
+                if (tmp == NULL) {
+                    internal_error_fatal("out of memory in match checking");
+                }
+                *stash = tmp;
+                *cap = new_cap;
+            }
+            (*stash)[(*nstash)++] = *br;
+        }
+    }
+    clear_temp_borrows_since(s, mark);
 }
 
 static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out) {
@@ -14106,6 +15861,13 @@ static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out) {
     uint32_t *pre_snap;
     uint32_t *accum;
     size_t ai;
+    uint32_t mark = s->next_borrow_id;
+    bool owned = false;
+    BorrowRec *stash = NULL;
+    size_t nstash = 0;
+    size_t stash_cap = 0;
+    uint32_t arms_mark;
+    uint32_t *lifted = NULL;
     bool ok = false;
 
     if (want == TID_VOID) {
@@ -14116,9 +15878,10 @@ static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out) {
     if (!prepare_match_scrutinee(s, scr, e->u.match_e.kw_offset, &sty,
                                  &sslot, &is_temp, &match_borrow_id,
                                  e->u.match_e.arms, e->u.match_e.narms,
-                                 &flag_slot)) {
+                                 &flag_slot, &owned)) {
         return false;
     }
+    arms_mark = s->next_borrow_id;
     e->u.match_e.scrutinee_slot = sslot;
     e->u.match_e.scrutinee_flag_slot = flag_slot;
     e->u.match_e.scrutinee_is_temp = is_temp;
@@ -14131,18 +15894,23 @@ static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out) {
 
     for (ai = 0; ai < e->u.match_e.narms; ai++) {
         MatchArm *arm = &e->u.match_e.arms[ai];
+        uint32_t arm_mark = s->next_borrow_id;
         size_t bi;
         moved_restore(s, pre_len, pre_snap);
-        if (!check_match_pattern(s, arm, &cov)) {
+        if (!check_match_pattern(s, arm, &cov, owned)) {
             goto cleanup;
         }
         push_scope(s);
-        match_arm_bind(s, arm, sty, scr_orig, flag_slot != UINT32_MAX);
+        match_arm_bind(s, arm, sty, sslot, scr_orig,
+                       flag_slot != UINT32_MAX);
         if (arm->guard != NULL) {
             if (!check_match_guard(s, arm, pre_len, pre_snap)) {
                 pop_scope(s);
                 goto cleanup;
             }
+        }
+        if (is_temp && !arm_binds_ref(s, arm, sty)) {
+            lifted = suspend_borrows(s, mark, arms_mark);
         }
         if (rty != TID_INVALID) {
             if (!check_expr(s, arm->value, rty, E0356, SIZE_MAX)) {
@@ -14198,10 +15966,22 @@ static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out) {
             }
         }
         pop_scope(s);
-        clear_temp_borrows(s);
+        resume_borrows(s, lifted, mark, arms_mark);
+        lifted = NULL;
+        stash_arm_borrows(s, arm_mark,
+                          type_contains_ref(s, arm->value->resolved_type),
+                          &stash, &nstash, &stash_cap);
         for (bi = 0; bi < pre_len; bi++) {
             accum[bi] |= s->moved.items[bi];
         }
+    }
+    if (type_contains_ref(s, rty)) {
+        for (ai = 0; ai < nstash; ai++) {
+            (void)add_borrow(s, stash[ai].target_slot, stash[ai].is_mut,
+                             false);
+        }
+    } else {
+        clear_temp_borrows_since(s, mark);
     }
     if (!match_cov_complete(&cov)) {
         diag_set(s->diag, E0325, e->u.match_e.kw_offset, NULL);
@@ -14243,8 +16023,10 @@ static bool check_match_expr(Sema *s, Expr *e, TypeId want, SType *out) {
     ok = true;
 
 cleanup:
+    resume_borrows(s, lifted, mark, arms_mark);
     free(pre_snap);
     free(accum);
+    free(stash);
     free(deferred);
     match_cov_free(&cov);
     if (match_borrow_id != UINT32_MAX) {
@@ -14675,6 +16457,15 @@ static bool sema_prepare_gotos(Sema *s, FunctionDecl *fn) {
     return true;
 }
 
+static void carry_enter(Sema *s, size_t outer_slots) {
+    if (s->carry_top >= 2u * SEMA_MAX_LOOPS) {
+        internal_error_fatal("loop region overflow");
+    }
+    s->carry[s->carry_top].outer_slots = outer_slots;
+    s->carry[s->carry_top].first_borrow = s->next_borrow_id;
+    s->carry_top++;
+}
+
 static bool sema_enter_loop(Sema *s, size_t pre_len, bool has_label,
                             Ident label, uint32_t loop_id) {
     size_t i;
@@ -14695,7 +16486,9 @@ static bool sema_enter_loop(Sema *s, size_t pre_len, bool has_label,
     s->loop_has_label[s->loop_top] = has_label ? 1u : 0u;
     s->loop_labels[s->loop_top] = label;
     s->loop_ids[s->loop_top] = loop_id;
+    s->loop_carry[s->loop_top] = s->carry_top;
     s->loop_top++;
+    carry_enter(s, pre_len);
     s->loop_depth++;
     return true;
 }
@@ -14703,6 +16496,7 @@ static bool sema_enter_loop(Sema *s, size_t pre_len, bool has_label,
 static void sema_leave_loop(Sema *s) {
     if (s->loop_top > 0) {
         s->loop_top--;
+        s->carry_top = s->loop_carry[s->loop_top];
     }
     if (s->loop_depth > 0) {
         s->loop_depth--;
@@ -14965,6 +16759,9 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
                 return false;
             }
             clear_temp_borrows(s);
+            /* The initializer runs once; its variables live across rounds. */
+            s->carry_top--;
+            carry_enter(s, s->local_types.len);
         }
         for (ci = 0; ci < st->u.for_s.nclauses; ci++) {
             ContractClause *cl = &st->u.for_s.clauses[ci];
@@ -15137,6 +16934,11 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
                           root->kind == EX_INDEX ||
                           (root->kind == EX_UNARY &&
                            root->u.unary.op == UNARY_DEREF));
+            if (root != NULL &&
+                (root->kind == EX_BORROW || root->kind == EX_CALL ||
+                 root->kind == EX_METHOD_CALL)) {
+                place = true;
+            }
             if (!place || root == NULL || root->is_global ||
                 !type_is_ref_id(s, root->resolved_type) ||
                 !ro.has_ref || ro.local) {
@@ -15192,6 +16994,7 @@ static bool check_stmt_inner(Sema *s, Stmt *st) {
                 internal_error_fatal("goto barrier overflow");
             }
             s->goto_limits[s->goto_top++] = s->local_types.len;
+            carry_enter(s, s->local_types.len);
         }
         ok = check_stmt(s, st->u.label_s.body);
         return ok;
@@ -15446,6 +17249,26 @@ static bool typeref_shape_equal(const TypeRef *a, const TypeRef *b) {
     return true;
 }
 
+/* Put the `&`, `[]`, `*` or `[N]` written around a type parameter back around
+ * the type that replaced it. */
+static bool typeref_rewrap(const TypeRef *in, TypeRef *out) {
+    if (!in->is_ref && !in->is_slice && !in->is_ptr && !in->is_array) {
+        return true;
+    }
+    if (out->is_ref || out->is_slice || out->is_ptr || out->is_array ||
+        out->is_fn) {
+        return false;
+    }
+    out->is_ref = in->is_ref;
+    out->ref_mut = in->ref_mut;
+    out->is_slice = in->is_slice;
+    out->is_ptr = in->is_ptr;
+    out->ptr_mut = in->ptr_mut;
+    out->is_array = in->is_array;
+    out->array_len = in->array_len;
+    return true;
+}
+
 static bool subst_impl_typeref(Sema *s, ImplDecl *impl, const TypeRef *in,
                                GenericParamDecl *tparams, size_t ntparams,
                                TypeRef *out, size_t depth) {
@@ -15516,7 +17339,8 @@ static bool subst_impl_typeref(Sema *s, ImplDecl *impl, const TypeRef *in,
     if (in->is_named) {
         if (ident_eq_cstr(in->name, "Self", 4) && in->ntype_args == 0) {
             return subst_impl_typeref(s, impl, &impl->target, NULL, 0, out,
-                                      depth + 1u);
+                                      depth + 1u) &&
+                   typeref_rewrap(in, out);
         }
         if (tparams != NULL &&
             (idx = generic_param_index(tparams, ntparams, in->name)) >= 0 &&
@@ -15529,7 +17353,7 @@ static bool subst_impl_typeref(Sema *s, ImplDecl *impl, const TypeRef *in,
             }
             if (in->ntype_args == 0) {
                 *out = base;
-                return true;
+                return typeref_rewrap(in, out);
             }
             if (!base.is_named || base.is_projection ||
                 base.ntype_args != 0) {
@@ -15737,6 +17561,17 @@ static bool impl_method_receiver_matches(Sema *s, ImplDecl *impl,
         return false;
     }
     tpat_ctx_init(&ctx, s, impl->type_params, impl->ntype_params, 0);
+    if (!inherent && impl->trait != NULL) {
+        const FunctionDecl *tm = trait_method_lookup(impl->trait, m->name);
+        if (tm != NULL && method_takes_self_ref(tm)) {
+            if (!sub.is_ref || sub.ref_mut) {
+                diag_set(s->diag, E0365, m->name_offset,
+                         "impl method receiver does not match target");
+                return false;
+            }
+            sub.is_ref = false;
+        }
+    }
     self_pat = build_tpat(&ctx, &impl->target);
     p0_pat = build_tpat(&ctx, &sub);
     if (!ctx.ok || self_pat == NULL || p0_pat == NULL ||
@@ -15794,8 +17629,18 @@ static bool validate_impl_assoc_bindings(Sema *s, ImplDecl *impl) {
     return true;
 }
 
+/* The module that defines a sealed struct may promise Send/Share for a buffer
+ * it keeps private, because no other code can reach the handle. */
+static bool marker_hidden_buf(const Sema *s, const StructDecl *sd, size_t i) {
+    const TypeRef *tr = &sd->fields[i].type;
+    return sd->is_sealed && !sd->fields[i].is_pub &&
+           decl_visible_from(s, sd->name_offset, false) && tr->is_named &&
+           !tr->is_ref && !tr->is_slice && !tr->is_ptr && !tr->is_array &&
+           !tr->is_fn && ident_eq_cstr(tr->name, "buf", 3);
+}
+
 static bool marker_positive_typeid_ok(const Sema *s, TypeId id,
-                                      bool want_share, uint8_t *visiting,
+                                      bool want_share, MarkSet *visiting,
                                       size_t depth, bool check_explicit) {
     TypeKind k;
     size_t i;
@@ -15804,18 +17649,16 @@ static bool marker_positive_typeid_ok(const Sema *s, TypeId id,
     if (depth > 64u || id == TID_INVALID || (size_t)id >= s->prog->ntypes) {
         return false;
     }
-    if (visiting[id] != 0u) {
+    if (visiting->marks[id] != 0u) {
         return true;
     }
-    visiting[id] = 1u;
+    marks_set(visiting, id, 1u);
     if (check_explicit) {
         (void)marker_explicit_state(s, id, want_share, &pos, &neg);
         if (neg) {
-            visiting[id] = 0u;
             return false;
         }
         if (pos) {
-            visiting[id] = 0u;
             return true;
         }
     }
@@ -15823,41 +17666,37 @@ static bool marker_positive_typeid_ok(const Sema *s, TypeId id,
     if (k == TY_REF_SHARED || k == TY_REF_MUT || k == TY_SLICE_SHARED ||
         k == TY_SLICE_MUT || k == TY_BUF || k == TY_THREAD ||
         k == TY_VOID) {
-        visiting[id] = 0u;
         return false;
     }
     if (k == TY_PTR || k == TY_PTR_MUT) {
-        visiting[id] = 0u;
         return true;
     }
     if (k == TY_ARRAY) {
         bool ok = marker_positive_typeid_ok(s, type_def(s, id)->base,
                                             want_share, visiting, depth + 1u,
                                             true);
-        visiting[id] = 0u;
         return ok;
     }
     if (k == TY_STRUCT) {
         const StructDecl *sd = type_def(s, id)->st;
         if (sd == NULL) {
-            visiting[id] = 0u;
             return false;
         }
         for (i = 0; i < sd->nfields; i++) {
+            if (depth == 0u && marker_hidden_buf(s, sd, i)) {
+                continue;
+            }
             if (!marker_positive_typeid_ok(s, sd->fields[i].type.resolved,
                                            want_share, visiting, depth + 1u,
                                            true)) {
-                visiting[id] = 0u;
                 return false;
             }
         }
-        visiting[id] = 0u;
         return true;
     }
     if (k == TY_ENUM) {
         const EnumDecl *ed = type_def(s, id)->en;
         if (ed == NULL) {
-            visiting[id] = 0u;
             return false;
         }
         for (i = 0; i < ed->nvariants; i++) {
@@ -15866,15 +17705,12 @@ static bool marker_positive_typeid_ok(const Sema *s, TypeId id,
                 if (!marker_positive_typeid_ok(
                         s, ed->variants[i].payload[pi].resolved,
                         want_share, visiting, depth + 1u, true)) {
-                    visiting[id] = 0u;
                     return false;
                 }
             }
         }
-        visiting[id] = 0u;
         return true;
     }
-    visiting[id] = 0u;
     return typekind_is_copy_value(k);
 }
 
@@ -15882,6 +17718,53 @@ typedef struct MSub {
     Ident name;
     const TypeRef *tr;
 } MSub;
+
+/* What the marker implementations of a generic type say about all of its
+ * instances: -1 opted out, 1 opted in when every type argument qualifies, 0
+ * nothing. */
+static int marker_generic_state(const Sema *s, const void *decl,
+                                bool want_share) {
+    ImplIter it;
+    ImplDecl *impl;
+    int state = 0;
+    impl_iter_head(s, &it, IK_MARKER, 0, head_of_decl(decl));
+    while ((impl = impl_iter_next(&it)) != NULL) {
+        bool share = marker_name_is(impl->trait_name, "Share", 5);
+        size_t i;
+        if (impl->is_negative) {
+            if (!share || want_share) {
+                return -1;
+            }
+            continue;
+        }
+        if (want_share && !share) {
+            continue;
+        }
+        for (i = 0; i < impl->target.ntype_args; i++) {
+            const TypeRef *arg = &impl->target.type_args[i];
+            size_t j;
+            if (!arg->is_named || arg->is_ref || arg->is_slice ||
+                arg->is_ptr || arg->is_array || arg->is_fn ||
+                arg->ntype_args != 0 ||
+                generic_param_index(impl->type_params, impl->ntype_params,
+                                    arg->name) < 0) {
+                break;
+            }
+            for (j = 0; j < i; j++) {
+                if (ident_eq(impl->target.type_args[j].name, arg->name)) {
+                    break;
+                }
+            }
+            if (j < i) {
+                break;
+            }
+        }
+        if (i > 0 && i == impl->target.ntype_args) {
+            state = 1;
+        }
+    }
+    return state;
+}
 
 static bool marker_scan_typeref(const Sema *s, const TypeRef *tr,
                                 const MSub *env, size_t nenv,
@@ -15934,6 +17817,24 @@ static bool marker_scan_typeref(const Sema *s, const TypeRef *tr,
         if (!type_decl_lookup(s, tr->name, &sd, &ed, &is_struct)) {
             return false;
         }
+        if (depth > 0u && tr->ntype_args > 0) {
+            int state = marker_generic_state(
+                s, is_struct ? (const void *)sd : (const void *)ed,
+                want_share);
+            if (state < 0) {
+                return false;
+            }
+            if (state > 0) {
+                for (i = 0; i < tr->ntype_args; i++) {
+                    if (!marker_scan_typeref(s, &tr->type_args[i], env, nenv,
+                                             impl_params, nimpl_params,
+                                             want_share, depth + 1u)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
         if (is_struct) {
             GenericParamDecl *gps = sd->type_params;
             size_t ng = sd->ntype_params;
@@ -15960,6 +17861,9 @@ static bool marker_scan_typeref(const Sema *s, const TypeRef *tr,
                 nnext++;
             }
             for (fi = 0; fi < sd->nfields; fi++) {
+                if (depth == 0u && marker_hidden_buf(s, sd, fi)) {
+                    continue;
+                }
                 if (!marker_scan_typeref(s, &sd->fields[fi].type, next,
                                          nnext, impl_params, nimpl_params,
                                          want_share, depth + 1u)) {
@@ -16041,46 +17945,64 @@ static bool marker_positive_target_ok(Sema *s, ImplDecl *impl, bool want_share,
 }
 
 
+/* Reject an inherent method already provided by an earlier implementation with
+ * an overlapping target; the earliest such implementation is reported. */
+static bool inherent_overlap_check(Sema *s, ImplDecl *impl) {
+    const ImplDecl *best = NULL;
+    size_t best_method = 0;
+    size_t mi;
+    for (mi = 0; mi < impl->nmethods; mi++) {
+        ImplIter it;
+        ImplDecl *prev;
+        impl_iter_inherent_tr(s, &it, impl->methods[mi]->name, impl);
+        while ((prev = impl_iter_next(&it)) != NULL) {
+            if (prev->index >= impl->index ||
+                (best != NULL && prev->index >= best->index)) {
+                break;
+            }
+            if (impl_targets_overlap(s, prev, impl)) {
+                best = prev;
+                best_method = mi;
+                break;
+            }
+        }
+    }
+    if (best == NULL) {
+        return true;
+    }
+    diag_set(s->diag, E0423, impl->methods[best_method]->name_offset,
+             "duplicate inherent method across overlapping implementations");
+    return false;
+}
+
 static bool trait_impl_structural_pass(Sema *s) {
     size_t i;
     /* Trait names must be unique and disjoint from user type names. */
     for (i = 0; i < s->prog->ntraits; i++) {
         TraitDecl *td = s->prog->traits[i];
-        size_t j;
+        const StructDecl *sd;
+        const EnumDecl *ed;
         sema_set_mod(s, td->name_offset);
         if (ident_eq_cstr(td->name, SEMA_THREAD_TYPE_NAME,
                           sizeof(SEMA_THREAD_TYPE_NAME) - 1u) ||
             ident_eq_cstr(td->name, "buf", 3) ||
             ident_eq_cstr(td->name, "Send", 4) ||
-            ident_eq_cstr(td->name, "Share", 5)) {
+            ident_eq_cstr(td->name, "Share", 5) ||
+            ident_eq_cstr(td->name, "Copy", 4)) {
             diag_set(s->diag, E0302, td->name_offset, NULL);
             return false;
         }
-        for (j = 0; j < i; j++) {
-            if (ident_eq(s->prog->traits[j]->name, td->name)) {
-                diag_set(s->diag, E0302, td->name_offset, NULL);
-                return false;
-            }
+        if (trait_lookup_name(s, td->name) != td) {
+            diag_set(s->diag, E0302, td->name_offset, NULL);
+            return false;
         }
-        for (j = 0; j < s->prog->nstructs; j++) {
-            StructDecl *sd = s->prog->structs[j];
-            if (sd->origin == NULL && ident_eq(sd->name, td->name)) {
-                diag_set(s->diag, E0302,
-                         sd->name_offset > td->name_offset
-                             ? sd->name_offset : td->name_offset,
-                         NULL);
-                return false;
-            }
-        }
-        for (j = 0; j < s->prog->nenums; j++) {
-            EnumDecl *ed = s->prog->enums[j];
-            if (ed->origin == NULL && ident_eq(ed->name, td->name)) {
-                diag_set(s->diag, E0302,
-                         ed->name_offset > td->name_offset
-                             ? ed->name_offset : td->name_offset,
-                         NULL);
-                return false;
-            }
+        sd = (StructDecl *)name_map_get(&s->struct_names, td->name);
+        ed = (EnumDecl *)name_map_get(&s->enum_names, td->name);
+        if (sd != NULL || ed != NULL) {
+            size_t other = sd != NULL ? sd->name_offset : ed->name_offset;
+            diag_set(s->diag, E0302,
+                     other > td->name_offset ? other : td->name_offset, NULL);
+            return false;
         }
     }
     /* Trait generic parameters, supertraits, and cycles. */
@@ -16224,11 +18146,12 @@ static bool trait_impl_structural_pass(Sema *s) {
             }
             if (td->ntype_params == 0) {
                 TypeRef *p0 = &m->params[0].type;
-                if (!p0->is_named || p0->is_ref || p0->is_array ||
+                if (!p0->is_named || (p0->is_ref && p0->ref_mut) ||
+                    p0->is_slice || p0->is_ptr || p0->is_array ||
                     p0->ntype_args != 0 || p0->is_projection ||
                     !ident_eq_cstr(p0->name, "Self", 4)) {
                     diag_set(s->diag, E0362, p0->span.offset,
-                             "trait method first parameter must have type Self");
+                             "trait method first parameter must have type Self or &Self");
                     s->cur_trait = NULL;
                     return false;
                 }
@@ -16269,8 +18192,9 @@ static bool trait_impl_structural_pass(Sema *s) {
     for (i = 0; i < s->prog->nimpls; i++) {
         ImplDecl *impl = s->prog->impls[i];
         TraitDecl *td = NULL;
+        ImplDecl *prev;
+        ImplIter it;
         size_t mi;
-        size_t j;
         s->cur_trait = NULL;
         s->cur_impl = impl;
         sema_set_mod(s, impl->kw_offset);
@@ -16288,6 +18212,7 @@ static bool trait_impl_structural_pass(Sema *s) {
                 return false;
             }
             impl->trait = td;
+            impl_index_trait(s, impl);
             if (impl->ntrait_args != td->ntype_params) {
                 diag_set(s->diag, E0421, impl->trait_offset,
                          "wrong number of trait arguments");
@@ -16305,11 +18230,17 @@ static bool trait_impl_structural_pass(Sema *s) {
             }
         } else {
             impl->trait = NULL;
+            impl_index_inherent(s, impl);
         }
         if (!validate_generic_param_bounds(s, impl->type_params,
                                            impl->ntype_params, NULL, 0,
                                            false)) {
             s->cur_impl = NULL;
+            return false;
+        }
+        if (td != NULL && td == s->builtin_copy) {
+            diag_set(s->diag, E0366, impl->trait_offset,
+                     "Copy is decided by the type and cannot be implemented");
             return false;
         }
         if (impl->is_negative && td != s->builtin_send &&
@@ -16344,8 +18275,11 @@ static bool trait_impl_structural_pass(Sema *s) {
                                            impl->trait_offset)) {
                 return false;
             }
-            for (j = 0; j < i; j++) {
-                ImplDecl *prev = s->prog->impls[j];
+            impl_iter_trait_tr(s, &it, td, impl);
+            while ((prev = impl_iter_next(&it)) != NULL) {
+                if (prev->index >= impl->index) {
+                    break;
+                }
                 if (prev->trait == td && impl_targets_overlap(s, prev, impl)) {
                     diag_set(s->diag, E0440, impl->trait_offset,
                              "conflicting or overlapping Send/Share implementation");
@@ -16525,37 +18459,23 @@ static bool trait_impl_structural_pass(Sema *s) {
                 }
             }
         }
-        for (j = 0; j < i; j++) {
-            ImplDecl *prev = s->prog->impls[j];
-            if (impl->is_inherent && prev->is_inherent) {
-                if (!impl_targets_overlap(s, prev, impl)) {
-                    continue;
-                }
-                for (mi = 0; mi < impl->nmethods; mi++) {
-                    size_t pmj;
-                    for (pmj = 0; pmj < prev->nmethods; pmj++) {
-                        if (ident_eq(impl->methods[mi]->name,
-                                     prev->methods[pmj]->name)) {
-                            diag_set(s->diag, E0423,
-                                     impl->methods[mi]->name_offset,
-                                     "duplicate inherent method across overlapping implementations");
-                            s->cur_impl = NULL;
-                            return false;
-                        }
-                    }
-                }
-                continue;
+        if (impl->is_inherent) {
+            if (!inherent_overlap_check(s, impl)) {
+                s->cur_impl = NULL;
+                return false;
             }
-            if (!impl->is_inherent && !prev->is_inherent &&
-                prev->trait == td && impl_targets_overlap(s, prev, impl) &&
+            s->cur_impl = NULL;
+            continue;
+        }
+        impl_iter_trait_tr(s, &it, td, impl);
+        while ((prev = impl_iter_next(&it)) != NULL) {
+            if (prev->index >= impl->index) {
+                break;
+            }
+            if (prev->trait == td && impl_targets_overlap(s, prev, impl) &&
                 impl_trait_args_overlap(s, prev, impl)) {
-                if (td == s->builtin_send || td == s->builtin_share) {
-                    diag_set(s->diag, E0440, impl->trait_offset,
-                             "conflicting or overlapping Send/Share implementation");
-                } else {
-                    diag_set(s->diag, E0364, impl->trait_offset,
-                             "conflicting or overlapping trait implementation");
-                }
+                diag_set(s->diag, E0364, impl->trait_offset,
+                         "conflicting or overlapping trait implementation");
                 s->cur_impl = NULL;
                 return false;
             }
@@ -16597,16 +18517,11 @@ static bool impl_finalize_pass(Sema *s) {
                 impl->trait == s->builtin_share) {
                 if (!impl->is_negative) {
                     bool want_share = impl->trait == s->builtin_share;
-                    uint8_t *visiting = (uint8_t *)calloc(
-                        s->prog->ntypes, sizeof(uint8_t));
+                    MarkSet *visiting = marks_begin(s);
                     bool ok;
-                    if (visiting == NULL) {
-                        internal_error_fatal(
-                            "out of memory validating Send/Share impl");
-                    }
                     ok = marker_positive_typeid_ok(s, tid, want_share,
                                                    visiting, 0, false);
-                    free(visiting);
+                    marks_end(s, visiting);
                     if (!ok) {
                         diag_set(
                             s->diag, E0439, impl->trait_offset,
@@ -16706,11 +18621,12 @@ static bool impl_finalize_pass(Sema *s) {
 
 static bool check_type_decls(Sema *s) {
     size_t i;
+    NameMap seen_names;
+    memset(&seen_names, 0, sizeof(seen_names));
     for (i = 0; i < s->prog->nitems; i++) {
         TopItem *it = &s->prog->items[i];
         Ident name;
         size_t off;
-        size_t j;
         if (it->kind == TOP_STRUCT) {
             StructDecl *sd = (StructDecl *)it->ptr;
             name = sd->name;
@@ -16727,25 +18643,16 @@ static bool check_type_decls(Sema *s) {
                           sizeof(SEMA_THREAD_TYPE_NAME) - 1u) ||
             ident_eq_cstr(name, "buf", 3) ||
             ident_eq_cstr(name, "Send", 4) ||
-            ident_eq_cstr(name, "Share", 5)) {
+            ident_eq_cstr(name, "Share", 5) ||
+            ident_eq_cstr(name, "Copy", 4)) {
             diag_set(s->diag, E0302, off, NULL);
             return false;
         }
-        for (j = 0; j < i; j++) {
-            TopItem *prev = &s->prog->items[j];
-            Ident pname;
-            if (prev->kind == TOP_STRUCT) {
-                pname = ((StructDecl *)prev->ptr)->name;
-            } else if (prev->kind == TOP_ENUM) {
-                pname = ((EnumDecl *)prev->ptr)->name;
-            } else {
-                continue;
-            }
-            if (ident_eq(name, pname)) {
-                diag_set(s->diag, E0302, off, NULL);
-                return false;
-            }
+        if (name_map_get(&seen_names, name) != NULL) {
+            diag_set(s->diag, E0302, off, NULL);
+            return false;
         }
+        name_map_insert(s, &seen_names, name, it);
     }
     for (i = 0; i < s->prog->nitems; i++) {
         TopItem *it = &s->prog->items[i];
@@ -16814,6 +18721,7 @@ static bool check_type_decls(Sema *s) {
             }
         }
     }
+    s->types_resolved = true;
     return check_aggregate_cycles(s);
 }
 
@@ -16851,6 +18759,16 @@ static const char *generic_drop_shape_error(const FunctionDecl *fn,
     return NULL;
 }
 
+/* A destructor added elsewhere would change when a sealed value ends. */
+static bool require_own_drop(Sema *s, const StructDecl *sd, size_t off) {
+    if (!struct_is_foreign_sealed(s, sd)) {
+        return true;
+    }
+    diag_set(s->diag, E0371, off,
+             "a sealed struct gets its destructor from its defining module");
+    return false;
+}
+
 static bool signature_generic_drop(Sema *s, FunctionDecl *fn) {
     StructDecl *sd = NULL;
     bool is_struct = false;
@@ -16865,6 +18783,9 @@ static bool signature_generic_drop(Sema *s, FunctionDecl *fn) {
         return false;
     }
     if (!require_visible(s, sd->name_offset, sd->is_pub, off)) {
+        return false;
+    }
+    if (!require_own_drop(s, sd, off)) {
         return false;
     }
     detail = generic_drop_shape_error(fn, sd, &off);
@@ -17006,6 +18927,9 @@ static bool signature_function(Sema *s, FunctionDecl *fn) {
         if (sd == NULL || sd->origin != NULL || sd->ntype_params > 0) {
             diag_set(s->diag, E0349, fn->drop_type_offset,
                      "drop target must be a non-generic struct");
+            return false;
+        }
+        if (!require_own_drop(s, sd, fn->drop_type_offset)) {
             return false;
         }
         if (sd->drop_fn != fn) {
@@ -17448,6 +19372,9 @@ static void drop_attach_pass(Sema *s) {
         s->has_drop = true;
         if (type_decl_lookup(s, fn->drop_type_name, &sd, NULL, &is_struct) &&
             is_struct && sd->drop_fn == NULL &&
+            (!sd->is_sealed ||
+             sema_module_of_offset(s, sd->name_offset) ==
+                 sema_module_of_offset(s, fn->drop_type_offset)) &&
             (fn->is_template
                  ? generic_drop_shape_error(fn, sd, &off) == NULL
                  : sd->ntype_params == 0)) {
@@ -17479,26 +19406,24 @@ static bool signature_pass(Sema *s) {
 
 static bool prototype_match_pass(Sema *s) {
     size_t i;
+    NameMap defs;
+    NameMap generic_defs;
+    memset(&defs, 0, sizeof(defs));
+    memset(&generic_defs, 0, sizeof(generic_defs));
+    for (i = 0; s->prog->nprotos > 0 && i < s->prog->nfuncs; i++) {
+        FunctionDecl *fn = s->prog->funcs[i];
+        if (fn->origin == NULL && !fn->is_extern && !fn->is_export &&
+            !fn->is_drop && fn->body != NULL) {
+            name_map_insert(s, fn->is_template ? &generic_defs : &defs,
+                            fn->name, fn);
+        }
+    }
     for (i = 0; i < s->prog->nprotos; i++) {
         FunctionDecl *pr = s->prog->protos[i];
-        FunctionDecl *def = NULL;
-        size_t j;
-        size_t pi;
         bool generic = pr->ntype_params > 0;
-        for (j = 0; j < s->prog->nfuncs; j++) {
-            FunctionDecl *fn = s->prog->funcs[j];
-            if (fn->origin != NULL || fn->is_extern ||
-                fn->is_export || fn->is_drop || fn->body == NULL) {
-                continue;
-            }
-            if (generic ? !fn->is_template : fn->is_template) {
-                continue;
-            }
-            if (ident_eq(fn->name, pr->name)) {
-                def = fn;
-                break;
-            }
-        }
+        FunctionDecl *def = (FunctionDecl *)name_map_get(
+            generic ? &generic_defs : &defs, pr->name);
+        size_t pi;
         if (def == NULL) {
             diag_set(s->diag, E0359, pr->name_offset,
                      "prototype has no matching definition");
@@ -17804,6 +19729,7 @@ static bool global_init_pass(Sema *s) {
             s->nll_collecting_local = false;
             s->scope_count = 0;
             s->loop_top = 0;
+            s->carry_top = 0;
             s->loop_depth = 0;
             s->defer_top = 0;
             s->contract_mode = false;
@@ -17831,7 +19757,7 @@ static bool global_init_pass(Sema *s) {
             }
         }
         gd->is_runtime_init = true;
-        gd->needs_fini = type_needs_drop(s, gd->type_id);
+        gd->needs_fini = type_needs_cleanup(s, gd->type_id);
     }
     if (init_fn != NULL) {
         if (s->local_types.len > (size_t)UINT32_MAX) {
@@ -18031,7 +19957,7 @@ static void sema_append_hidden_functions(Sema *s) {
             gd->needs_fini = false;
             continue;
         }
-        gd->needs_fini = type_needs_drop(s, gd->type_id);
+        gd->needs_fini = type_needs_cleanup(s, gd->type_id);
         if (gd->needs_fini) {
             need_fini = true;
         }
@@ -18055,7 +19981,7 @@ static void sema_append_hidden_functions(Sema *s) {
 
 /* Shared field/payload rules for one component of a drop-managed aggregate. */
 static bool drop_component_check(Sema *s, TypeId owner, const TypeRef *part) {
-    uint8_t *seen;
+    MarkSet *seen;
     bool cyclic;
     if (part->resolved == TID_INVALID) {
         return true;
@@ -18065,12 +19991,9 @@ static bool drop_component_check(Sema *s, TypeId owner, const TypeRef *part) {
                  "drop-managed types cannot contain references");
         return false;
     }
-    seen = (uint8_t *)calloc(s->prog->ntypes, sizeof(uint8_t));
-    if (seen == NULL) {
-        internal_error_fatal("out of memory checking drop types");
-    }
+    seen = marks_begin(s);
     cyclic = type_reaches_id(s, part->resolved, owner, seen);
-    free(seen);
+    marks_end(s, seen);
     if (cyclic) {
         diag_set(s->diag, E0349, part->span.offset,
                  "recursive aggregate types cannot be drop-managed");
@@ -18123,21 +20046,26 @@ static bool drop_restrictions_check(Sema *s, size_t *from_struct,
 }
 
 /* Aggregates that own drop-managed values without declaring `drop` get one
- * hidden function each; declared destructors destroy their own fields. */
+ * hidden function each; declared destructors destroy their own fields.
+ * Copy composites containing `str` also get a hidden retain helper. */
 static void sema_append_drop_glue(Sema *s) {
     size_t i;
-    if (!s->has_drop) {
-        return;
+    for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
+        if (type_is_recursive_sema(s, (TypeId)i)) {
+            s->has_box = true;
+            break;
+        }
     }
     for (i = AEGIR_BUILTIN_TYPE_COUNT; i < s->prog->ntypes; i++) {
         const TypeDef *td = &s->prog->types[i];
-        FunctionDecl *fn;
-        size_t off;
+        bool has_user_drop = false;
+        size_t off = 0;
         if (td->kind == TY_STRUCT) {
-            if (td->st == NULL || td->st->drop_fn != NULL ||
+            if (td->st == NULL ||
                 (td->st->origin == NULL && td->st->ntype_params > 0)) {
                 continue;
             }
+            has_user_drop = (td->st->drop_fn != NULL);
             off = td->st->name_offset;
         } else if (td->kind == TY_ENUM) {
             if (td->en == NULL ||
@@ -18145,30 +20073,53 @@ static void sema_append_drop_glue(Sema *s) {
                 continue;
             }
             off = td->en->name_offset;
+        } else if (td->kind == TY_ARRAY) {
+            off = 0;
         } else {
             continue;
         }
-        if (!type_needs_drop(s, (TypeId)i)) {
-            continue;
+        if (!has_user_drop && type_needs_cleanup(s, (TypeId)i)) {
+            FunctionDecl *fn = (FunctionDecl *)arena_alloc(
+                s->arena, sizeof(FunctionDecl));
+            memset(fn, 0, sizeof(*fn));
+            fn->name = sema_internal_ident(s, "__ag_drop", 9u);
+            fn->name_offset = off;
+            fn->ret_type_id = TID_VOID;
+            fn->nparams = 1;
+            fn->params = (Param *)arena_alloc(s->arena, sizeof(Param));
+            memset(fn->params, 0, sizeof(Param));
+            fn->params[0].name = sema_internal_ident(s, "self", 4u);
+            fn->params[0].type.resolved = (TypeId)i;
+            fn->local_count = 1;
+            fn->local_types = (TypeId *)arena_alloc(s->arena, sizeof(TypeId));
+            fn->local_types[0] = (TypeId)i;
+            fn->result_slot = UINT32_MAX;
+            fn->is_drop_glue = true;
+            fn->emitted = true;
+            sema_push_function(s, fn);
+            s->prog->types[i].drop_glue = fn;
         }
-        fn = (FunctionDecl *)arena_alloc(s->arena, sizeof(FunctionDecl));
-        memset(fn, 0, sizeof(*fn));
-        fn->name = sema_internal_ident(s, "__ag_drop", 9u);
-        fn->name_offset = off;
-        fn->ret_type_id = TID_VOID;
-        fn->nparams = 1;
-        fn->params = (Param *)arena_alloc(s->arena, sizeof(Param));
-        memset(fn->params, 0, sizeof(Param));
-        fn->params[0].name = sema_internal_ident(s, "self", 4u);
-        fn->params[0].type.resolved = (TypeId)i;
-        fn->local_count = 1;
-        fn->local_types = (TypeId *)arena_alloc(s->arena, sizeof(TypeId));
-        fn->local_types[0] = (TypeId)i;
-        fn->result_slot = UINT32_MAX;
-        fn->is_drop_glue = true;
-        fn->emitted = true;
-        sema_push_function(s, fn);
-        s->prog->types[i].drop_glue = fn;
+        if (!has_user_drop && type_needs_copy_str_rc(s, (TypeId)i)) {
+            FunctionDecl *rfn = (FunctionDecl *)arena_alloc(
+                s->arena, sizeof(FunctionDecl));
+            memset(rfn, 0, sizeof(*rfn));
+            rfn->name = sema_internal_ident(s, "__ag_retain", 11u);
+            rfn->name_offset = off;
+            rfn->ret_type_id = (TypeId)i;
+            rfn->nparams = 1;
+            rfn->params = (Param *)arena_alloc(s->arena, sizeof(Param));
+            memset(rfn->params, 0, sizeof(Param));
+            rfn->params[0].name = sema_internal_ident(s, "self", 4u);
+            rfn->params[0].type.resolved = (TypeId)i;
+            rfn->local_count = 1;
+            rfn->local_types = (TypeId *)arena_alloc(s->arena, sizeof(TypeId));
+            rfn->local_types[0] = (TypeId)i;
+            rfn->result_slot = UINT32_MAX;
+            rfn->is_retain_glue = true;
+            rfn->emitted = true;
+            sema_push_function(s, rfn);
+            s->prog->types[i].retain_glue = rfn;
+        }
     }
 }
 
@@ -18221,6 +20172,7 @@ static bool body_pass(Sema *s) {
         s->cur_ret = fn->ret_type_id;
         s->loop_depth = 0;
         s->loop_top = 0;
+        s->carry_top = 0;
         s->defer_top = 0;
         s->goto_top = 0;
         s->unchecked_depth = 0;
@@ -18243,6 +20195,9 @@ static bool body_pass(Sema *s) {
         s->slot_ref_scope.items = NULL;
         s->slot_ref_scope.len = 0;
         s->slot_ref_scope.cap = 0;
+        s->slot_ref_src.items = NULL;
+        s->slot_ref_src.len = 0;
+        s->slot_ref_src.cap = 0;
         s->borrows = NULL;
         s->nborrows = 0;
         s->borrows_cap = 0;
@@ -18277,7 +20232,7 @@ static bool body_pass(Sema *s) {
                 if (fn->is_drop && pi == 0) {
                     continue;
                 }
-                if (type_needs_drop(s, pt)) {
+                if (type_needs_flag(s, pt)) {
                     fn->param_drop_flags[pi] = alloc_slot(s, TID_BOOL);
                 }
             }
@@ -18346,6 +20301,7 @@ static bool body_pass(Sema *s) {
 static void sema_make_builtin_traits(Sema *s) {
     TraitDecl *send = (TraitDecl *)arena_alloc(s->arena, sizeof(TraitDecl));
     TraitDecl *share = (TraitDecl *)arena_alloc(s->arena, sizeof(TraitDecl));
+    TraitDecl *copy = (TraitDecl *)arena_alloc(s->arena, sizeof(TraitDecl));
     TraitBoundRef *sup;
     memset(send, 0, sizeof(*send));
     memset(share, 0, sizeof(*share));
@@ -18359,6 +20315,11 @@ static void sema_make_builtin_traits(Sema *s) {
     share->name_offset = 0u;
     share->index = UINT32_MAX;
     share->is_pub = true;
+    memset(copy, 0, sizeof(*copy));
+    copy->name.data = "Copy";
+    copy->name.len = 4u;
+    copy->index = UINT32_MAX;
+    copy->is_pub = true;
     sup = (TraitBoundRef *)arena_alloc(s->arena, sizeof(TraitBoundRef));
     sup->name.data = "Send";
     sup->name.len = 4u;
@@ -18367,13 +20328,71 @@ static void sema_make_builtin_traits(Sema *s) {
     share->nsupertraits = 1u;
     s->builtin_send = send;
     s->builtin_share = share;
+    s->builtin_copy = copy;
     name_map_insert(s, &s->trait_names, send->name, send);
     name_map_insert(s, &s->trait_names, share->name, share);
+    name_map_insert(s, &s->trait_names, copy->name, copy);
+}
+
+/* Group value declarations by name. Only counts per name matter to users, so
+ * the order inside a group does not. */
+static void sema_index_top_decls(Sema *s) {
+    size_t i;
+    for (i = 0; i < s->prog->nitems; i++) {
+        const TopItem *it = &s->prog->items[i];
+        TopDeclNode *node;
+        TopDeclNode *first;
+        Ident name;
+        if (it->kind == TOP_FUNCTION || it->kind == TOP_PROTOTYPE) {
+            const FunctionDecl *fn = (const FunctionDecl *)it->ptr;
+            if (it->kind == TOP_FUNCTION && fn->is_drop) {
+                continue;
+            }
+            name = fn->name;
+        } else if (it->kind == TOP_CONST) {
+            name = ((const ConstDecl *)it->ptr)->name;
+        } else if (it->kind == TOP_GLOBAL) {
+            name = ((const GlobalDecl *)it->ptr)->name;
+        } else {
+            continue;
+        }
+        node = (TopDeclNode *)arena_alloc(s->arena, sizeof(TopDeclNode));
+        node->item = it;
+        node->next = NULL;
+        first = (TopDeclNode *)name_map_get(&s->top_decls, name);
+        if (first == NULL) {
+            name_map_insert(s, &s->top_decls, name, node);
+        } else {
+            node->next = first->next;
+            first->next = node;
+        }
+    }
 }
 
 static void sema_build_index(Sema *s) {
     size_t i;
     sema_make_builtin_traits(s);
+    for (i = 0; i < BI_COUNT; i++) {
+        Ident name;
+        name.data = SEMA_BUILTINS[i].name;
+        name.len = SEMA_BUILTINS[i].name_len;
+        name.offset = 0;
+        s->builtin_ids[i] = (BuiltinId)i;
+        name_map_insert(s, &s->builtin_names, name, &s->builtin_ids[i]);
+    }
+    sema_index_top_decls(s);
+    for (i = 0; i < s->prog->nconsts; i++) {
+        ConstDecl *cd = s->prog->consts[i];
+        name_map_insert(s, &s->const_names, cd->name, cd);
+    }
+    for (i = 0; i < s->prog->nglobals; i++) {
+        GlobalDecl *gd = s->prog->globals[i];
+        name_map_insert(s, &s->global_names, gd->name, gd);
+    }
+    for (i = 0; i < s->prog->nprotos; i++) {
+        FunctionDecl *fn = s->prog->protos[i];
+        name_map_insert(s, &s->proto_names, fn->name, fn);
+    }
     for (i = 0; i < s->prog->ntraits; i++) {
         TraitDecl *td = s->prog->traits[i];
         name_map_insert(s, &s->trait_names, td->name, td);
@@ -18415,6 +20434,36 @@ static void sema_build_index(Sema *s) {
             name_map_insert(s, &s->func_names, fn->name, fn);
         }
     }
+    for (i = 0; i < s->prog->nimpls; i++) {
+        ImplDecl *impl = s->prog->impls[i];
+        if (marker_name_is(impl->trait_name, "Send", 4) ||
+            marker_name_is(impl->trait_name, "Share", 5)) {
+            impl_index_add(s, impl_key(IK_MARKER, 0,
+                                       head_of_typeref(s, impl,
+                                                       &impl->target), 0),
+                           impl);
+        }
+    }
+}
+
+typedef struct EffectCalls {
+    uint32_t *callees;
+    size_t len;
+    size_t cap;
+} EffectCalls;
+
+static void effect_call_add(EffectCalls *c, uint32_t callee) {
+    if (c->len == c->cap) {
+        size_t cap = c->cap == 0 ? 256u : c->cap * 2u;
+        uint32_t *grown = (uint32_t *)realloc(c->callees,
+                                              cap * sizeof(uint32_t));
+        if (grown == NULL) {
+            internal_error_fatal("out of memory scanning exception effects");
+        }
+        c->callees = grown;
+        c->cap = cap;
+    }
+    c->callees[c->len++] = callee;
 }
 
 static bool effect_scan_expr(Sema *s, const Expr *e, bool in_cleanup,
@@ -18479,6 +20528,9 @@ static bool effect_scan_expr(Sema *s, const Expr *e, bool in_cleanup,
             FunctionDecl *target = s->prog->funcs[e->call_target];
             if (target != NULL && target->may_throw) {
                 maybe_throw = true;
+            }
+            if (s->effect_calls != NULL) {
+                effect_call_add(s->effect_calls, e->call_target);
             }
         }
         if (e->call_is_builtin &&
@@ -18760,9 +20812,76 @@ static bool effect_scan_stmt(Sema *s, const Stmt *st, bool in_cleanup,
     return true;
 }
 
-static bool exception_effect_pass(Sema *s) {
+/* Mark every function that throws or calls one that does. */
+static void effect_propagate(Sema *s) {
+    size_t n = s->prog->nfuncs;
+    EffectCalls calls;
+    size_t *first = (size_t *)calloc(n + 2u, sizeof(size_t));
+    size_t *start = (size_t *)calloc(n + 1u, sizeof(size_t));
+    uint32_t *callers;
+    uint32_t *work = (uint32_t *)malloc((n + 1u) * sizeof(uint32_t));
+    size_t depth = 0;
     size_t i;
+    size_t k;
+    memset(&calls, 0, sizeof(calls));
+    if (first == NULL || start == NULL || work == NULL) {
+        internal_error_fatal("out of memory scanning exception effects");
+    }
+    s->effect_calls = &calls;
+    for (i = 0; i < n; i++) {
+        FunctionDecl *fn = s->prog->funcs[i];
+        bool saw = false;
+        start[i] = calls.len;
+        fn->may_throw = false;
+        if (fn->is_template || fn->is_extern || fn->body == NULL) {
+            continue;
+        }
+        (void)effect_scan_stmt(s, fn->body, false, true, &saw);
+        if (saw) {
+            fn->may_throw = true;
+            work[depth++] = (uint32_t)i;
+        }
+    }
+    start[n] = calls.len;
+    s->effect_calls = NULL;
+    /* callers[first[f] .. first[f + 1]] are the functions that call f. */
+    for (k = 0; k < calls.len; k++) {
+        first[calls.callees[k] + 2u]++;
+    }
+    for (i = 2; i < n + 2u; i++) {
+        first[i] += first[i - 1u];
+    }
+    callers = (uint32_t *)malloc((calls.len + 1u) * sizeof(uint32_t));
+    if (callers == NULL) {
+        internal_error_fatal("out of memory scanning exception effects");
+    }
+    for (i = 0; i < n; i++) {
+        for (k = start[i]; k < start[i + 1u]; k++) {
+            callers[first[calls.callees[k] + 1u]++] = (uint32_t)i;
+        }
+    }
+    while (depth > 0) {
+        uint32_t f = work[--depth];
+        for (k = first[f]; k < first[f + 1u]; k++) {
+            FunctionDecl *caller = s->prog->funcs[callers[k]];
+            if (!caller->may_throw) {
+                caller->may_throw = true;
+                work[depth++] = callers[k];
+            }
+        }
+    }
+    free(calls.callees);
+    free(first);
+    free(start);
+    free(callers);
+    free(work);
+}
+
+/* Which throwing destructor to report: the first one a repeated scan of all
+ * functions in order finds. */
+static bool effect_report_drop(Sema *s) {
     bool changed = true;
+    size_t i;
     for (i = 0; i < s->prog->nfuncs; i++) {
         s->prog->funcs[i]->may_throw = false;
     }
@@ -18771,21 +20890,31 @@ static bool exception_effect_pass(Sema *s) {
         for (i = 0; i < s->prog->nfuncs; i++) {
             FunctionDecl *fn = s->prog->funcs[i];
             bool saw = false;
-            if (fn->is_template || fn->is_extern || fn->body == NULL) {
+            if (fn->is_template || fn->is_extern || fn->body == NULL ||
+                fn->may_throw) {
                 continue;
             }
-            if (!effect_scan_stmt(s, fn->body, false, true, &saw)) {
+            (void)effect_scan_stmt(s, fn->body, false, true, &saw);
+            if (saw && fn->is_drop) {
+                diag_set(s->diag, E0369, fn->name_offset,
+                         "destructor body may throw");
                 return false;
             }
-            if (saw && !fn->may_throw) {
-                if (fn->is_drop) {
-                    diag_set(s->diag, E0369, fn->name_offset,
-                             "destructor body may throw");
-                    return false;
-                }
+            if (saw) {
                 fn->may_throw = true;
                 changed = true;
             }
+        }
+    }
+    return true;
+}
+
+static bool exception_effect_pass(Sema *s) {
+    size_t i;
+    effect_propagate(s);
+    for (i = 0; i < s->prog->nfuncs; i++) {
+        if (s->prog->funcs[i]->is_drop && s->prog->funcs[i]->may_throw) {
+            return effect_report_drop(s);
         }
     }
     for (i = 0; i < s->prog->nfuncs; i++) {
@@ -18806,8 +20935,9 @@ static bool exception_effect_pass(Sema *s) {
     return true;
 }
 
-static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
-                            Diag *diag, bool require_main) {
+static bool sema_check_program(Program *prog, const SourceFile *src,
+                               Arena *arena, Diag *diag, bool require_main,
+                               SemaScratch *scratch) {
     Sema s;
     size_t drop_structs = 0;
     size_t drop_enums = 0;
@@ -18816,6 +20946,7 @@ static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
     s.src = src;
     s.arena = arena;
     s.diag = diag;
+    s.scratch = scratch;
     s.allow_global_borrow_init = UINT32_MAX;
     (void)program_scan_spawn(&s, &s.has_spawn);
     prog->has_spawn = s.has_spawn;
@@ -18866,6 +20997,16 @@ static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
     sema_append_hidden_functions(&s);
     sema_append_drop_glue(&s);
     return exception_effect_pass(&s);
+}
+
+static bool sema_check_impl(Program *prog, const SourceFile *src, Arena *arena,
+                            Diag *diag, bool require_main) {
+    SemaScratch scratch;
+    bool ok;
+    memset(&scratch, 0, sizeof(scratch));
+    ok = sema_check_program(prog, src, arena, diag, require_main, &scratch);
+    scratch_free(&scratch);
+    return ok;
 }
 
 bool sema_check(Program *prog, const SourceFile *src, Arena *arena, Diag *diag) {

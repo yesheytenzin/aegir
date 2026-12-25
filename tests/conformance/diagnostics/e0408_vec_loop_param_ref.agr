@@ -1,0 +1,13 @@
+// test: a loop cannot carry an element reference while it grows a &mut Vec
+// expect-error: E0408
+// expect-error-span: 10:16-10:17
+import collections::vec;
+void f(&mut Vec[str] v) {
+    Option[&str] last = Option[&str]::None;
+    for (i64 i = 0; i < 9; i = i + 1) {
+        vec_push[str](v, "x");
+        match (last) { Option::Some(s) => { print_str(*s); } Option::None => { } }
+        last = vec_ref[str](v, 0);
+    }
+}
+i32 main() { Vec[str] v = vec_new[str](); f(&mut v); return 0; }

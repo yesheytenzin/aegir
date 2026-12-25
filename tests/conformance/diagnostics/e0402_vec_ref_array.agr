@@ -1,0 +1,12 @@
+// test: element references in an array keep the Vec borrowed
+// expect-error: E0402
+// expect-error-span: 9:19-9:20
+import collections::vec;
+i32 main() {
+    Vec[i64] v = vec_new[i64]();
+    vec_push[i64](&mut v, 1);
+    &i64[1] a = [vec_at[i64](&v, 0)];
+    vec_free[i64](&mut v);
+    print_i64(*a[0]);
+    return 0;
+}

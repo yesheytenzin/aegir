@@ -1,0 +1,570 @@
+// JSON parser, validator and serializer over a generated document.
+//
+// Usage: bench <records>. Generates an array of records, parses it into a node
+// arena with decoded strings, serializes the tree back to compact JSON, parses
+// that output again and checks that the second serialization is identical.
+import collections::vec;
+import math;
+import text::string;
+
+const K_NULL: i32 = 0;
+const K_FALSE: i32 = 1;
+const K_TRUE: i32 = 2;
+const K_NUMBER: i32 = 3;
+const K_STRING: i32 = 4;
+const K_ARRAY: i32 = 5;
+const K_OBJECT: i32 = 6;
+const MAX_DEPTH: i32 = 64;
+
+enum JsonError {
+    Eof(i64),
+    BadByte(i64, i32),
+    BadEscape(i64),
+    BadNumber(i64),
+    TooDeep(i64),
+    Trailing(i64)
+}
+
+// Nodes are records in one vector, linked by index: `first` is the first
+// child, `next` the next sibling. Object members are a string node (the key)
+// followed by the value. Strings and numbers keep their decoded bytes in the
+// text pool.
+struct Node {
+    i32 kind;
+    i32 first;
+    i32 next;
+    i32 start;
+    i32 len;
+}
+
+struct Parser {
+    &Vec[i32] src;
+    &mut Vec[Node] nodes;
+    &mut Vec[i32] text;
+    i64 pos;
+}
+
+i32 at(&Vec[i32] v, i64 i) {
+    match (vec_get[i32](v, i)) {
+        Option::Some(x) => {
+            return x;
+        }
+        Option::None => {
+            assert(false);
+            return 0;
+        }
+    }
+}
+
+void set_node_len(&mut Node n, i32 len) {
+    n.len = len;
+}
+
+void set_node_first(&mut Node n, i32 first) {
+    n.first = first;
+}
+
+void set_node_next(&mut Node n, i32 next) {
+    n.next = next;
+}
+
+i32 add_node(&mut Parser p, i32 kind) {
+    i32 id = vec_len[Node](p.nodes) as i32;
+    i32 start = vec_len[i32](p.text) as i32;
+    vec_push[Node](p.nodes, Node {
+        kind: kind, first: -1, next: -1, start: start, len: 0
+    });
+    return id;
+}
+
+// Current byte, or -1 at the end of input.
+i32 peek(&Parser p) {
+    match (vec_get[i32](p.src, p.pos)) {
+        Option::Some(c) => {
+            return c;
+        }
+        Option::None => {
+            return -1;
+        }
+    }
+}
+
+void skip_ws(&mut Parser p) {
+    loop {
+        i32 c = peek(p);
+        if (c != 32 && c != 10 && c != 13 && c != 9) {
+            return;
+        }
+        p.pos += 1;
+    }
+}
+
+JsonError unexpected(&Parser p) {
+    i32 c = peek(p);
+    if (c < 0) {
+        return JsonError::Eof(p.pos);
+    }
+    return JsonError::BadByte(p.pos, c);
+}
+
+Result[i32, JsonError] parse_word(&mut Parser p, str word, i32 kind) {
+    for (i64 i = 0; i < str_len(word); i += 1) {
+        if (peek(p) != word[i]) {
+            return Result[i32, JsonError]::Err(unexpected(p));
+        }
+        p.pos += 1;
+    }
+    return Result[i32, JsonError]::Ok(add_node(p, kind));
+}
+
+bool is_digit(i32 c) {
+    return c >= 48 && c <= 57;
+}
+
+i64 digits(&mut Parser p) {
+    i64 from = p.pos;
+    while (is_digit(peek(p))) {
+        p.pos += 1;
+    }
+    return p.pos - from;
+}
+
+Result[i32, JsonError] parse_number(&mut Parser p) {
+    i64 begin = p.pos;
+    if (peek(p) == 45) {
+        p.pos += 1;
+    }
+    i32 lead = peek(p);
+    i64 n = digits(p);
+    if (n == 0 || (lead == 48 && n > 1)) {
+        return Result[i32, JsonError]::Err(JsonError::BadNumber(begin));
+    }
+    if (peek(p) == 46) {
+        p.pos += 1;
+        if (digits(p) == 0) {
+            return Result[i32, JsonError]::Err(JsonError::BadNumber(begin));
+        }
+    }
+    if (peek(p) == 101 || peek(p) == 69) {
+        p.pos += 1;
+        if (peek(p) == 43 || peek(p) == 45) {
+            p.pos += 1;
+        }
+        if (digits(p) == 0) {
+            return Result[i32, JsonError]::Err(JsonError::BadNumber(begin));
+        }
+    }
+    i32 id = add_node(p, K_NUMBER);
+    for (i64 i = begin; i < p.pos; i += 1) {
+        i32 c = at(p.src, i);
+        vec_push[i32](p.text, c);
+    }
+    i32 n_text = (p.pos - begin) as i32;
+    set_node_len(vec_at_mut[Node](p.nodes, id as i64), n_text);
+    return Result[i32, JsonError]::Ok(id);
+}
+
+i32 hex_value(i32 c) {
+    if (is_digit(c)) {
+        return c - 48;
+    }
+    if (c >= 97 && c <= 102) {
+        return c - 87;
+    }
+    if (c >= 65 && c <= 70) {
+        return c - 55;
+    }
+    return -1;
+}
+
+void push_utf8(&mut Vec[i32] out, i32 cp) {
+    if (cp < 128) {
+        vec_push[i32](out, cp);
+    } else if (cp < 2048) {
+        vec_push[i32](out, 192 | (cp >> 6));
+        vec_push[i32](out, 128 | (cp & 63));
+    } else {
+        vec_push[i32](out, 224 | (cp >> 12));
+        vec_push[i32](out, 128 | ((cp >> 6) & 63));
+        vec_push[i32](out, 128 | (cp & 63));
+    }
+}
+
+Result[i32, JsonError] parse_escape(&mut Parser p) {
+    i64 begin = p.pos;
+    p.pos += 1;
+    i32 c = peek(p);
+    p.pos += 1;
+    i32 plain = -1;
+    if (c == 34 || c == 92 || c == 47) {
+        plain = c;
+    } else if (c == 110) {
+        plain = 10;
+    } else if (c == 116) {
+        plain = 9;
+    } else if (c == 114) {
+        plain = 13;
+    } else if (c == 98) {
+        plain = 8;
+    } else if (c == 102) {
+        plain = 12;
+    } else if (c == 117) {
+        plain = 0;
+        for (i32 i = 0; i < 4; i += 1) {
+            i32 h = hex_value(peek(p));
+            if (h < 0) {
+                return Result[i32, JsonError]::Err(JsonError::BadEscape(begin));
+            }
+            plain = plain * 16 + h;
+            p.pos += 1;
+        }
+    }
+    if (plain < 0) {
+        return Result[i32, JsonError]::Err(JsonError::BadEscape(begin));
+    }
+    push_utf8(p.text, plain);
+    return Result[i32, JsonError]::Ok(plain);
+}
+
+Result[i32, JsonError] parse_string(&mut Parser p) {
+    if (peek(p) != 34) {
+        return Result[i32, JsonError]::Err(unexpected(p));
+    }
+    p.pos += 1;
+    i32 id = add_node(p, K_STRING);
+    loop {
+        i32 c = peek(p);
+        if (c == 34) {
+            break;
+        }
+        if (c < 32) {
+            return Result[i32, JsonError]::Err(unexpected(p));
+        }
+        if (c == 92) {
+            parse_escape(p)?;
+        } else {
+            vec_push[i32](p.text, c);
+            p.pos += 1;
+        }
+    }
+    p.pos += 1;
+    i32 n = vec_len[i32](p.text) as i32 - vec_at[Node](p.nodes, id as i64).start;
+    set_node_len(vec_at_mut[Node](p.nodes, id as i64), n);
+    return Result[i32, JsonError]::Ok(id);
+}
+
+// Append `child` after `last` in the child list of `parent`.
+i32 link(&mut Vec[Node] nodes, i32 parent, i32 last, i32 child) {
+    if (last < 0) {
+        set_node_first(vec_at_mut[Node](nodes, parent as i64), child);
+    } else {
+        set_node_next(vec_at_mut[Node](nodes, last as i64), child);
+    }
+    return child;
+}
+
+Result[i32, JsonError] parse_array(&mut Parser p, i32 depth) {
+    i32 id = add_node(p, K_ARRAY);
+    p.pos += 1;
+    skip_ws(p);
+    if (peek(p) == 93) {
+        p.pos += 1;
+        return Result[i32, JsonError]::Ok(id);
+    }
+    i32 last = -1;
+    loop {
+        i32 child = parse_value(p, depth + 1)?;
+        last = link(p.nodes, id, last, child);
+        skip_ws(p);
+        i32 c = peek(p);
+        if (c != 44 && c != 93) {
+            return Result[i32, JsonError]::Err(unexpected(p));
+        }
+        p.pos += 1;
+        if (c == 93) {
+            break;
+        }
+    }
+    return Result[i32, JsonError]::Ok(id);
+}
+
+Result[i32, JsonError] parse_object(&mut Parser p, i32 depth) {
+    i32 id = add_node(p, K_OBJECT);
+    p.pos += 1;
+    skip_ws(p);
+    if (peek(p) == 125) {
+        p.pos += 1;
+        return Result[i32, JsonError]::Ok(id);
+    }
+    i32 last = -1;
+    loop {
+        skip_ws(p);
+        i32 key = parse_string(p)?;
+        last = link(p.nodes, id, last, key);
+        skip_ws(p);
+        if (peek(p) != 58) {
+            return Result[i32, JsonError]::Err(unexpected(p));
+        }
+        p.pos += 1;
+        i32 value = parse_value(p, depth + 1)?;
+        last = link(p.nodes, id, last, value);
+        skip_ws(p);
+        i32 c = peek(p);
+        if (c != 44 && c != 125) {
+            return Result[i32, JsonError]::Err(unexpected(p));
+        }
+        p.pos += 1;
+        if (c == 125) {
+            break;
+        }
+    }
+    return Result[i32, JsonError]::Ok(id);
+}
+
+Result[i32, JsonError] parse_value(&mut Parser p, i32 depth) {
+    if (depth > MAX_DEPTH) {
+        return Result[i32, JsonError]::Err(JsonError::TooDeep(p.pos));
+    }
+    skip_ws(p);
+    i32 c = peek(p);
+    if (c == 123) {
+        return parse_object(p, depth);
+    }
+    if (c == 91) {
+        return parse_array(p, depth);
+    }
+    if (c == 34) {
+        return parse_string(p);
+    }
+    if (c == 45 || is_digit(c)) {
+        return parse_number(p);
+    }
+    if (c == 116) {
+        return parse_word(p, "true", K_TRUE);
+    }
+    if (c == 102) {
+        return parse_word(p, "false", K_FALSE);
+    }
+    if (c == 110) {
+        return parse_word(p, "null", K_NULL);
+    }
+    return Result[i32, JsonError]::Err(unexpected(p));
+}
+
+Result[i32, JsonError] parse_document(&Vec[i32] src, &mut Vec[Node] nodes, &mut Vec[i32] text) {
+    Parser p = Parser {
+        src: src,
+        nodes: nodes,
+        text: text,
+        pos: 0
+    };
+    i32 root = parse_value(&mut p, 0)?;
+    skip_ws(&mut p);
+    if (peek(&p) >= 0) {
+        return Result[i32, JsonError]::Err(JsonError::Trailing(p.pos));
+    }
+    return Result[i32, JsonError]::Ok(root);
+}
+
+void push_str(&mut Vec[i32] out, str s) {
+    for (i64 i = 0; i < str_len(s); i += 1) {
+        vec_push[i32](out, s[i]);
+    }
+}
+
+void write_string(&Vec[i32] text, i64 begin, i64 end, &mut Vec[i32] out) {
+    vec_push[i32](out, 34);
+    for (i64 i = begin; i < end; i += 1) {
+        i32 c = at(text, i);
+        if (c == 34 || c == 92) {
+            vec_push[i32](out, 92);
+            vec_push[i32](out, c);
+        } else if (c == 10) {
+            push_str(out, "\\n");
+        } else if (c == 9) {
+            push_str(out, "\\t");
+        } else if (c < 32) {
+            str hex = "0123456789abcdef";
+            push_str(out, "\\u00");
+            vec_push[i32](out, hex[(c >> 4) as i64]);
+            vec_push[i32](out, hex[(c & 15) as i64]);
+        } else {
+            vec_push[i32](out, c);
+        }
+    }
+    vec_push[i32](out, 34);
+}
+
+void write_value(&Vec[Node] nodes, &Vec[i32] text, i32 id, &mut Vec[i32] out) {
+    i32 kind = vec_at[Node](nodes, id as i64).kind;
+    i64 begin = vec_at[Node](nodes, id as i64).start as i64;
+    i64 end = begin + vec_at[Node](nodes, id as i64).len as i64;
+    if (kind == K_STRING) {
+        write_string(text, begin, end, out);
+    } else if (kind == K_NUMBER) {
+        for (i64 i = begin; i < end; i += 1) {
+            vec_push[i32](out, at(text, i));
+        }
+    } else if (kind == K_ARRAY || kind == K_OBJECT) {
+        bool object = kind == K_OBJECT;
+        vec_push[i32](out, match (object) {
+            true => 123, false => 91
+        });
+        i32 child = vec_at[Node](nodes, id as i64).first;
+        i32 n = 0;
+        while (child >= 0) {
+            if (n > 0) {
+                vec_push[i32](out, match (object && n % 2 == 1) {
+                    true => 58, false => 44
+                });
+            }
+            write_value(nodes, text, child, out);
+            child = vec_at[Node](nodes, child as i64).next;
+            n += 1;
+        }
+        vec_push[i32](out, match (object) {
+            true => 125, false => 93
+        });
+    } else if (kind == K_TRUE) {
+        push_str(out, "true");
+    } else if (kind == K_FALSE) {
+        push_str(out, "false");
+    } else {
+        push_str(out, "null");
+    }
+}
+
+void push_int(&mut Vec[i32] out, i64 value) {
+    if (value >= 10) {
+        push_int(out, value / 10);
+    }
+    vec_push[i32](out, 48 + (value % 10) as i32);
+}
+
+void generate(&mut Vec[i32] out, i64 records) {
+    Rng rng = rng_new(7);
+    push_str(out, "[\n");
+    for (i64 i = 0; i < records; i += 1) {
+        if (i > 0) {
+            push_str(out, ",\n");
+        }
+        push_str(out, "  {\"id\": ");
+        push_int(out, i);
+        push_str(out, ", \"name\": \"user-");
+        push_int(out, ((rng_next(&mut rng) >> 33) % 100000) as i64);
+        push_str(out, "\", \"bio\": \"likes \\\"tea\\\"\\n\\u00e9t\\u00E9 \\u20ac\\t");
+        i64 words = ((rng_next(&mut rng) >> 33) % 8) as i64;
+        for (i64 w = 0; w < words; w += 1) {
+            push_str(out, "lorem ipsum ");
+        }
+        push_str(out, "\\\\\", \"score\": -");
+        push_int(out, ((rng_next(&mut rng) >> 33) % 1000) as i64);
+        push_str(out, ".");
+        push_int(out, ((rng_next(&mut rng) >> 33) % 1000) as i64);
+        push_str(out, "e-3, \"active\": ");
+        u64 flag = (rng_next(&mut rng) >> 33) % 3;
+        push_str(out, match (flag as i32) {
+            0 => "true", 1 => "false", _ => "null"
+        });
+        push_str(out, ", \"tags\": [");
+        i64 tags = ((rng_next(&mut rng) >> 33) % 5) as i64;
+        for (i64 t = 0; t < tags; t += 1) {
+            if (t > 0) {
+                push_str(out, ", ");
+            }
+            push_int(out, ((rng_next(&mut rng) >> 33) % 1000000) as i64);
+        }
+        push_str(out,
+            "], \"geo\": {\"lat\": 27.4, \"lon\": {\"deg\": 89, \"min\": []}, \"x\": {}}}");
+    }
+    push_str(out, "\n]\n");
+}
+
+u64 fnv(&Vec[i32] data) {
+    u64 h = 14695981039346656037;
+    for (i64 i = 0; i < vec_len[i32](data); i += 1) {
+        h = (h ^ (at(data, i) as u64)) * 1099511628211;
+    }
+    return h;
+}
+
+void print_error(JsonError e) {
+    match (e) {
+        JsonError::Eof(pos) => {
+            print_str($"unexpected end at {pos}");
+        }
+        JsonError::BadByte(pos, c) => {
+            print_str($"unexpected byte {c} at {pos}");
+        }
+        JsonError::BadEscape(pos) => {
+            print_str($"bad escape at {pos}");
+        }
+        JsonError::BadNumber(pos) => {
+            print_str($"bad number at {pos}");
+        }
+        JsonError::TooDeep(pos) => {
+            print_str($"nested too deeply at {pos}");
+        }
+        JsonError::Trailing(pos) => {
+            print_str($"trailing data at {pos}");
+        }
+    }
+    print_nl();
+}
+
+// Parse `src`, print statistics or the error, and append the compact form.
+void round(&Vec[i32] src, &mut Vec[i32] out) {
+    Vec[Node] nodes = vec_new[Node]();
+    Vec[i32] text = vec_new[i32]();
+    match (parse_document(src, &mut nodes, &mut text)) {
+        Result::Ok(root) => {
+            write_value(&nodes, &text, root, out);
+            print_str($"ok nodes {vec_len[Node](&nodes)} text {vec_len[i32](&text)} out {vec_len[i32](out)} hash {fnv(out)}");
+            print_nl();
+        }
+        Result::Err(e) => {
+            print_error(e);
+        }
+    }
+    vec_free[Node](&mut nodes);
+    vec_free[i32](&mut text);
+}
+
+void reject(str text) {
+    Vec[i32] src = vec_new[i32]();
+    Vec[i32] out = vec_new[i32]();
+    push_str(&mut src, text);
+    round(&src, &mut out);
+    vec_free[i32](&mut src);
+    vec_free[i32](&mut out);
+}
+
+i32 main() {
+    i64 records = 100;
+    if (arg_count() > 0) {
+        records = option_unwrap_or[i64](str_parse_i64(arg_at(0)), records);
+    }
+    Vec[i32] src = vec_new[i32]();
+    generate(&mut src, records);
+    print_i64(vec_len[i32](&src));
+    print_nl();
+    Vec[i32] once = vec_new[i32]();
+    round(&src, &mut once);
+    Vec[i32] twice = vec_new[i32]();
+    round(&once, &mut twice);
+    print_bool(fnv(&once) == fnv(&twice));
+    print_nl();
+    vec_free[i32](&mut src);
+    vec_free[i32](&mut once);
+    vec_free[i32](&mut twice);
+    reject("{\"a\": [1, 2, }");
+    reject("[1, 2");
+    reject("[01]");
+    reject("[1.]");
+    reject("\"bad \\q\"");
+    reject("{\"a\" 1}");
+    reject("[tru]");
+    reject("[] x");
+    reject(str_repeat("[", 100));
+    return 0;
+}

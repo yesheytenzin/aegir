@@ -1,0 +1,10 @@
+// test: the length of a Vec is read-only for its users
+// expect-error: E0371
+// expect-error-span: 7:7-7:8
+import collections::vec;
+i32 main() {
+    Vec[str] v = vec_with_capacity[str](4);
+    v.len = 4;
+    print_str(*vec_at[str](&v, 3));
+    return 0;
+}

@@ -191,7 +191,7 @@ static bool token_word_is(const Parser *p, const Token *t, const char *word) {
 
 static void ptrvec_push(Parser *p, PtrVec *v, void *item) {
     if (v->len == v->cap) {
-        size_t new_cap = v->cap == 0 ? 8 : v->cap * 2;
+        size_t new_cap = v->cap == 0 ? 2 : v->cap * 2;
         if (new_cap < v->cap) {
             internal_error_fatal("parser vector overflow");
         }
@@ -204,7 +204,7 @@ static void ptrvec_push(Parser *p, PtrVec *v, void *item) {
 
 static void opvec_push(Parser *p, OpVec *v, ChainOp op) {
     if (v->len == v->cap) {
-        size_t new_cap = v->cap == 0 ? 8 : v->cap * 2;
+        size_t new_cap = v->cap == 0 ? 1 : v->cap * 2;
         if (new_cap < v->cap) {
             internal_error_fatal("parser vector overflow");
         }
@@ -865,9 +865,7 @@ static Expr *parse_primary(Parser *p, size_t depth) {
             return NULL;
         }
         advance(p);
-        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-        memset(e, 0, sizeof(*e));
-        e->kind = EX_ARRAY_LIT;
+        e = ast_expr_new(p->arena, EX_ARRAY_LIT);
         e->span.offset = lb->span.offset;
         e->span.len = (rb->span.offset + rb->span.len) - lb->span.offset;
         e->u.array_lit.items = (Expr **)items.items;
@@ -877,16 +875,13 @@ static Expr *parse_primary(Parser *p, size_t depth) {
     }
     case TK_INT:
         advance(p);
-        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-        e->kind = EX_INT;
+        e = ast_expr_new(p->arena, EX_INT);
         e->span = t->span;
         e->u.int_lit.value = t->int_value;
         return e;
     case TK_FLOAT:
         advance(p);
-        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-        memset(e, 0, sizeof(*e));
-        e->kind = EX_FLOAT;
+        e = ast_expr_new(p->arena, EX_FLOAT);
         e->span = t->span;
         e->u.float_lit.text = t->str_data;
         e->u.float_lit.len = t->str_len;
@@ -894,15 +889,13 @@ static Expr *parse_primary(Parser *p, size_t depth) {
     case TK_KW_TRUE:
     case TK_KW_FALSE:
         advance(p);
-        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-        e->kind = EX_BOOL;
+        e = ast_expr_new(p->arena, EX_BOOL);
         e->span = t->span;
         e->u.bool_lit.value = (t->kind == TK_KW_TRUE);
         return e;
     case TK_STRING:
         advance(p);
-        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-        e->kind = EX_STR;
+        e = ast_expr_new(p->arena, EX_STR);
         e->span = t->span;
         e->u.str_lit.data = t->str_data;
         e->u.str_lit.len = t->str_len;
@@ -965,9 +958,7 @@ static Expr *parse_primary(Parser *p, size_t depth) {
             }
             chunk = advance(p);
         }
-        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-        memset(e, 0, sizeof(*e));
-        e->kind = EX_INTERP;
+        e = ast_expr_new(p->arena, EX_INTERP);
         e->span.offset = first->span.offset;
         e->span.len = end_off - first->span.offset;
         e->u.interp.parts = parts.items;
@@ -996,9 +987,7 @@ static Expr *parse_primary(Parser *p, size_t depth) {
             if (!parse_argument_list(p, depth + 1, &args, &nargs, &rp)) {
                 return NULL;
             }
-            e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-            memset(e, 0, sizeof(*e));
-            e->kind = EX_CALL;
+            e = ast_expr_new(p->arena, EX_CALL);
             e->span.offset = name->span.offset;
             e->span.len = (rp->span.offset + rp->span.len) - name->span.offset;
             e->u.call.callee = ident_from_token(p, name);
@@ -1033,9 +1022,7 @@ static Expr *parse_primary(Parser *p, size_t depth) {
                 }
                 end_off = rp->span.offset + rp->span.len;
             }
-            e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-            memset(e, 0, sizeof(*e));
-            e->kind = EX_VARIANT;
+            e = ast_expr_new(p->arena, EX_VARIANT);
             e->span.offset = name->span.offset;
             e->span.len = end_off - name->span.offset;
             e->u.variant.type_name = ident_from_token(p, name);
@@ -1097,9 +1084,7 @@ static Expr *parse_primary(Parser *p, size_t depth) {
                     return NULL;
                 }
                 advance(p);
-                e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-                memset(e, 0, sizeof(*e));
-                e->kind = EX_STRUCT_LIT;
+                e = ast_expr_new(p->arena, EX_STRUCT_LIT);
                 e->span.offset = name->span.offset;
                 e->span.len = (rb->span.offset + rb->span.len) - name->span.offset;
                 e->u.struct_lit.type_name = ident_from_token(p, name);
@@ -1117,9 +1102,7 @@ static Expr *parse_primary(Parser *p, size_t depth) {
                  "expected '(', '::', or '{' after generic arguments");
             return NULL;
         }
-        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-        memset(e, 0, sizeof(*e));
-        e->kind = EX_VAR;
+        e = ast_expr_new(p->arena, EX_VAR);
         e->span = t->span;
         e->u.var.name = ident_from_token(p, t);
         return e;
@@ -1150,9 +1133,7 @@ static Expr *parse_primary(Parser *p, size_t depth) {
         if (!parse_argument_list(p, depth + 1, &args, &nargs, &rp)) {
             return NULL;
         }
-        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-        memset(e, 0, sizeof(*e));
-        e->kind = EX_SPAWN;
+        e = ast_expr_new(p->arena, EX_SPAWN);
         e->span.offset = kw->span.offset;
         e->span.len = (rp->span.offset + rp->span.len) - kw->span.offset;
         e->u.spawn.callee = ident_from_token(p, name);
@@ -1236,9 +1217,7 @@ static Expr *parse_primary(Parser *p, size_t depth) {
         if (body == NULL) {
             return NULL;
         }
-        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-        memset(e, 0, sizeof(*e));
-        e->kind = EX_LAMBDA;
+        e = ast_expr_new(p->arena, EX_LAMBDA);
         e->span.offset = kw->span.offset;
         e->span.len = (body->span.offset + body->span.len) - kw->span.offset;
         if (nparams > 0) {
@@ -1270,8 +1249,7 @@ static Expr *parse_primary(Parser *p, size_t depth) {
             return NULL;
         }
         advance(p);
-        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-        e->kind = EX_GROUP;
+        e = ast_expr_new(p->arena, EX_GROUP);
         e->span.offset = t->span.offset;
         e->span.len = (rp->span.offset + rp->span.len) - t->span.offset;
         e->u.group.inner = inner;
@@ -1323,9 +1301,7 @@ static Expr *parse_postfix(Parser *p, size_t depth) {
            peek(p)->kind == TK_QUESTION) {
         if (peek(p)->kind == TK_QUESTION) {
             const Token *q = advance(p);
-            Expr *tr = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-            memset(tr, 0, sizeof(*tr));
-            tr->kind = EX_TRY;
+            Expr *tr = ast_expr_new(p->arena, EX_TRY);
             tr->span.offset = e->span.offset;
             tr->span.len = (q->span.offset + q->span.len) - e->span.offset;
             tr->u.try_expr.operand = e;
@@ -1363,9 +1339,7 @@ static Expr *parse_postfix(Parser *p, size_t depth) {
                 if (!parse_argument_list(p, depth + 1, &args, &nargs, &rp)) {
                     return NULL;
                 }
-                m = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-                memset(m, 0, sizeof(*m));
-                m->kind = EX_METHOD_CALL;
+                m = ast_expr_new(p->arena, EX_METHOD_CALL);
                 m->span.offset = e->span.offset;
                 m->span.len = (rp->span.offset + rp->span.len) - e->span.offset;
                 m->u.method_call.receiver = e;
@@ -1378,9 +1352,7 @@ static Expr *parse_postfix(Parser *p, size_t depth) {
                 m->u.method_call.ntype_args = ntargs;
                 e = m;
             } else {
-                Expr *f = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-                memset(f, 0, sizeof(*f));
-                f->kind = EX_FIELD;
+                Expr *f = ast_expr_new(p->arena, EX_FIELD);
                 f->span.offset = e->span.offset;
                 f->span.len = (ft->span.offset + ft->span.len) - e->span.offset;
                 f->u.field.base = e;
@@ -1420,9 +1392,7 @@ static Expr *parse_postfix(Parser *p, size_t depth) {
                     return NULL;
                 }
                 advance(p);
-                ix = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-                memset(ix, 0, sizeof(*ix));
-                ix->kind = EX_SLICE;
+                ix = ast_expr_new(p->arena, EX_SLICE);
                 ix->span.offset = e->span.offset;
                 ix->span.len = (rb->span.offset + rb->span.len) -
                                e->span.offset;
@@ -1440,9 +1410,7 @@ static Expr *parse_postfix(Parser *p, size_t depth) {
                 return NULL;
             }
             advance(p);
-            ix = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-            memset(ix, 0, sizeof(*ix));
-            ix->kind = EX_INDEX;
+            ix = ast_expr_new(p->arena, EX_INDEX);
             ix->span.offset = e->span.offset;
             ix->span.len = (rb->span.offset + rb->span.len) - e->span.offset;
             ix->u.index.base = e;
@@ -1474,9 +1442,8 @@ static Expr *parse_unary(Parser *p, size_t depth) {
         if (operand == NULL) {
             return NULL;
         }
-        e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
         if (t->kind == TK_AMP) {
-            e->kind = EX_BORROW;
+            e = ast_expr_new(p->arena, EX_BORROW);
             e->span.offset = t->span.offset;
             e->span.len = (operand->span.offset + operand->span.len) -
                           t->span.offset;
@@ -1485,7 +1452,7 @@ static Expr *parse_unary(Parser *p, size_t depth) {
             e->u.borrow.operand = operand;
             return e;
         }
-        e->kind = EX_UNARY;
+        e = ast_expr_new(p->arena, EX_UNARY);
         e->span.offset = t->span.offset;
         e->span.len = (operand->span.offset + operand->span.len) - t->span.offset;
         if (t->kind == TK_MINUS) {
@@ -1521,8 +1488,7 @@ static Expr *parse_cast(Parser *p, size_t depth) {
         if (tr.is_ref) {
             end_off = tr.base_span.offset + tr.base_span.len;
         }
-        c = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-        c->kind = EX_CAST;
+        c = ast_expr_new(p->arena, EX_CAST);
         c->span.offset = e->span.offset;
         c->span.len = end_off - e->span.offset;
         c->u.cast.operand = e;
@@ -1533,134 +1499,78 @@ static Expr *parse_cast(Parser *p, size_t depth) {
     return e;
 }
 
-typedef bool (*OpMatcher)(TokenKind);
-typedef BinOp (*OpMap)(TokenKind);
-typedef Expr *(*SubParser)(Parser *, size_t);
+/* Binary operator levels from loosest to tightest; 0 is not an operator. */
+#define LEVEL_OR 1u
+#define LEVEL_CAST 11u
 
-static Expr *parse_chain_level(Parser *p, size_t depth, SubParser sub,
-                               OpMatcher match, OpMap map) {
-    Expr *first = sub(p, depth);
-    PtrVec rest = {NULL, 0, 0};
-    OpVec ops = {NULL, 0, 0};
+static unsigned binary_level(TokenKind k, BinOp *op) {
+    switch (k) {
+    case TK_OROR: *op = BIN_OR; return LEVEL_OR;
+    case TK_ANDAND: *op = BIN_AND; return 2u;
+    case TK_EQ: *op = BIN_EQ; return 3u;
+    case TK_NE: *op = BIN_NE; return 3u;
+    case TK_LT: *op = BIN_LT; return 4u;
+    case TK_LE: *op = BIN_LE; return 4u;
+    case TK_GT: *op = BIN_GT; return 4u;
+    case TK_GE: *op = BIN_GE; return 4u;
+    case TK_PIPE: *op = BIN_BITOR; return 5u;
+    case TK_CARET: *op = BIN_BITXOR; return 6u;
+    case TK_AMP: *op = BIN_BITAND; return 7u;
+    case TK_SHL: *op = BIN_SHL; return 8u;
+    case TK_SHR: *op = BIN_SHR; return 8u;
+    case TK_PLUS: *op = BIN_ADD; return 9u;
+    case TK_MINUS: *op = BIN_SUB; return 9u;
+    case TK_STAR: *op = BIN_MUL; return 10u;
+    case TK_SLASH: *op = BIN_DIV; return 10u;
+    case TK_PERCENT: *op = BIN_MOD; return 10u;
+    default: return 0u;
+    }
+}
+
+/* Parse operators of `level` and tighter. Operands joined by operators of one
+ * level form one flat EX_CHAIN. */
+static Expr *parse_binary(Parser *p, size_t depth, unsigned level) {
+    Expr *first = parse_cast(p, depth);
+    BinOp op = BIN_OR;
+    unsigned found;
     if (first == NULL) {
         return NULL;
     }
-    while (match(peek(p)->kind)) {
-        const Token *op = advance(p);
-        Expr *rhs = sub(p, depth);
-        if (rhs == NULL) {
-            return NULL;
-        }
-        ptrvec_push(p, &rest, rhs);
-        {
+    found = binary_level(peek(p)->kind, &op);
+    while (found >= level) {
+        unsigned chain_level = found;
+        PtrVec rest = {NULL, 0, 0};
+        OpVec ops = {NULL, 0, 0};
+        Expr *last = NULL;
+        Expr *e;
+        while (found == chain_level) {
             ChainOp co;
-            co.op = map(op->kind);
-            co.offset = op->span.offset;
+            co.op = op;
+            co.offset = advance(p)->span.offset;
+            last = chain_level + 1u == LEVEL_CAST
+                       ? parse_cast(p, depth)
+                       : parse_binary(p, depth, chain_level + 1u);
+            if (last == NULL) {
+                return NULL;
+            }
+            ptrvec_push(p, &rest, last);
             opvec_push(p, &ops, co);
+            found = binary_level(peek(p)->kind, &op);
         }
-    }
-    if (rest.len == 0) {
-        return first;
-    }
-    {
-        Expr *last = (Expr *)rest.items[rest.len - 1];
-        Expr *e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-        e->kind = EX_CHAIN;
+        e = ast_expr_new(p->arena, EX_CHAIN);
         e->span.offset = first->span.offset;
         e->span.len = (last->span.offset + last->span.len) - first->span.offset;
         e->u.chain.first = first;
         e->u.chain.rest = (Expr **)rest.items;
         e->u.chain.ops = ops.items;
         e->u.chain.count = rest.len;
-        return e;
+        first = e;
     }
+    return first;
 }
 
-static bool match_or(TokenKind k) { return k == TK_OROR; }
-static bool match_and(TokenKind k) { return k == TK_ANDAND; }
-static bool match_eq(TokenKind k) { return k == TK_EQ || k == TK_NE; }
-static bool match_rel(TokenKind k) {
-    return k == TK_LT || k == TK_LE || k == TK_GT || k == TK_GE;
-}
-static bool match_bit_or(TokenKind k) { return k == TK_PIPE; }
-static bool match_bit_xor(TokenKind k) { return k == TK_CARET; }
-static bool match_bit_and(TokenKind k) { return k == TK_AMP; }
-static bool match_shift(TokenKind k) { return k == TK_SHL || k == TK_SHR; }
-static bool match_add(TokenKind k) { return k == TK_PLUS || k == TK_MINUS; }
-static bool match_mul(TokenKind k) {
-    return k == TK_STAR || k == TK_SLASH || k == TK_PERCENT;
-}
-
-static BinOp map_or(TokenKind k) { (void)k; return BIN_OR; }
-static BinOp map_and(TokenKind k) { (void)k; return BIN_AND; }
-static BinOp map_eq(TokenKind k) { return k == TK_EQ ? BIN_EQ : BIN_NE; }
-static BinOp map_rel(TokenKind k) {
-    switch (k) {
-    case TK_LT: return BIN_LT;
-    case TK_LE: return BIN_LE;
-    case TK_GT: return BIN_GT;
-    default: return BIN_GE;
-    }
-}
-static BinOp map_bit_or(TokenKind k) { (void)k; return BIN_BITOR; }
-static BinOp map_bit_xor(TokenKind k) { (void)k; return BIN_BITXOR; }
-static BinOp map_bit_and(TokenKind k) { (void)k; return BIN_BITAND; }
-static BinOp map_shift(TokenKind k) {
-    return k == TK_SHL ? BIN_SHL : BIN_SHR;
-}
-static BinOp map_add(TokenKind k) { return k == TK_PLUS ? BIN_ADD : BIN_SUB; }
-static BinOp map_mul(TokenKind k) {
-    switch (k) {
-    case TK_STAR: return BIN_MUL;
-    case TK_SLASH: return BIN_DIV;
-    default: return BIN_MOD;
-    }
-}
-
-static Expr *parse_or(Parser *p, size_t depth);
-static Expr *parse_and(Parser *p, size_t depth);
-static Expr *parse_equality(Parser *p, size_t depth);
-static Expr *parse_relational(Parser *p, size_t depth);
-static Expr *parse_bit_or(Parser *p, size_t depth);
-static Expr *parse_bit_xor(Parser *p, size_t depth);
-static Expr *parse_bit_and(Parser *p, size_t depth);
-static Expr *parse_shift(Parser *p, size_t depth);
-static Expr *parse_additive(Parser *p, size_t depth);
-static Expr *parse_multiplicative(Parser *p, size_t depth);
-
-static Expr *parse_or(Parser *p, size_t depth) {
-    return parse_chain_level(p, depth, parse_and, match_or, map_or);
-}
-static Expr *parse_and(Parser *p, size_t depth) {
-    return parse_chain_level(p, depth, parse_equality, match_and, map_and);
-}
-static Expr *parse_equality(Parser *p, size_t depth) {
-    return parse_chain_level(p, depth, parse_relational, match_eq, map_eq);
-}
-static Expr *parse_relational(Parser *p, size_t depth) {
-    return parse_chain_level(p, depth, parse_bit_or, match_rel, map_rel);
-}
-static Expr *parse_bit_or(Parser *p, size_t depth) {
-    return parse_chain_level(p, depth, parse_bit_xor, match_bit_or, map_bit_or);
-}
-static Expr *parse_bit_xor(Parser *p, size_t depth) {
-    return parse_chain_level(p, depth, parse_bit_and, match_bit_xor,
-                             map_bit_xor);
-}
-static Expr *parse_bit_and(Parser *p, size_t depth) {
-    return parse_chain_level(p, depth, parse_shift, match_bit_and, map_bit_and);
-}
-static Expr *parse_shift(Parser *p, size_t depth) {
-    return parse_chain_level(p, depth, parse_additive, match_shift, map_shift);
-}
-static Expr *parse_additive(Parser *p, size_t depth) {
-    return parse_chain_level(p, depth, parse_multiplicative, match_add, map_add);
-}
-static Expr *parse_multiplicative(Parser *p, size_t depth) {
-    return parse_chain_level(p, depth, parse_cast, match_mul, map_mul);
-}
 static Expr *parse_expression(Parser *p, size_t depth) {
-    return parse_or(p, depth);
+    return parse_binary(p, depth, LEVEL_OR);
 }
 
 static bool skip_type_tokens(const Parser *p, size_t *ip, size_t count,
@@ -1824,8 +1734,7 @@ static Stmt *parse_local_decl(Parser *p) {
         return NULL;
     }
     advance(p);
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    s->kind = ST_LOCAL;
+    s = ast_stmt_new(p->arena, ST_LOCAL);
     s->span.offset = start->span.offset;
     s->span.len = (t->span.offset + t->span.len) - start->span.offset;
     s->u.local.type = type;
@@ -1850,9 +1759,7 @@ static Stmt *parse_throw(Parser *p) {
     if (!expect_kind(p, TK_SEMI, "expected ';'", NULL)) {
         return NULL;
     }
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    memset(s, 0, sizeof(*s));
-    s->kind = ST_THROW;
+    s = ast_stmt_new(p->arena, ST_THROW);
     s->span.offset = kw->span.offset;
     s->span.len = (value->span.offset + value->span.len) - kw->span.offset;
     s->u.throw_s.value = value;
@@ -1900,9 +1807,7 @@ static Stmt *parse_try(Parser *p, size_t depth) {
     if (catch_body == NULL) {
         return NULL;
     }
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    memset(s, 0, sizeof(*s));
-    s->kind = ST_TRY;
+    s = ast_stmt_new(p->arena, ST_TRY);
     s->span.offset = kw->span.offset;
     s->span.len = (catch_body->span.offset + catch_body->span.len) -
                   kw->span.offset;
@@ -1924,9 +1829,7 @@ static Stmt *parse_defer(Parser *p, size_t depth) {
     if (body == NULL) {
         return NULL;
     }
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    memset(s, 0, sizeof(*s));
-    s->kind = ST_DEFER;
+    s = ast_stmt_new(p->arena, ST_DEFER);
     s->span.offset = kw->span.offset;
     s->span.len = (body->span.offset + body->span.len) - kw->span.offset;
     s->u.defer_s.body = body;
@@ -1969,9 +1872,7 @@ static Stmt *parse_block(Parser *p, size_t block_depth, size_t item_depth) {
                 p->block_depth = old_depth;
                 return NULL;
             }
-            s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-            memset(s, 0, sizeof(*s));
-            s->kind = ST_CONST;
+            s = ast_stmt_new(p->arena, ST_CONST);
             s->span = cd->span;
             s->u.const_stmt.decl = cd;
             ptrvec_push(p, &items, s);
@@ -1999,8 +1900,7 @@ static Stmt *parse_block(Parser *p, size_t block_depth, size_t item_depth) {
         }
     }
     p->block_depth = old_depth;
-    b = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    b->kind = ST_BLOCK;
+    b = ast_stmt_new(p->arena, ST_BLOCK);
     b->span.offset = open->span.offset;
     b->span.len = (close->span.offset + close->span.len) - open->span.offset;
     b->u.block.items = (Stmt **)items.items;
@@ -2037,8 +1937,7 @@ static Stmt *parse_if(Parser *p, size_t depth) {
             return NULL;
         }
     }
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    s->kind = ST_IF;
+    s = ast_stmt_new(p->arena, ST_IF);
     s->span.offset = kw->span.offset;
     {
         const Stmt *last = else_s != NULL ? else_s : then_s;
@@ -2111,8 +2010,7 @@ static Stmt *parse_while(Parser *p, size_t depth, bool has_label,
     if (!expect_kind(p, TK_RPAREN, "expected ')'", NULL)) {
         return NULL;
     }
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    memset(s, 0, sizeof(*s));
+    s = ast_stmt_new(p->arena, ST_WHILE);
     if (!parse_loop_clauses(p, &s->u.while_s.clauses,
                             &s->u.while_s.nclauses)) {
         return NULL;
@@ -2121,7 +2019,6 @@ static Stmt *parse_while(Parser *p, size_t depth, bool has_label,
     if (body == NULL) {
         return NULL;
     }
-    s->kind = ST_WHILE;
     s->span.offset = kw->span.offset;
     s->span.len = (body->span.offset + body->span.len) - kw->span.offset;
     s->u.while_s.cond = cond;
@@ -2150,8 +2047,7 @@ static Stmt *parse_return(Parser *p) {
         return NULL;
     }
     advance(p);
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    s->kind = ST_RETURN;
+    s = ast_stmt_new(p->arena, ST_RETURN);
     s->span.offset = kw->span.offset;
     s->span.len = (semi->span.offset + semi->span.len) - kw->span.offset;
     s->u.return_s.value = value;
@@ -2178,9 +2074,7 @@ static Stmt *parse_jump(Parser *p, StmtKind kind) {
         return NULL;
     }
     advance(p);
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    memset(s, 0, sizeof(*s));
-    s->kind = kind;
+    s = ast_stmt_new(p->arena, kind);
     s->span.offset = kw->span.offset;
     s->span.len = (semi->span.offset + semi->span.len) - kw->span.offset;
     s->u.jump.kw_offset = kw->span.offset;
@@ -2210,9 +2104,7 @@ static Stmt *parse_goto(Parser *p) {
         return NULL;
     }
     advance(p);
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    memset(s, 0, sizeof(*s));
-    s->kind = ST_GOTO;
+    s = ast_stmt_new(p->arena, ST_GOTO);
     s->span.offset = kw->span.offset;
     s->span.len = (semi->span.offset + semi->span.len) - kw->span.offset;
     s->u.goto_s.label = label;
@@ -2282,8 +2174,7 @@ static Stmt *parse_expr_or_assign(Parser *p) {
             return NULL;
         }
         advance(p);
-        s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-        s->kind = ST_ASSIGN;
+        s = ast_stmt_new(p->arena, ST_ASSIGN);
         s->span.offset = start->span.offset;
         s->span.len = (semi->span.offset + semi->span.len) - start->span.offset;
         s->u.assign.target = e;
@@ -2298,8 +2189,7 @@ static Stmt *parse_expr_or_assign(Parser *p) {
         return NULL;
     }
     advance(p);
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    s->kind = ST_EXPR;
+    s = ast_stmt_new(p->arena, ST_EXPR);
     s->span.offset = start->span.offset;
     s->span.len = (t->span.offset + t->span.len) - start->span.offset;
     s->u.expr_s.expr = e;
@@ -2471,8 +2361,7 @@ static Stmt *parse_match(Parser *p, size_t depth) {
         }
         armvec_push(p, &arms, arm);
     }
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    s->kind = ST_MATCH;
+    s = ast_stmt_new(p->arena, ST_MATCH);
     s->span.offset = kw->span.offset;
     s->span.len = (rb->span.offset + rb->span.len) - kw->span.offset;
     s->u.match_s.scrutinee = scrutinee;
@@ -2549,9 +2438,7 @@ static Expr *parse_match_expr(Parser *p, size_t depth) {
         return NULL;
     }
     advance(p);
-    e = (Expr *)arena_alloc(p->arena, sizeof(Expr));
-    memset(e, 0, sizeof(*e));
-    e->kind = EX_MATCH;
+    e = ast_expr_new(p->arena, EX_MATCH);
     e->span.offset = kw->span.offset;
     e->span.len = (rb->span.offset + rb->span.len) - kw->span.offset;
     e->u.match_e.scrutinee = scrutinee;
@@ -2770,9 +2657,7 @@ static Stmt *parse_for(Parser *p, size_t depth, bool has_label,
                 return NULL;
             }
             end_off = rhs->span.offset + rhs->span.len;
-            step = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-            memset(step, 0, sizeof(*step));
-            step->kind = ST_ASSIGN;
+            step = ast_stmt_new(p->arena, ST_ASSIGN);
             step->span.offset = st_start->span.offset;
             step->span.len = end_off - st_start->span.offset;
             step->u.assign.target = e;
@@ -2781,9 +2666,7 @@ static Stmt *parse_for(Parser *p, size_t depth, bool has_label,
             step->u.assign.op_offset = op_offset;
             step->u.assign.is_compound = is_compound;
         } else {
-            step = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-            memset(step, 0, sizeof(*step));
-            step->kind = ST_EXPR;
+            step = ast_stmt_new(p->arena, ST_EXPR);
             step->span.offset = st_start->span.offset;
             step->span.len = (e->span.offset + e->span.len) -
                              st_start->span.offset;
@@ -2793,8 +2676,7 @@ static Stmt *parse_for(Parser *p, size_t depth, bool has_label,
     if (!expect_kind(p, TK_RPAREN, "expected ')'", NULL)) {
         return NULL;
     }
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    memset(s, 0, sizeof(*s));
+    s = ast_stmt_new(p->arena, ST_FOR);
     if (!parse_loop_clauses(p, &s->u.for_s.clauses,
                             &s->u.for_s.nclauses)) {
         return NULL;
@@ -2803,7 +2685,6 @@ static Stmt *parse_for(Parser *p, size_t depth, bool has_label,
     if (body == NULL) {
         return NULL;
     }
-    s->kind = ST_FOR;
     s->span.offset = kw->span.offset;
     s->span.len = (body->span.offset + body->span.len) - kw->span.offset;
     s->u.for_s.init = init;
@@ -2833,9 +2714,7 @@ static Stmt *parse_loop(Parser *p, size_t depth, bool has_label,
     if (body == NULL) {
         return NULL;
     }
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    memset(s, 0, sizeof(*s));
-    s->kind = ST_LOOP;
+    s = ast_stmt_new(p->arena, ST_LOOP);
     s->span.offset = kw->span.offset;
     s->span.len = (body->span.offset + body->span.len) - kw->span.offset;
     s->u.loop_s.body = body;
@@ -2887,9 +2766,7 @@ static Stmt *parse_do(Parser *p, size_t depth, bool has_label, Ident label) {
         return NULL;
     }
     advance(p);
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    memset(s, 0, sizeof(*s));
-    s->kind = ST_DO_WHILE;
+    s = ast_stmt_new(p->arena, ST_DO_WHILE);
     s->span.offset = kw->span.offset;
     s->span.len = (semi->span.offset + semi->span.len) - kw->span.offset;
     s->u.do_s.body = body;
@@ -2915,9 +2792,7 @@ static Stmt *parse_unchecked(Parser *p, size_t depth) {
     if (body == NULL) {
         return NULL;
     }
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    memset(s, 0, sizeof(*s));
-    s->kind = ST_UNCHECKED;
+    s = ast_stmt_new(p->arena, ST_UNCHECKED);
     s->span.offset = kw->span.offset;
     s->span.len = (body->span.offset + body->span.len) - kw->span.offset;
     s->u.unchecked_s.proof = proof->str_data;
@@ -2935,9 +2810,7 @@ static Stmt *parse_scope(Parser *p, size_t depth) {
     if (body == NULL) {
         return NULL;
     }
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    memset(s, 0, sizeof(*s));
-    s->kind = ST_SCOPE;
+    s = ast_stmt_new(p->arena, ST_SCOPE);
     s->span.offset = kw->span.offset;
     s->span.len = (body->span.offset + body->span.len) - kw->span.offset;
     s->u.scope_s.body = body;
@@ -3000,9 +2873,7 @@ static Stmt *parse_select(Parser *p, size_t depth) {
             advance(p);
         }
     }
-    s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-    memset(s, 0, sizeof(*s));
-    s->kind = ST_SELECT;
+    s = ast_stmt_new(p->arena, ST_SELECT);
     s->span.offset = kw->span.offset;
     s->span.len = (rb->span.offset + rb->span.len) - kw->span.offset;
     s->u.select_s.arms = arms.items;
@@ -3053,9 +2924,7 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
             if (body == NULL) {
                 return NULL;
             }
-            labeled = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-            memset(labeled, 0, sizeof(*labeled));
-            labeled->kind = ST_LABEL;
+            labeled = ast_stmt_new(p->arena, ST_LABEL);
             labeled->span.offset = label_off;
             labeled->span.len =
                 (body->span.offset + body->span.len) - label_off;
@@ -3100,8 +2969,7 @@ static Stmt *parse_statement(Parser *p, size_t depth) {
         return parse_select(p, depth);
     case TK_SEMI:
         advance(p);
-        s = (Stmt *)arena_alloc(p->arena, sizeof(Stmt));
-        s->kind = ST_EMPTY;
+        s = ast_stmt_new(p->arena, ST_EMPTY);
         s->span = t->span;
         return s;
     default:
@@ -3573,6 +3441,7 @@ static StructDecl *parse_struct(Parser *p) {
     const Token *rb;
     FieldDeclVec fields = {NULL, 0, 0};
     StructDecl *sd;
+    bool sealed = false;
     GenericParamDecl *gparams = NULL;
     size_t ngparams = 0;
     (void)kw;
@@ -3602,6 +3471,11 @@ static StructDecl *parse_struct(Parser *p) {
             fail(p, E0205, t->span.offset, "too many struct fields (max 16)");
             return NULL;
         }
+        fd.is_pub = t->kind == TK_KW_PUB;
+        if (fd.is_pub) {
+            advance(p);
+            sealed = true;
+        }
         if (!parse_type(p, &fd.type)) {
             return NULL;
         }
@@ -3628,6 +3502,7 @@ static StructDecl *parse_struct(Parser *p) {
     sd->name = ident_from_token(p, name_tok);
     sd->name_offset = name_tok->span.offset;
     sd->nfields = fields.len;
+    sd->is_sealed = sealed;
     if (fields.len > 0) {
         size_t bytes = fields.len * sizeof(FieldDecl);
         FieldDecl *copy = (FieldDecl *)arena_alloc(p->arena, bytes);

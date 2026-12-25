@@ -1,0 +1,260 @@
+> set item:000 0
+ok
+> set item:037 1
+ok
+> set item:074 4
+ok
+> set item:010 9
+ok
+> set item:047 16
+ok
+> set item:084 25
+ok
+> set item:020 36
+ok
+> set item:057 49
+ok
+> set item:094 64
+ok
+> set item:030 81
+ok
+> set item:067 100
+ok
+> set item:003 121
+ok
+> set item:040 144
+ok
+> set item:077 169
+ok
+> set item:013 196
+ok
+> set item:050 225
+ok
+> set item:087 256
+ok
+> set item:023 289
+ok
+> set item:060 324
+ok
+> set item:097 361
+ok
+> set item:033 400
+ok
+> set item:070 441
+ok
+> set item:006 484
+ok
+> set item:043 529
+ok
+> set item:080 576
+ok
+> set item:016 625
+ok
+> set item:053 676
+ok
+> set item:090 729
+ok
+> set item:026 784
+ok
+> set item:063 841
+ok
+> set item:100 900
+ok
+> set item:036 961
+ok
+> set item:073 1024
+ok
+> set item:009 1089
+ok
+> set item:046 1156
+ok
+> set item:083 1225
+ok
+> set item:019 1296
+ok
+> set item:056 1369
+ok
+> set item:093 1444
+ok
+> set item:029 1521
+ok
+> set item:066 1600
+ok
+> set item:002 1681
+ok
+> set item:039 1764
+ok
+> set item:076 1849
+ok
+> set item:012 1936
+ok
+> set item:049 2025
+ok
+> set item:086 2116
+ok
+> set item:022 2209
+ok
+> set item:059 2304
+ok
+> set item:096 2401
+ok
+> set item:032 2500
+ok
+> set item:069 2601
+ok
+> set item:005 2704
+ok
+> set item:042 2809
+ok
+> set item:079 2916
+ok
+> set item:015 3025
+ok
+> set item:052 3136
+ok
+> set item:089 3249
+ok
+> set item:025 3364
+ok
+> set item:062 3481
+ok
+> del item:000
+1
+> del item:074
+1
+> del item:047
+1
+> del item:020
+1
+> del item:094
+1
+> del item:067
+1
+> del item:040
+1
+> del item:013
+1
+> del item:087
+1
+> del item:060
+1
+> del item:033
+1
+> del item:006
+1
+> del item:080
+1
+> del item:053
+1
+> del item:026
+1
+> del item:100
+1
+> del item:073
+1
+> del item:046
+1
+> del item:019
+1
+> del item:093
+1
+> del item:066
+1
+> del item:039
+1
+> del item:012
+1
+> del item:086
+1
+> del item:059
+1
+> del item:032
+1
+> del item:005
+1
+> del item:079
+1
+> del item:052
+1
+> del item:025
+1
+> incr total 0
+0
+> incr total 1
+1
+> incr total 2
+3
+> incr total 3
+6
+> incr total 4
+10
+> incr total 5
+15
+> incr total 6
+21
+> incr total 7
+28
+> incr total 8
+36
+> incr total 9
+45
+> incr total 10
+55
+> incr total 11
+66
+> incr total 12
+78
+> incr total 13
+91
+> incr total 14
+105
+> incr total 15
+120
+> incr total 16
+136
+> incr total 17
+153
+> incr total 18
+171
+> incr total 19
+190
+> set again:0 "value 0"
+ok
+> set again:1 "value 1"
+ok
+> set again:2 "value 2"
+ok
+> set again:3 "value 3"
+ok
+> set again:4 "value 4"
+ok
+> set again:5 "value 5"
+ok
+> set again:6 "value 6"
+ok
+> set again:7 "value 7"
+ok
+> set again:8 "value 8"
+ok
+> set again:9 "value 9"
+ok
+> count
+41
+> keys item:0
+"item:002" "item:003" "item:009" "item:010" "item:015" "item:016" "item:022" "item:023" "item:029" "item:030" "item:036" "item:037" "item:042" "item:043" "item:049" "item:050" "item:056" "item:057" "item:062" "item:063" "item:069" "item:070" "item:076" "item:077" "item:083" "item:084" "item:089" "item:090" "item:096" "item:097"
+> keys again
+"again:0" "again:1" "again:2" "again:3" "again:4" "again:5" "again:6" "again:7" "again:8" "again:9"
+> verify
+verified 120 records
+> compact
+42
+> verify
+verified 42 records
+> tick 1
+1
+> crash 0
+recovered 2 transactions, 43 records
+> get total
+"190"
+> count
+41

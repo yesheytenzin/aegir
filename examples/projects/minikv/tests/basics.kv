@@ -1,0 +1,36 @@
+# Values, counters, expiry and listing.
+set name "Ada \"Countess\" Lovelace"
+get name
+set empty ""
+get empty
+get missing
+append name " (1815)"
+get name
+incr visits
+incr visits 41
+incr visits -2
+incr name
+set big 9223372036854775807
+incr big
+SET "key with spaces" "line one\nline two\ttabbed \\ done"
+get "key with spaces"
+keys
+keys v
+keys zzz
+count
+del empty
+del empty
+expire visits 10
+ttl visits
+ttl name
+ttl missing
+tick 9
+incr visits
+ttl visits
+tick 1
+get visits
+count
+set visits "back"
+ttl visits
+verify
+log

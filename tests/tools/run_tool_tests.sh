@@ -48,11 +48,11 @@ check_rc audit-stdlib 0 "$LANG_BIN" audit stdlib/collections/vec.agr --json
 "$PYTHON" - "$TMP/out" <<'PY' && pass audit-stdlib-json || fail audit-stdlib-json "$(cat "$TMP/out")"
 import json,sys
 d=json.load(open(sys.argv[1]))
-assert d["schema_version"]==1 and d["count"]==1 and d["waived"]==1
-assert d["ok"] is True
-assert d["sites"][0]["kind"]=="waiver"
-assert d["sites"][0]["waiver"]=="stdlib-vec-free-001"
-assert d["sites"][0]["path"].endswith("stdlib/collections/vec.agr")
+assert d["schema_version"]==1 and d["count"]==17 and d["waived"]==1
+assert d["annotated"]==16 and d["invalid"]==0 and d["ok"] is True
+assert all(s["path"].endswith("stdlib/collections/vec.agr") for s in d["sites"])
+waived=[s for s in d["sites"] if s["kind"]=="waiver"]
+assert [s["waiver"] for s in waived]==["stdlib-vec-free-001"]
 PY
 cat > "$TMP/audit_ok.agr" <<'AGR'
 i32 main() {
@@ -109,16 +109,17 @@ check_rc audit-stdlib-all 0 "$LANG_BIN" audit stdlib --json
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d["schema_version"] == 1 and d["ok"] is True
-assert d["count"] == 12 and d["annotated"] == 11 and d["waived"] == 1 and d["invalid"] == 0
+assert d["count"] == 58 and d["annotated"] == 57 and d["waived"] == 1 and d["invalid"] == 0
 sites = {(s["path"].split("stdlib/")[-1], s["kind"], s["waiver"]) for s in d["sites"]}
 assert ("collections/arena.agr", "annotation", None) in sites
 assert ("collections/vec.agr", "waiver", "stdlib-vec-free-001") in sites
 assert ("collections/map.agr", "annotation", None) in sites
-assert ("collections/set.agr", "annotation", None) in sites
+assert ("collections/key.agr", "annotation", None) in sites
+assert not any(p == "collections/set.agr" for p, _, _ in sites)
 assert ("collections/lockfree.agr", "annotation", None) in sites
 PY
 check_rc audit-stdlib-text 0 "$LANG_BIN" audit stdlib
-if grep -q "unchecked report: sites=12 annotated=11 waived=1 invalid=0 ok=true" "$TMP/out"; then pass audit-stdlib-text-report; else fail audit-stdlib-text-report "$(cat "$TMP/out")"; fi
+if grep -q "unchecked report: sites=58 annotated=57 waived=1 invalid=0 ok=true" "$TMP/out"; then pass audit-stdlib-text-report; else fail audit-stdlib-text-report "$(cat "$TMP/out")"; fi
 "$LANG_BIN" audit stdlib --json > "$TMP/audit1.json"
 "$LANG_BIN" audit stdlib --json > "$TMP/audit2.json"
 if cmp -s "$TMP/audit1.json" "$TMP/audit2.json"; then pass audit-stdlib-deterministic; else fail audit-stdlib-deterministic; fi
@@ -497,6 +498,8 @@ else
     fail fmt-bitwise-idempotent-same "$(cat "$TMP/bitwise.agr")"
 fi
 check_rc fmt-bitwise-clean 0 "$LANG_BIN" fmt --check "$TMP/bitwise.agr"
+printf 'struct Pair {\n    &mut i64 a;\n    // about b\n    &mut i64 b;\n    /* c */ &i64 c;\n}\n' > "$TMP/refcomment.agr"
+check_rc fmt-reference-after-comment 0 "$LANG_BIN" fmt --check "$TMP/refcomment.agr"
 printf 'i32 inc(i32 x){return x+1;}\nOption[i32] keep[T](Option[T] o,fn(T)->i32 f){return Option[i32]::None;}\ni32 main(){Option[i32] o=Option[i32]::Some(4);print_i32(option_unwrap_or[i32](option_map[i32,i32](o,inc),0));print_nl();try{throw Error::Code(7);}catch(e){print_i64(7);print_nl();}return 0;}\n' > "$TMP/errors.agr"
 check_rc fmt-errors 0 "$LANG_BIN" fmt "$TMP/errors.agr"
 cp "$TMP/errors.agr" "$TMP/errors1.agr"
@@ -1259,7 +1262,7 @@ check_rc doc-json 0 "$LANG_BIN" doc --check --json
 "$PYTHON" - "$TMP/out" <<'PY' && pass doc-json-schema || fail doc-json-schema
 import json,sys
 d=json.load(open(sys.argv[1]))
-assert d["schema_version"]==1 and d["ok"] is True and d["modules"]==13
+assert d["schema_version"]==1 and d["ok"] is True and d["modules"]==14
 PY
 check_rc doc-build-tmp 0 env AEGIR_DOCS_DIR="$TMP/docs" "$LANG_BIN" doc build
 if diff -r "$TMP/docs" docs/reference/stdlib >/dev/null 2>&1; then pass doc-no-drift; else fail doc-no-drift; fi
@@ -1321,6 +1324,13 @@ assert d["schema_version"]==1 and d["failed"]==1 and d["passed"]==3
 assert {t["status"] for t in d["tests"]} == {"pass","fail"}
 PY
 then pass test-runner-json; else fail test-runner-json "rc=$trc $(cat "$TMP/tests.json")"; fi
+# Files in a directory are tests only if they say so, and they can import the
+# modules beside them.
+mkdir -p "$TMP/package"
+printf 'pub i64 twice(i64 n) {\n    return n * 2;\n}\n' > "$TMP/package/maths.agr"
+printf '// expect:   42\nimport maths;\n\ni32 main() {\n    print_str("  ");\n    print_i64(twice(21));\n    print_nl();\n    return 0;\n}\n' > "$TMP/package/maths_test.agr"
+check_rc test-package 0 "$LANG_BIN" test "$TMP/package"
+if grep -q "1 passed, 0 failed" "$TMP/out"; then pass test-package-count; else fail test-package-count "$(cat "$TMP/out")"; fi
 check_rc test-filter 0 "$LANG_BIN" test "$TMP/fixtures" -run 'pass\.agr'
 check_rc test-bad-regex 2 "$LANG_BIN" test "$TMP/fixtures" -run '['
 cat > "$TMP/fixtures/hang.agr" <<'AGR'
@@ -1760,6 +1770,11 @@ if "$PYTHON" tests/tools/run_pkg_lto_tests.py "$LANG_BIN" > "$TMP/pkglto.log" 2>
     pass package-lto-suite
 else
     fail package-lto-suite; cat "$TMP/pkglto.log"
+fi
+if "$PYTHON" tests/tools/run_c_units_tests.py "$LANG_BIN" > "$TMP/cunits.log" 2>&1; then
+    pass c-units-suite
+else
+    fail c-units-suite; cat "$TMP/cunits.log"
 fi
 if "$PYTHON" tools/docs/check_stdlib_dag.py > "$TMP/dag.log" 2>&1; then pass stdlib-dag; else fail stdlib-dag; cat "$TMP/dag.log"; fi
 if "$PYTHON" tests/tools/check_bench_corpus.py "$LANG_BIN" > "$TMP/bench_corpus.log" 2>&1; then

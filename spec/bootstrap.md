@@ -91,9 +91,12 @@ programs it accepts use only the **bootstrap subset**:
   /drop cleanup, and evaluates to the `Ok` payload; non-Result operands remain
   `E0348`. `slot_get_opt[T](buf, index, length)` (returns `Option[T]`) and
   `slot_try_push[T](buf, index, cap, value)` (returns `i64`) are supported
-  builtins alongside `slot_load[T]`/`slot_store[T]`, enabling the generic
-  stdlib subset: `stdlib/core`, `stdlib/math`, `stdlib/text/string`, and
-  `stdlib/collections/{vec,map,set}` compile and run with host parity.
+  builtins alongside `slot_load[T]`/`slot_store[T]` for Copy scalar and `str`
+  element types. As in the host they are `E0368` outside `unchecked`, and so
+  are `buf_reserve` and `buf_free`. `stdlib/core`, `stdlib/math`, and
+  `stdlib/text/string` compile and run with host parity, as do generic
+  `Vec`/`Map`/`Set` templates over raw slots
+  (`tests/bootstrap/cases/subset/{vec,map,set}.agr`).
 * Top-level functions (generic and non-generic, no global variables or
   explicit `global` declarations, module or block constants, non-extern
   prototypes, nested functions, overloading, or inherent methods), local
@@ -200,7 +203,12 @@ programs it accepts use only the **bootstrap subset**:
   `goto`/general labels subset-only), and host-side tooling (`aegir verify`,
   `fmt`, `lint`, `doc`, `test`, `lsp`, package commands). Module privacy
   (`pub`) is lexed/parsed and skipped by the bootstrap subset without host
-  `E0371` enforcement. Package diagnostics
+  `E0371` enforcement. Not accepted either, so that
+  `stdlib/collections/{vec,key,map,set,arena}` are host-only: `pub` struct
+  fields (`E0202`), slots of other types and slot references, typed
+  `buf_reserve[T]`/`buf_free[T]`, borrows of a field path (`&x.f`), generic
+  destructors, the `Copy` bound, `&Self` receivers, and Send/Share marker
+  implementations. Package diagnostics
   `E0345`/`E0346` are host package-command codes with no manifest/package
   resolution in `langc`, so they are not applicable to the bootstrap CLI. The
   host compiler remains authoritative for the full language and diagnostics.
@@ -263,8 +271,8 @@ backend build/link path invokes no C compiler.
 ## §19.4 Dual stdlib and parity
 
 The supported stdlib subset (`stdlib/prelude`, `stdlib/io`, `stdlib/testing`,
-`stdlib/os`, `stdlib/core`, `stdlib/math`, `stdlib/text/string`, and
-`stdlib/collections/{vec,map,set}`) is compiled by both the host toolchain and
+`stdlib/os`, `stdlib/core`, `stdlib/math`, and `stdlib/text/string`) is
+compiled by both the host toolchain and
 stage1/stage2 through `tests/bootstrap/cases/stdlib_subset.agr` and
 `tests/bootstrap/cases/stdlib_generics.agr`; the host also checks `aegir fmt
 --check`, `aegir lint`, and `aegir doc --check` on those modules. Parity tests
@@ -312,7 +320,7 @@ prelude `From[E]` for stdlib compatibility. The concurrency-extension host
 diagnostics `E0372` (invalid select) and `E0373` (invalid atomic memory
 ordering) are outside the bootstrap subset parity coverage; bootstrap rejects
 `select`/`scope`/`async` and generic handle syntax as unsupported host-only
-syntax. `tests/bootstrap/cases/bad_*.agr` (109 negative cases) carry
+syntax. `tests/bootstrap/cases/bad_*.agr` (111 negative cases) carry
 `// bootstrap-expect-error: E####`, `// bootstrap-expect-span: L:C`, and
 `// bootstrap-expect-message: <base message>` directives; `make selfhost-test`
 asserts that host and both self-hosted stages report the same code, span, and

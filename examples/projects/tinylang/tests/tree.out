@@ -1,0 +1,52 @@
+let x
+  binary +
+    number 1
+    binary *
+      number 2
+      unary -
+        number 3
+let f
+  function a b
+    block
+      while
+        binary <
+          name a
+          name b
+        block
+          assign
+            name a
+            binary +
+              name a
+              number 1
+      return
+        list
+          name a
+          index
+            name b
+            number 0
+if
+  call
+    name f
+    number 1
+    number 2
+  block
+    print
+      text "yes"
+      nil
+  if
+    unary not
+      name x
+    block
+      evaluate
+        call
+          call
+            name f
+            number 1
+          number 2
+    block
+for i
+  call
+    name range
+    number 3
+  block
+    break

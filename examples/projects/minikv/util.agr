@@ -1,0 +1,98 @@
+// Helpers for vectors, sorting and checksums.
+import collections::vec;
+
+const CRC_POLYNOMIAL: u32 = 3988292384;
+
+pub i64 int_at(&Vec[i64] v, i64 i) {
+    match (vec_get[i64](v, i)) {
+        Option::Some(x) => {
+            return x;
+        }
+        Option::None => {
+            throw Error::Message($"internal error: index {i} is outside a vector");
+        }
+    }
+}
+
+pub str text_at(&Vec[str] v, i64 i) {
+    match (vec_get[str](v, i)) {
+        Option::Some(x) => {
+            return x;
+        }
+        Option::None => {
+            throw Error::Message($"internal error: index {i} is outside a vector");
+        }
+    }
+}
+
+pub void cut_ints(&mut Vec[i64] v, i64 length) {
+    while (vec_len[i64](v) > length) {
+        Option[i64] _dropped = vec_pop[i64](v);
+    }
+}
+
+pub void cut_texts(&mut Vec[str] v, i64 length) {
+    while (vec_len[str](v) > length) {
+        Option[str] _dropped = vec_pop[str](v);
+    }
+}
+
+void sift_down(&mut Vec[str] v, i64 start, i64 end) {
+    i64 parent = start;
+    str moving = text_at(v, start);
+    loop {
+        i64 child = parent * 2 + 1;
+        if (child >= end) {
+            break;
+        }
+        if (child + 1 < end && text_at(v, child) < text_at(v, child + 1)) {
+            child += 1;
+        }
+        str candidate = text_at(v, child);
+        if (!(moving < candidate)) {
+            break;
+        }
+        vec_set[str](v, parent, candidate);
+        parent = child;
+    }
+    vec_set[str](v, parent, moving);
+}
+
+// Sort texts by their bytes with heapsort.
+pub void sort_texts(&mut Vec[str] v) {
+    i64 n = vec_len[str](v);
+    for (i64 i = n / 2 - 1; i >= 0; i -= 1) {
+        sift_down(v, i, n);
+    }
+    for (i64 end = n - 1; end > 0; end -= 1) {
+        str largest = text_at(v, 0);
+        str last = text_at(v, end);
+        vec_set[str](v, 0, last);
+        vec_set[str](v, end, largest);
+        sift_down(v, 0, end);
+    }
+}
+
+// CRC-32 with the polynomial used by zip and Ethernet.
+pub u32 crc32(str text) {
+    u32 crc = 4294967295;
+    for (i64 i = 0; i < str_len(text); i += 1) {
+        crc = crc ^ (text[i] as u32);
+        for (i32 bit = 0; bit < 8; bit += 1) {
+            u32 low = crc & 1;
+            crc = crc >> 1;
+            if (low == 1) {
+                crc = crc ^ CRC_POLYNOMIAL;
+            }
+        }
+    }
+    return crc ^ 4294967295;
+}
+
+pub u64 hash_text(str text) {
+    u64 h = 14695981039346656037;
+    for (i64 i = 0; i < str_len(text); i += 1) {
+        h = (h ^ (text[i] as u64)) * 1099511628211;
+    }
+    return h ^ (h >> 29);
+}

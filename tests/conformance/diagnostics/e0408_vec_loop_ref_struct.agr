@@ -1,0 +1,22 @@
+// test: a cursor declared outside a loop cannot take a reference made inside it
+// expect-error: E0408
+// expect-error-span: 16:41-16:42
+import collections::vec;
+struct Cursor {
+    Option[&str] at;
+}
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    Cursor c = Cursor { at: Option[&str]::None };
+    i64 i = 0;
+    while (i < 3) {
+        vec_push[str](&mut v, "x");
+        match (vec_ref[str](&v, i)) {
+            Option::Some(s) => { c.at = Option[&str]::Some(s); }
+            Option::None => { }
+        }
+        i = i + 1;
+    }
+    return 0;
+}

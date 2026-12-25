@@ -147,7 +147,8 @@ Recursion and indirect calls follow the same runtime call-depth limit.
   variable when the argument is a variable expression (§07.1). Reference
   parameters (`&T`/`&mut T`) accept a borrow expression of the matching base
   type and mutability, or a reference parameter variable reborrowed for the
-  call; mutability/base mismatches are `E0306` at the argument (`&` token for
+  call (a `&mut T` variable or place may be reborrowed as `&T`, §07.2; the
+  reverse never holds); other mutability/base mismatches are `E0306` at the argument (`&` token for
   borrow expressions). Borrow expressions passed as call arguments create a
   temporary borrow that is active while evaluating all arguments of that call
   and during the call itself, and ends when the call expression completes
@@ -233,7 +234,9 @@ normally or after a trap (§08).
   (`E0404` through `*T`), is `E0368` outside `unchecked`, and traps `R0014`
   on null. Any other operand type/undeclared name is `E0329`/`E0301`/`E0316`.
 * **Unary `&` / `&mut` (borrow):** the operand MUST be exactly one local
-  variable identifier that is not itself a reference type and not moved;
+  variable identifier that is not itself a reference type and not moved, or a
+  field path `x.f`, `x.f.g`, ... rooted at a local variable, a reference
+  variable, or a call that returns a reference (§07.2);
   otherwise `E0405` at the `&` token (or `E0401` if the target is moved;
   undeclared/function targets use `E0301`/`E0316`). The result type is `&T`
   (shared, read-only) or `&mut T` (unique, mutable) where `T` is the target's
@@ -541,7 +544,9 @@ Match is a statement (§05.12) or an expression (§03.9). It evaluates the
 scrutinee expression exactly once. A direct local variable scrutinee is read
 under a shared borrow without being moved; any other scrutinee expression is
 evaluated under ordinary expression move/borrow rules and its resulting value
-is matched once. Arms are checked in source order: at runtime an arm is
+is matched once. `*r` and `r.f` read an enum through a reference `r` without
+moving it when no arm binds a payload that is not Copy; otherwise they are
+`E0407`. Arms are checked in source order: at runtime an arm is
 selected if its pattern matches (enum tag equality, bool literal equality,
 integer literal equality, or wildcard `_`) and its optional guard, evaluated
 after payload bindings are bound, is absent or evaluates to `true`. The first
@@ -673,12 +678,16 @@ before performing their operation:
 * `eprint_str`/`eprint_nl` write to stderr unbuffered; stdout/stderr ordering
   matches the execution order of the calls in one thread.
 * `buf_new` creates an empty slot buffer; `buf_reserve` grows capacity to at
-  least the requested non-negative slot count (length stays capacity for
-  slot_load/store bounds; a negative capacity traps `R0010`, while overflow/
-  OOM traps `R0013`); `slot_load`/`slot_store` bounds-check against capacity (`R0010`);
-  `buf_free` releases storage and is safe on a zeroed/empty buffer. These
-  operations are the only language-level heap interface besides string
-  concatenation/slicing.
+  least the requested non-negative slot count, moving the slots that exist (a
+  negative capacity traps `R0010`, while overflow/OOM traps `R0013`);
+  `slot_load`/`slot_store` bounds-check against capacity (`R0010`), also for
+  slot references; `buf_free(b)` releases storage and is safe on a zeroed/empty
+  buffer; `buf_free[T](b, lo, hi)` runs the destructors of slots `hi - 1` down
+  to `lo`, does nothing when `lo >= hi`, and traps `R0010` at the first slot
+  outside the capacity. All of them except
+  `buf_new` run only inside `unchecked` blocks (§03.17). These operations are
+  the only language-level heap interface besides string concatenation/slicing
+  and the raw allocation builtins of §07.12.
 
 ## §04.19 Error propagation (`?`)
 
@@ -988,7 +997,8 @@ method_call = "." , identifier , [ type_args ] ,
   passed as the method's first `Self` parameter by value: Copy scalar/array
   receivers copy, non-Copy struct/enum receivers move (use after move is
   `E0401`, borrowing conflicts `E0402`), and no implicit borrow/ dereference is
-  inserted. Reference implementation targets receive their reference value
+  inserted. A `&Self` method takes a receiver of type `&T` and only borrows it
+  (§03.22). Reference implementation targets receive their reference value
   directly (e.g. `r.get()` where `impl Get for &i32`); explicit `&`/`&mut`
   arguments follow ordinary reference-argument reborrow rules.
 * **Static resolution.** The compiler considers implementations of traits

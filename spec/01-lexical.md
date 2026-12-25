@@ -238,7 +238,7 @@ digit       = "0".."9" ;
 
 ```ebnf
 string_literal = '"' , { string_char | escape } , '"' ;
-escape         = "\\" , ( "n" | "t" | "\\" | '"' | "0" ) ;
+escape         = "\\" , ( "n" | "t" | "r" | "\\" | '"' | "0" ) ;
 ```
 
 * A string literal begins and ends with `"` (`0x22`). Single quotes are not
@@ -257,6 +257,7 @@ escape         = "\\" , ( "n" | "t" | "\\" | '"' | "0" ) ;
   |---|---|
   | `\n` | `0x0A` (LF) |
   | `\t` | `0x09` (tab) |
+  | `\r` | `0x0D` (carriage return) |
   | `\\` | `0x5C` (backslash) |
   | `\"` | `0x22` (double quote) |
   | `\0` | `0x00` (NUL) |
@@ -391,7 +392,7 @@ semantic (`E0353`), not a lexical error.
 | `E0101` | invalid character | byte/sequence not valid in context; raw NUL; unknown punctuation such as standalone `$`, `#`, backtick, or `'`; non-ASCII outside string/comment; raw control in string; invalid UTF-8; single `}` in interpolated literal text (use `}}`); invalid byte in a format specifier (outside 0x21..0x7E or one of `"` `\` `{` `}`) | the offending byte |
 | `E0102` | unterminated string literal | EOF, raw LF/CR, or backslash+line-end/EOF before closing `"`, including an interpolated literal or placeholder left unclosed | opening `"` |
 | `E0103` | unterminated block comment | EOF before `*/` | opening `/` of `/*` |
-| `E0104` | invalid escape sequence | `\` in an ordinary or interpolated literal followed by a byte other than `n t \ " 0` | the `\` |
+| `E0104` | invalid escape sequence | `\` in an ordinary or interpolated literal followed by a byte other than `n t r \ " 0` | the `\` |
 | `E0105` | identifier too long | identifier length > 255 bytes | first byte |
 | `E0106` | integer literal out of range | decimal value > 2^64-1 | first digit |
 | `E0107` | string literal too long | decoded length > 65,535 bytes (for `$"..."`, total of all decoded literal chunks) | opening `"` |
@@ -460,8 +461,8 @@ expression (grammar additions in §02.14, typing in §03.21). `$` elsewhere is
 still `E0101`; no keyword or identifier character is added.
 
 * **Literal text and escapes.** Literal text chunks outside placeholders use
-  the ordinary string decoding rules of §01.7: `\n`, `\t`, `\\`, `\"`, `\0`
-  decode to LF, tab, backslash, quote, and NUL; raw LF or CR in literal text
+  the ordinary string decoding rules of §01.7: `\n`, `\t`, `\r`, `\\`,
+  `\"`, `\0` decode to LF, tab, carriage return, backslash, quote, and NUL; raw LF or CR in literal text
   ends the literal as `E0102` at the opening `"`; raw bytes `0x00`–`0x1F` or
   `0x7F` are `E0101` at that byte; bytes `>= 0x80` MUST form valid UTF-8
   (`E0101` at the first invalid byte). Any other backslash escape is

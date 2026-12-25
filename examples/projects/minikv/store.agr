@@ -1,0 +1,355 @@
+// The store: a table, its log, a logical clock and nested transactions.
+//
+// Every change goes to the log before the next command runs. Changes made in a
+// transaction are kept in `pending` and logged together by the outer commit.
+import collections::vec;
+import protocol;
+import table;
+import text::string;
+import util;
+import wal;
+
+const WAS_ABSENT: i64 = -2;
+
+pub struct Store {
+    i64 clock;
+    &mut Table table;
+    &mut Log log;
+    &mut Vec[str] pending;
+    // The state before each change in the open transactions.
+    &mut Vec[str] undo_keys;
+    &mut Vec[str] undo_values;
+    &mut Vec[i64] undo_expires;
+    // Lengths of `pending` and of the undo list at each open BEGIN.
+    &mut Vec[i64] marks;
+}
+
+pub struct Recovery {
+    i64 records;
+    i64 transactions;
+    i64 lost;
+    str problem;
+}
+
+i64 depth(&Store s) {
+    return vec_len[i64](s.marks) / 2;
+}
+
+// The slot of a key that has not expired, or -1.
+i64 visible(&Store s, str key) {
+    i64 slot = table_find(s.table, key);
+    if (slot < 0) {
+        return -1;
+    }
+    i64 expires = table_expires(s.table, slot);
+    if (expires != NEVER && expires <= s.clock) {
+        return -1;
+    }
+    return slot;
+}
+
+void flush(&mut Store s) {
+    i64 n = vec_len[str](s.pending);
+    for (i64 i = 0; i < n; i += 1) {
+        str payload = text_at(s.pending, i);
+        log_append(s.log, payload, i == n - 1);
+    }
+    vec_clear[str](s.pending);
+}
+
+void changed(&mut Store s, str payload) {
+    vec_push[str](s.pending, payload);
+    if (depth(s) == 0) {
+        flush(s);
+    }
+}
+
+void remember(&mut Store s, str key) {
+    if (depth(s) == 0) {
+        return;
+    }
+    i64 slot = table_find(s.table, key);
+    str value = "";
+    i64 expires = WAS_ABSENT;
+    if (slot >= 0) {
+        value = table_value(s.table, slot);
+        expires = table_expires(s.table, slot);
+    }
+    vec_push[str](s.undo_keys, key);
+    vec_push[str](s.undo_values, value);
+    vec_push[i64](s.undo_expires, expires);
+}
+
+void write(&mut Store s, str key, str value, i64 expires) {
+    remember(s, key);
+    table_put(s.table, key, value, expires);
+    changed(s, $"SET {quote(key)} {quote(value)} {expires}");
+}
+
+pub Option[str] store_get(&Store s, str key) {
+    i64 slot = visible(s, key);
+    if (slot < 0) {
+        return Option[str]::None;
+    }
+    return Option[str]::Some(table_value(s.table, slot));
+}
+
+pub void store_set(&mut Store s, str key, str value) {
+    write(s, key, value, NEVER);
+}
+
+pub bool store_delete(&mut Store s, str key) {
+    if (visible(s, key) < 0) {
+        return false;
+    }
+    remember(s, key);
+    table_remove(s.table, key);
+    changed(s, $"DEL {quote(key)}");
+    return true;
+}
+
+// Change the value of a key and keep its expiry time.
+void rewrite(&mut Store s, str key, str value) {
+    i64 slot = visible(s, key);
+    i64 expires = NEVER;
+    if (slot >= 0) {
+        expires = table_expires(s.table, slot);
+    }
+    write(s, key, value, expires);
+}
+
+pub Result[i64, str] store_increment(&mut Store s, str key, i64 by) {
+    str old = option_unwrap_or[str](store_get(s, key), "0");
+    match (str_parse_i64(old)) {
+        Option::Some(n) => {
+            i64 limit = 9223372036854775807;
+            if ((by > 0 && n > limit - by) || (by < 0 && n < -limit - by)) {
+                return Result[i64, str]::Err($"incr: {quote(key)} would be too large");
+            }
+            rewrite(s, key, str_from_i64(n + by));
+            return Result[i64, str]::Ok(n + by);
+        }
+        Option::None => {
+            return Result[i64, str]::Err($"incr: {quote(key)} is not a number");
+        }
+    }
+}
+
+pub i64 store_append(&mut Store s, str key, str more) {
+    str old = option_unwrap_or[str](store_get(s, key), "");
+    rewrite(s, key, $"{old}{more}");
+    return str_len(old) + str_len(more);
+}
+
+pub bool store_expire(&mut Store s, str key, i64 ticks) {
+    match (store_get(s, key)) {
+        Option::Some(value) => {
+            i64 expires = s.clock + ticks;
+            write(s, key, value, expires);
+            return true;
+        }
+        Option::None => {
+            return false;
+        }
+    }
+}
+
+// Ticks left, -1 for a key that never expires, -2 for a missing key.
+pub i64 store_time_left(&Store s, str key) {
+    i64 slot = visible(s, key);
+    if (slot < 0) {
+        return -2;
+    }
+    i64 expires = table_expires(s.table, slot);
+    if (expires == NEVER) {
+        return -1;
+    }
+    return expires - s.clock;
+}
+
+pub Result[i64, str] store_tick(&mut Store s, i64 ticks) {
+    if (depth(s) > 0) {
+        return Result[i64, str]::Err("tick: a transaction is open");
+    }
+    i64 now = s.clock + ticks;
+    s.clock = now;
+    changed(s, $"CLOCK {now}");
+    return Result[i64, str]::Ok(now);
+}
+
+// Append the live keys that start with `prefix` to `out`, sorted.
+pub void store_keys(&Store s, str prefix, &mut Vec[str] out) {
+    Vec[str] all = vec_new[str]();
+    table_keys(s.table, &mut all);
+    for (i64 i = 0; i < vec_len[str](&all); i += 1) {
+        str key = text_at(&all, i);
+        if (str_starts_with(key, prefix) && visible(s, key) >= 0) {
+            vec_push[str](out, key);
+        }
+    }
+    vec_free[str](&mut all);
+    sort_texts(out);
+}
+
+pub i64 store_begin(&mut Store s) {
+    i64 records = vec_len[str](s.pending);
+    i64 undo = vec_len[str](s.undo_keys);
+    vec_push[i64](s.marks, records);
+    vec_push[i64](s.marks, undo);
+    return depth(s);
+}
+
+pub Result[i64, str] store_commit(&mut Store s) {
+    if (depth(s) == 0) {
+        return Result[i64, str]::Err("commit: no transaction is open");
+    }
+    i64 outer = vec_len[i64](s.marks) - 2;
+    cut_ints(s.marks, outer);
+    if (depth(s) == 0) {
+        flush(s);
+        forget(s);
+    }
+    return Result[i64, str]::Ok(depth(s));
+}
+
+void forget(&mut Store s) {
+    vec_clear[str](s.pending);
+    vec_clear[str](s.undo_keys);
+    vec_clear[str](s.undo_values);
+    vec_clear[i64](s.undo_expires);
+    vec_clear[i64](s.marks);
+}
+
+pub Result[i64, str] store_rollback(&mut Store s) {
+    if (depth(s) == 0) {
+        return Result[i64, str]::Err("rollback: no transaction is open");
+    }
+    i64 top = vec_len[i64](s.marks);
+    i64 records = int_at(s.marks, top - 2);
+    i64 undo = int_at(s.marks, top - 1);
+    for (i64 i = vec_len[str](s.undo_keys) - 1; i >= undo; i -= 1) {
+        str key = text_at(s.undo_keys, i);
+        str value = text_at(s.undo_values, i);
+        i64 expires = int_at(s.undo_expires, i);
+        if (expires == WAS_ABSENT) {
+            table_remove(s.table, key);
+        } else {
+            table_put(s.table, key, value, expires);
+        }
+    }
+    cut_texts(s.pending, records);
+    cut_texts(s.undo_keys, undo);
+    cut_texts(s.undo_values, undo);
+    cut_ints(s.undo_expires, undo);
+    cut_ints(s.marks, top - 2);
+    return Result[i64, str]::Ok(depth(s));
+}
+
+// Replace the log by one transaction that recreates the current state.
+pub Result[i64, str] store_compact(&mut Store s) {
+    if (depth(s) > 0) {
+        return Result[i64, str]::Err("compact: a transaction is open");
+    }
+    Vec[str] keys = vec_new[str]();
+    store_keys(s, "", &mut keys);
+    i64 now = s.clock;
+    vec_push[str](s.pending, $"CLOCK {now}");
+    for (i64 i = 0; i < vec_len[str](&keys); i += 1) {
+        str key = text_at(&keys, i);
+        i64 slot = table_find(s.table, key);
+        str value = table_value(s.table, slot);
+        i64 expires = table_expires(s.table, slot);
+        vec_push[str](s.pending, $"SET {quote(key)} {quote(value)} {expires}");
+    }
+    vec_free[str](&mut keys);
+    log_cut(s.log, 0);
+    flush(s);
+    return Result[i64, str]::Ok(log_length(s.log));
+}
+
+// Apply the words of one logged change to the table.
+Result[bool, str] replay_words(&mut Store s, &Vec[str] words) {
+    i64 n = vec_len[str](words);
+    str kind = "";
+    if (n > 1) {
+        kind = text_at(words, 0);
+    }
+    if (kind == "SET" && n == 4) {
+        i64 expires = option_unwrap_or[i64](str_parse_i64(text_at(words, 3)), NEVER);
+        table_put(s.table, text_at(words, 1), text_at(words, 2), expires);
+        return Result[bool, str]::Ok(true);
+    }
+    if (kind == "DEL" && n == 2) {
+        return Result[bool, str]::Ok(table_remove(s.table, text_at(words, 1)));
+    }
+    if (kind == "CLOCK" && n == 2) {
+        s.clock = option_unwrap_or[i64](str_parse_i64(text_at(words, 1)), 0);
+        return Result[bool, str]::Ok(true);
+    }
+    return Result[bool, str]::Err("unknown record");
+}
+
+Result[bool, str] replay(&mut Store s, str payload) {
+    Vec[str] words = vec_new[str]();
+    Result[bool, str] result = Result[bool, str]::Ok(true);
+    match (split_words(payload, &mut words)) {
+        Result::Ok(_done) => {
+            result = replay_words(s, &words);
+        }
+        Result::Err(reason) => {
+            result = Result[bool, str]::Err(reason);
+        }
+    }
+    vec_free[str](&mut words);
+    return result;
+}
+
+// Rebuild the table from the log. Reading stops at the first bad record, and
+// records after the last complete transaction are dropped from the log.
+pub Recovery store_recover(&mut Store s) {
+    forget(s);
+    table_clear(s.table);
+    s.clock = 0;
+    i64 total = log_length(s.log);
+    i64 complete = 0;
+    i64 records = 0;
+    i64 transactions = 0;
+    str problem = "";
+    for (i64 i = 0; i < total && problem == ""; i += 1) {
+        match (log_record(s.log, i)) {
+            Result::Ok(record) => {
+                vec_push[str](s.pending, record.payload);
+                if (record.last) {
+                    for (i64 k = 0; k < vec_len[str](s.pending); k += 1) {
+                        str payload = text_at(s.pending, k);
+                        match (replay(s, payload)) {
+                            Result::Ok(_applied) => {
+                                records += 1;
+                            }
+                            Result::Err(reason) => {
+                                problem = $"record {complete + k + 1}: {reason}";
+                            }
+                        }
+                    }
+                    vec_clear[str](s.pending);
+                    complete = i + 1;
+                    transactions += 1;
+                }
+            }
+            Result::Err(reason) => {
+                problem = $"record {i + 1}: {reason}";
+            }
+        }
+    }
+    if (problem == "" && complete < total) {
+        problem = $"record {total}: transaction is not complete";
+    }
+    vec_clear[str](s.pending);
+    log_cut(s.log, complete);
+    return Recovery {
+        records: records,
+        transactions: transactions,
+        lost: total - complete,
+        problem: problem
+    };
+}

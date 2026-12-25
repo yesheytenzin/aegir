@@ -1,0 +1,8 @@
+// bootstrap-expect-error: E0368
+// bootstrap-expect-span: 6:5
+// bootstrap-expect-message: operation requires unchecked
+i32 main() {
+    buf b = buf_new();
+    buf_free(b);
+    return 0;
+}

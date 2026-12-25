@@ -168,6 +168,9 @@ void *rt_alloc_checked(size_t size);
  * at process exit via the runtime's tracked-object cleanup). Traps R0013 on
  * allocation failure. */
 void *rt_box_alloc(size_t size);
+/* Freeable zeroed allocation for owned recursive aggregate bodies. */
+void *rt_box_alloc_owned(size_t size);
+void rt_box_free(void *ptr);
 uint64_t rt_alloc_count(void);
 uint64_t rt_free_count(void);
 uint64_t rt_alloc_bytes(void);
@@ -903,15 +906,15 @@ void rt_scope_track(RtThread *thread);
 void rt_scope_exit(void);
 
 /* Dynamic value-slot buffer used by stdlib collections (buf builtin type).
- * Capacities are slot counts; storage reserves RT_BUF_SLOT_SIZE (16) bytes
- * per slot, enough for any Copy scalar (bool/i32/i64/u32/u64) or a 16-byte
- * str view. Accesses use the element width of T as their slot stride
- * (stride = sizeof(T), <= 16), so scalar collections stay compact while str
- * views fit in a single slot. All accesses to a buffer must use one element
- * type T (as guaranteed by Vec/Map/Set); mixing element types or widths is
- * outside the supported contract. Slots are bounds-checked on access
- * (R0010). Buffers and concatenated strings are tracked and released at
- * process exit if the program did not free them explicitly. */
+ * Capacities are slot counts. rt_buf_reserve_sized reserves slots of one
+ * element size; rt_buf_reserve reserves RT_BUF_SLOT_SIZE (16) zeroed bytes per
+ * slot, enough for any scalar or str. Accesses use sizeof(T) as their stride.
+ * One element type per buffer is a precondition: only `unchecked` source can
+ * reach these operations, and the collections keep their buffers private.
+ * Slots are bounds-checked on access (R0010). rt_buf_free releases the storage
+ * and leaves an empty handle that every copy may use again; rt_buf_release also
+ * gives up the handle, so no copy may be used afterwards. Whatever is still
+ * live is released at process exit. */
 #define RT_BUF_SLOT_SIZE 16u
 typedef struct RtBuf {
     uint8_t *slots;
@@ -919,7 +922,9 @@ typedef struct RtBuf {
 } RtBuf;
 RtBuf *rt_buf_new(void);
 void rt_buf_reserve(RtBuf *buf, int64_t capacity);
+void rt_buf_reserve_sized(RtBuf *buf, int64_t capacity, size_t elem_size);
 void rt_buf_free(RtBuf *buf);
+void rt_buf_release(RtBuf *buf);
 void rt_buf_get(RtBuf *buf, int64_t index, void *dst, size_t size);
 void rt_buf_set(RtBuf *buf, int64_t index, const void *src, size_t size);
 
@@ -927,7 +932,7 @@ void rt_buf_set(RtBuf *buf, int64_t index, const void *src, size_t size);
  * the stable ABI entry points. */
 static inline void rt_buf_get_fast(RtBuf *buf, int64_t index, void *dst,
                                    size_t size) {
-    if (buf == NULL || dst == NULL || size == 0 || size > RT_BUF_SLOT_SIZE) {
+    if (buf == NULL || dst == NULL || size == 0) {
         rt_trap(RT_TRAP_R0000);
     }
     /* A single unsigned compare rejects negative indices and >= capacity. */
@@ -940,7 +945,7 @@ static inline void rt_buf_get_fast(RtBuf *buf, int64_t index, void *dst,
 
 static inline void rt_buf_set_fast(RtBuf *buf, int64_t index, const void *src,
                                    size_t size) {
-    if (buf == NULL || src == NULL || size == 0 || size > RT_BUF_SLOT_SIZE) {
+    if (buf == NULL || src == NULL || size == 0) {
         rt_trap(RT_TRAP_R0000);
     }
     if ((uint64_t)index >= buf->cap) {
@@ -978,16 +983,57 @@ void *rt_slice_alloc(uint64_t count, size_t elem_size);
  * pointers are constructible in well-typed programs). */
 void rt_ptr_check(const void *ptr);
 
-/* String primitives (UTF-8 bytes; indexing is byte-based). */
+/* String primitives (UTF-8 bytes; indexing is byte-based).
+ * Heap-allocated strings carry a 16-byte RtStrHeader immediately before `ptr`
+ * and set RT_STR_OWNED_BIT in `len`. Static literals and borrowed slices clear
+ * bit 31 and are never freed. */
+#define RT_STR_OWNED_BIT UINT32_C(0x80000000)
+#define RT_STR_LEN_MASK  UINT32_C(0x7FFFFFFF)
+typedef struct RtStrHeader {
+    _Atomic uint32_t rc;
+    uint32_t pad0;
+    uint64_t pad1;
+} RtStrHeader;
+_Static_assert(sizeof(RtStrHeader) == 16u, "RtStrHeader must be 16 bytes");
+
+void rt_str_free_slow(const uint8_t *ptr);
+void rt_str_retain(const uint8_t *ptr, uint32_t len);
+void rt_str_release(const uint8_t *ptr, uint32_t len);
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"
+#endif
+static inline void rt_str_retain_fast(const uint8_t *ptr, uint32_t len) {
+    if ((len & RT_STR_OWNED_BIT) != 0u && ptr != NULL) {
+        RtStrHeader *hdr = (RtStrHeader *)((uintptr_t)ptr -
+                                           sizeof(RtStrHeader));
+        (void)atomic_fetch_add_explicit(&hdr->rc, 1u, memory_order_relaxed);
+    }
+}
+static inline void rt_str_release_fast(const uint8_t *ptr, uint32_t len) {
+    if ((len & RT_STR_OWNED_BIT) != 0u && ptr != NULL) {
+        RtStrHeader *hdr = (RtStrHeader *)((uintptr_t)ptr -
+                                           sizeof(RtStrHeader));
+        if (atomic_fetch_sub_explicit(&hdr->rc, 1u, memory_order_acq_rel) ==
+            1u) {
+            rt_str_free_slow(ptr);
+        }
+    }
+}
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+
 int64_t rt_str_len(const uint8_t *ptr, uint32_t len);
 int32_t rt_str_byte(const uint8_t *ptr, uint32_t len, int64_t index);
 static inline int64_t rt_str_len_fast(const uint8_t *ptr, uint32_t len) {
     (void)ptr;
-    return (int64_t)len;
+    return (int64_t)(len & RT_STR_LEN_MASK);
 }
 static inline int32_t rt_str_byte_fast(const uint8_t *ptr, uint32_t len,
                                        int64_t index) {
-    if (index < 0 || (uint64_t)index >= (uint64_t)len || ptr == NULL) {
+    uint32_t real_len = len & RT_STR_LEN_MASK;
+    if (index < 0 || (uint64_t)index >= (uint64_t)real_len || ptr == NULL) {
         rt_trap(RT_TRAP_R0011);
     }
     return (int32_t)ptr[(size_t)index];

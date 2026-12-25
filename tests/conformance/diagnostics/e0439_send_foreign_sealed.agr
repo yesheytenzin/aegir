@@ -1,0 +1,9 @@
+// test: only the defining module may promise Send for a sealed struct
+// expect-error: E0439
+// expect-error-span: 5:6-5:7
+import collections::vec;
+impl Send for Vec[buf] {
+}
+i32 main() {
+    return 0;
+}

@@ -1,0 +1,88 @@
+// A key-value store with transactions, expiry and a write-ahead log.
+//
+// Usage: main run <script>     run the commands in a file
+//        main recover <log>    rebuild a store from a log file and list it
+// Exit codes: 0 success, 1 a command failed or the log is damaged, 2 usage.
+import collections::vec;
+import shell;
+import store;
+import table;
+import wal;
+
+// Split a log file into lines.
+void load_log(str text, &mut Log log) {
+    i64 start = 0;
+    for (i64 i = 0; i <= str_len(text); i += 1) {
+        if (i == str_len(text) || text[i] == 10) {
+            if (i > start) {
+                vec_push[str](log.lines, str_slice(text, start, i - start));
+            }
+            start = i + 1;
+        }
+    }
+}
+
+i32 work(str command, str text) {
+    Vec[i64] buckets = vec_new[i64]();
+    Vec[Entry] entries = vec_new[Entry]();
+    Vec[str] lines = vec_new[str]();
+    Vec[str] pending = vec_new[str]();
+    Vec[str] undo_keys = vec_new[str]();
+    Vec[str] undo_values = vec_new[str]();
+    Vec[i64] undo_expires = vec_new[i64]();
+    Vec[i64] marks = vec_new[i64]();
+    Table table = Table {
+        live: 0,
+        free: -1,
+        buckets: &mut buckets,
+        entries: &mut entries
+    };
+    table_clear(&mut table);
+    Log log = Log {
+        lines: &mut lines
+    };
+    if (command == "recover") {
+        load_log(text, &mut log);
+    }
+    Store store = Store {
+        clock: 0,
+        table: &mut table,
+        log: &mut log,
+        pending: &mut pending,
+        undo_keys: &mut undo_keys,
+        undo_values: &mut undo_values,
+        undo_expires: &mut undo_expires,
+        marks: &mut marks
+    };
+    if (command == "run") {
+        if (run_script(&mut store, text) > 0) {
+            return 1;
+        }
+        return 0;
+    }
+    Recovery found = store_recover(&mut store);
+    bool damaged = found.problem != "";
+    show_recovery(found);
+    show_state(&store);
+    if (damaged) {
+        return 1;
+    }
+    return 0;
+}
+
+i32 main() {
+    str command = "";
+    if (arg_count() == 2) {
+        command = arg_at(0);
+    }
+    if (command != "run" && command != "recover") {
+        eprint_str("usage: main run <script> | main recover <log>\n");
+        return 2;
+    }
+    str text = "";
+    if (!fs_read_file(arg_at(1), &mut text)) {
+        eprint_str($"cannot read {arg_at(1)}\n");
+        return 2;
+    }
+    return work(command, text);
+}

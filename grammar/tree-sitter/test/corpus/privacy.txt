@@ -59,3 +59,27 @@ pub const C: i32 = 1;
                             (unary_expr
                               (postfix_expr
                                 (int_literal))))))))))))))))
+
+===============================
+sealed struct with marked field
+===============================
+
+pub struct Stack {
+    buf slots;
+    pub i64 len;
+}
+
+---
+
+(source_file
+  (top_decl
+    (struct_decl
+      (identifier)
+      (field_decl
+        (type
+          (identifier))
+        (identifier))
+      (field_decl
+        (type
+          (builtin_type))
+        (identifier)))))

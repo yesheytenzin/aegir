@@ -1,7 +1,7 @@
 #!/bin/sh
 # Self-hosting parity tests: host vs stage1 vs stage2 on the documented
 # bootstrap subset, plus dual stdlib compilation (prelude, io, testing, os,
-# core, math, text::string, and collections).
+# core, math, and text::string) and generic collections over raw slots.
 # Usage: run_selfhost_tests.sh [--cfg release]
 set -eu
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -113,8 +113,8 @@ run_case traits_basic tests/conformance/semantics/traits_basic.agr
 run_case trait_generic_bounds tests/conformance/semantics/trait_generic_bounds.agr
 run_case trait_move_dispatch tests/conformance/semantics/trait_move_dispatch.agr
 run_case drop_raii tests/conformance/memory/drop_raii.agr
-run_case stdlib_vec tests/conformance/stdlib/vec.agr
-run_case stdlib_map_set tests/conformance/stdlib/map_set.agr
+run_case subset_vec tests/bootstrap/cases/subset_vec.agr
+run_case subset_map_set tests/bootstrap/cases/subset_map_set.agr
 run_case stdlib_string_math tests/conformance/stdlib/string_math.agr
 
 # Native FFI parity: extern "C" calls through a C helper object. Host uses
@@ -296,8 +296,8 @@ for stage in 1 2; do
                    tests/conformance/semantics/trait_generic_bounds.agr \
                    tests/conformance/semantics/trait_move_dispatch.agr \
                    tests/conformance/memory/drop_raii.agr \
-                   tests/conformance/stdlib/vec.agr \
-                   tests/conformance/stdlib/map_set.agr \
+                   tests/bootstrap/cases/subset_vec.agr \
+                   tests/bootstrap/cases/subset_map_set.agr \
                    tests/conformance/stdlib/string_math.agr; do
         "$compiler" "$detfile" stdlib > "$TMP/det$stage.a"
         "$compiler" "$detfile" stdlib > "$TMP/det$stage.b"

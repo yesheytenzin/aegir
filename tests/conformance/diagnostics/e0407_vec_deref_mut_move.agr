@@ -1,0 +1,12 @@
+// test: a Vec cannot be moved out of a mutable reference
+// expect-error: E0407
+// expect-error-span: 6:12-6:13
+import collections::vec;
+Vec[i64] take(&mut Vec[i64] v) {
+    return *v;
+}
+i32 main() {
+    Vec[i64] v = vec_new[i64]();
+    Vec[i64] w = take(&mut v);
+    return 0;
+}

@@ -1,0 +1,56 @@
+// Support module: a sealed collection written outside the standard library.
+pub struct Stack[T] {
+    buf slots;
+    pub i64 len;
+    i64 room;
+}
+
+pub drop[T] Stack[T] {
+    unchecked "invariant: slots 0..len hold values this stack owns" {
+        buf_free[T](self.slots, 0, self.len);
+        buf_free[T](self.slots);
+    }
+}
+
+pub impl[T: Send] Send for Stack[T] {
+}
+
+pub Stack[T] stack_new[T]() {
+    return Stack[T] {
+        slots: buf_new(),
+        len: 0,
+        room: 0
+    };
+}
+
+pub void stack_push[T](&mut Stack[T] s, T value) {
+    if (s.len == s.room) {
+        s.room = s.room * 2 + 1;
+        unchecked "invariant: slots only ever holds T values" {
+            buf_reserve[T](s.slots, s.room);
+        }
+    }
+    unchecked "invariant: len < room" {
+        slot_store[T](s.slots, s.len, value);
+    }
+    s.len = s.len + 1;
+}
+
+pub Option[&T] stack_top[T](&Stack[T] s) {
+    if (s.len == 0) {
+        return Option[&T]::None;
+    }
+    unchecked "invariant: slot len - 1 holds a value" {
+        return Option[&T]::Some(slot_load[&T](s.slots, s.len - 1));
+    }
+}
+
+pub Option[T] stack_pop[T](&mut Stack[T] s) {
+    if (s.len == 0) {
+        return Option[T]::None;
+    }
+    s.len = s.len - 1;
+    unchecked "invariant: slot len holds a value that leaves the stack here" {
+        return Option[T]::Some(slot_load[T](s.slots, s.len));
+    }
+}

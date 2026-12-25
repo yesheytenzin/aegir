@@ -1,0 +1,131 @@
+# Growth, reuse of removed entries, compaction and recovery.
+set item:000 0
+set item:037 1
+set item:074 4
+set item:010 9
+set item:047 16
+set item:084 25
+set item:020 36
+set item:057 49
+set item:094 64
+set item:030 81
+set item:067 100
+set item:003 121
+set item:040 144
+set item:077 169
+set item:013 196
+set item:050 225
+set item:087 256
+set item:023 289
+set item:060 324
+set item:097 361
+set item:033 400
+set item:070 441
+set item:006 484
+set item:043 529
+set item:080 576
+set item:016 625
+set item:053 676
+set item:090 729
+set item:026 784
+set item:063 841
+set item:100 900
+set item:036 961
+set item:073 1024
+set item:009 1089
+set item:046 1156
+set item:083 1225
+set item:019 1296
+set item:056 1369
+set item:093 1444
+set item:029 1521
+set item:066 1600
+set item:002 1681
+set item:039 1764
+set item:076 1849
+set item:012 1936
+set item:049 2025
+set item:086 2116
+set item:022 2209
+set item:059 2304
+set item:096 2401
+set item:032 2500
+set item:069 2601
+set item:005 2704
+set item:042 2809
+set item:079 2916
+set item:015 3025
+set item:052 3136
+set item:089 3249
+set item:025 3364
+set item:062 3481
+del item:000
+del item:074
+del item:047
+del item:020
+del item:094
+del item:067
+del item:040
+del item:013
+del item:087
+del item:060
+del item:033
+del item:006
+del item:080
+del item:053
+del item:026
+del item:100
+del item:073
+del item:046
+del item:019
+del item:093
+del item:066
+del item:039
+del item:012
+del item:086
+del item:059
+del item:032
+del item:005
+del item:079
+del item:052
+del item:025
+incr total 0
+incr total 1
+incr total 2
+incr total 3
+incr total 4
+incr total 5
+incr total 6
+incr total 7
+incr total 8
+incr total 9
+incr total 10
+incr total 11
+incr total 12
+incr total 13
+incr total 14
+incr total 15
+incr total 16
+incr total 17
+incr total 18
+incr total 19
+set again:0 "value 0"
+set again:1 "value 1"
+set again:2 "value 2"
+set again:3 "value 3"
+set again:4 "value 4"
+set again:5 "value 5"
+set again:6 "value 6"
+set again:7 "value 7"
+set again:8 "value 8"
+set again:9 "value 9"
+count
+keys item:0
+keys again
+verify
+compact
+verify
+tick 1
+crash 0
+get total
+count

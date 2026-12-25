@@ -4,20 +4,22 @@
 // expect: 9
 i32 main() {
     buf b = buf_new();
-    buf_reserve(b, 2);
-    buf a = b;
-    slot_store[i32](b, 0, 42);
-    print_i32(slot_load[i32](a, 0));
-    print_nl();
-    buf_free(a);
-    buf_free(b);
-    buf_free(a);
-    Option[i32] x = slot_get_opt[i32](b, 0, 2);
-    print_bool(option_is_none[i32](x));
-    print_nl();
-    buf_reserve(b, 1);
-    slot_store[i32](b, 0, 9);
-    print_i32(slot_load[i32](b, 0));
-    print_nl();
+    unchecked "proof: both handles name one buffer of i32 slots owned by main" {
+        buf_reserve(b, 2);
+        buf a = b;
+        slot_store[i32](b, 0, 42);
+        print_i32(slot_load[i32](a, 0));
+        print_nl();
+        buf_free(a);
+        buf_free(b);
+        buf_free(a);
+        Option[i32] x = slot_get_opt[i32](b, 0, 2);
+        print_bool(option_is_none[i32](x));
+        print_nl();
+        buf_reserve(b, 1);
+        slot_store[i32](b, 0, 9);
+        print_i32(slot_load[i32](b, 0));
+        print_nl();
+    }
     return 0;
 }

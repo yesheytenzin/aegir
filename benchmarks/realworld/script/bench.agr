@@ -1,0 +1,572 @@
+// Script language: a tokenizer, a one-pass compiler and a stack machine.
+//
+// Usage: bench <n>. Compiles a program with functions, loops, recursion and a
+// global memory array, then runs it with `n` as the argument of its main.
+import collections::map;
+import collections::vec;
+import text::string;
+
+const OP_PUSH: i64 = 0;
+const OP_LOAD: i64 = 1;
+const OP_STORE: i64 = 2;
+const OP_ADD: i64 = 3;
+const OP_SUB: i64 = 4;
+const OP_MUL: i64 = 5;
+const OP_DIV: i64 = 6;
+const OP_MOD: i64 = 7;
+const OP_LT: i64 = 8;
+const OP_LE: i64 = 9;
+const OP_EQ: i64 = 10;
+const OP_NE: i64 = 11;
+const OP_JMP: i64 = 12;
+const OP_JZ: i64 = 13;
+const OP_CALL: i64 = 14;
+const OP_RET: i64 = 15;
+const OP_PRINT: i64 = 16;
+const OP_GET: i64 = 17;
+const OP_SET: i64 = 18;
+const OP_POP: i64 = 19;
+
+const T_END: i32 = 0;
+const T_INT: i32 = 1;
+const T_NAME: i32 = 2;
+const T_OP: i32 = 3;
+
+const STACK_SIZE: i64 = 4096;
+const MEMORY_SIZE: i64 = 65536;
+
+// Each instruction is two slots in `code`: the opcode and its operand.
+struct Compiler {
+    str src;
+    i64 pos;
+    i32 kind;
+    str text;
+    i64 value;
+    &mut Vec[i64] code;
+    &mut Map[str, i64] functions;
+    &mut Map[str, i64] locals;
+}
+
+bool is_digit(i32 c) {
+    return c >= 48 && c <= 57;
+}
+
+bool is_name(i32 c) {
+    return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c == 95 || is_digit(c);
+}
+
+i32 peek_byte(&Compiler c, i64 ahead) {
+    if (c.pos + ahead < str_len(c.src)) {
+        return c.src[c.pos + ahead];
+    }
+    return 0;
+}
+
+// Scan the next token into the cursor fields.
+void advance(&mut Compiler c) {
+    while (peek_byte(c, 0) == 32 || peek_byte(c, 0) == 10) {
+        c.pos += 1;
+    }
+    i64 begin = c.pos;
+    i32 ch = peek_byte(c, 0);
+    if (ch == 0) {
+        c.kind = T_END;
+        c.text = "end of script";
+        return;
+    }
+    if (is_digit(ch)) {
+        c.kind = T_INT;
+        c.value = 0;
+        while (is_digit(peek_byte(c, 0))) {
+            c.value = c.value * 10 + (peek_byte(c, 0) - 48) as i64;
+            c.pos += 1;
+        }
+    } else if (is_name(ch)) {
+        c.kind = T_NAME;
+        while (is_name(peek_byte(c, 0))) {
+            c.pos += 1;
+        }
+    } else {
+        c.kind = T_OP;
+        c.pos += 1;
+        bool pair = ch == 60 || ch == 61 || ch == 33;
+        if (pair && peek_byte(c, 0) == 61) {
+            c.pos += 1;
+        }
+    }
+    c.text = str_slice(c.src, begin, c.pos - begin);
+}
+
+bool accept(&mut Compiler c, str text) {
+    if (c.kind != T_INT && c.text == text) {
+        advance(c);
+        return true;
+    }
+    return false;
+}
+
+void expect(&mut Compiler c, str text) {
+    if (!accept(c, text)) {
+        throw Error::Message($"expected '{text}' before '{c.text}' at {c.pos}");
+    }
+}
+
+str expect_name(&mut Compiler c) {
+    if (c.kind != T_NAME) {
+        throw Error::Message($"expected a name before '{c.text}' at {c.pos}");
+    }
+    str name = c.text;
+    advance(c);
+    return name;
+}
+
+i64 emit(&mut Compiler c, i64 op, i64 operand) {
+    i64 at = vec_len[i64](c.code);
+    vec_push[i64](c.code, op);
+    vec_push[i64](c.code, operand);
+    return at;
+}
+
+void patch(&mut Compiler c, i64 at) {
+    i64 target = vec_len[i64](c.code);
+    vec_set[i64](c.code, at + 1, target);
+}
+
+i64 lookup(&Map[str, i64] table, str name, str what) {
+    match (map_get[str, i64](table, name)) {
+        Option::Some(v) => {
+            return v;
+        }
+        Option::None => {
+            throw Error::Message($"unknown {what} '{name}'");
+        }
+    }
+}
+
+void primary(&mut Compiler c) {
+    if (c.kind == T_INT) {
+        i64 value = c.value;
+        emit(c, OP_PUSH, value);
+        advance(c);
+        return;
+    }
+    if (accept(c, "(")) {
+        expression(c);
+        expect(c, ")");
+        return;
+    }
+    str name = expect_name(c);
+    if (name == "mem") {
+        expect(c, "[");
+        expression(c);
+        expect(c, "]");
+        emit(c, OP_GET, 0);
+        return;
+    }
+    if (accept(c, "(")) {
+        i64 args = 0;
+        while (!accept(c, ")")) {
+            if (args > 0) {
+                expect(c, ",");
+            }
+            expression(c);
+            args += 1;
+        }
+        i64 entry = lookup(c.functions, name, "function");
+        emit(c, OP_CALL, entry * 16 + args);
+        return;
+    }
+    i64 slot = lookup(c.locals, name, "variable");
+    emit(c, OP_LOAD, slot);
+}
+
+void term(&mut Compiler c) {
+    primary(c);
+    loop {
+        if (accept(c, "*")) {
+            primary(c);
+            emit(c, OP_MUL, 0);
+        } else if (accept(c, "/")) {
+            primary(c);
+            emit(c, OP_DIV, 0);
+        } else if (accept(c, "%")) {
+            primary(c);
+            emit(c, OP_MOD, 0);
+        } else {
+            return;
+        }
+    }
+}
+
+void sum(&mut Compiler c) {
+    term(c);
+    loop {
+        if (accept(c, "+")) {
+            term(c);
+            emit(c, OP_ADD, 0);
+        } else if (accept(c, "-")) {
+            term(c);
+            emit(c, OP_SUB, 0);
+        } else {
+            return;
+        }
+    }
+}
+
+void expression(&mut Compiler c) {
+    sum(c);
+    if (accept(c, "<")) {
+        sum(c);
+        emit(c, OP_LT, 0);
+    } else if (accept(c, "<=")) {
+        sum(c);
+        emit(c, OP_LE, 0);
+    } else if (accept(c, "==")) {
+        sum(c);
+        emit(c, OP_EQ, 0);
+    } else if (accept(c, "!=")) {
+        sum(c);
+        emit(c, OP_NE, 0);
+    }
+}
+
+void block(&mut Compiler c) {
+    expect(c, "{");
+    while (!accept(c, "}")) {
+        statement(c);
+    }
+}
+
+void statement(&mut Compiler c) {
+    if (accept(c, "while")) {
+        i64 top = vec_len[i64](c.code);
+        expression(c);
+        i64 exit = emit(c, OP_JZ, 0);
+        block(c);
+        emit(c, OP_JMP, top);
+        patch(c, exit);
+        return;
+    }
+    if (accept(c, "if")) {
+        expression(c);
+        i64 skip = emit(c, OP_JZ, 0);
+        block(c);
+        if (accept(c, "else")) {
+            i64 done = emit(c, OP_JMP, 0);
+            patch(c, skip);
+            block(c);
+            patch(c, done);
+        } else {
+            patch(c, skip);
+        }
+        return;
+    }
+    if (accept(c, "return")) {
+        expression(c);
+        emit(c, OP_RET, 0);
+    } else if (accept(c, "print")) {
+        expression(c);
+        emit(c, OP_PRINT, 0);
+    } else {
+        str name = expect_name(c);
+        if (name == "mem") {
+            expect(c, "[");
+            expression(c);
+            expect(c, "]");
+            expect(c, "=");
+            expression(c);
+            emit(c, OP_SET, 0);
+        } else {
+            expect(c, "=");
+            expression(c);
+            if (!map_contains[str, i64](c.locals, name)) {
+                i64 slot = map_len[str, i64](c.locals);
+                map_insert[str, i64](c.locals, name, slot);
+            }
+            i64 slot = lookup(c.locals, name, "variable");
+            emit(c, OP_STORE, slot);
+        }
+    }
+    expect(c, ";");
+}
+
+// fn name(a, b) { ... } -- the first slot of a function holds its local count.
+void function(&mut Compiler c) {
+    expect(c, "fn");
+    str name = expect_name(c);
+    i64 entry = emit(c, OP_POP, 0);
+    map_insert[str, i64](c.functions, name, entry);
+    map_clear[str, i64](c.locals);
+    expect(c, "(");
+    while (!accept(c, ")")) {
+        if (map_len[str, i64](c.locals) > 0) {
+            expect(c, ",");
+        }
+        str param = expect_name(c);
+        i64 slot = map_len[str, i64](c.locals);
+        map_insert[str, i64](c.locals, param, slot);
+    }
+    block(c);
+    emit(c, OP_PUSH, 0);
+    emit(c, OP_RET, 0);
+    i64 count = map_len[str, i64](c.locals);
+    vec_set[i64](c.code, entry + 1, count);
+}
+
+// Compile `src` and return the entry address of its `main` function.
+i64 compile(str src, &mut Vec[i64] code) {
+    Map[str, i64] functions = map_new[str, i64]();
+    Map[str, i64] locals = map_new[str, i64]();
+    Compiler c = Compiler {
+        src: src,
+        pos: 0,
+        kind: T_END,
+        text: "",
+        value: 0,
+        code: code,
+        functions: &mut functions,
+        locals: &mut locals
+    };
+    advance(&mut c);
+    while (c.kind != T_END) {
+        function(&mut c);
+    }
+    i64 entry = lookup(c.functions, "main", "function");
+    map_free[str, i64](&mut functions);
+    map_free[str, i64](&mut locals);
+    return entry;
+}
+
+i64 fetch(&Vec[i64] v, i64 i) {
+    match (vec_get[i64](v, i)) {
+        Option::Some(x) => {
+            return x;
+        }
+        Option::None => {
+            throw Error::Message($"address {i} out of range");
+        }
+    }
+}
+
+void store(&mut Vec[i64] v, i64 i, i64 value) {
+    if (!vec_set[i64](v, i, value)) {
+        throw Error::Message($"address {i} out of range");
+    }
+}
+
+i64 truth(bool b) {
+    if (b) {
+        return 1;
+    }
+    return 0;
+}
+
+// Run from `entry` with one argument; returns the number of steps executed.
+//
+// A frame is the arguments and locals at `fp`, then the return address, the
+// caller's fp and the caller's local count.
+i64 run(&Vec[i64] code, i64 entry, i64 argument, &mut Vec[i64] stack, &mut Vec[i64] memory) {
+    i64 steps = 0;
+    i64 fp = 0;
+    i64 locals = fetch(code, entry + 1);
+    store(stack, 0, argument);
+    store(stack, locals, -1);
+    i64 sp = locals + 3;
+    i64 pc = entry + 2;
+    while (pc >= 0) {
+        i64 op = fetch(code, pc);
+        i64 arg = fetch(code, pc + 1);
+        pc += 2;
+        steps += 1;
+        if (sp + 32 >= STACK_SIZE) {
+            throw Error::Message("stack overflow");
+        }
+        match (op) {
+            0 => {
+                store(stack, sp, arg);
+                sp += 1;
+            }
+            1 => {
+                i64 value = fetch(stack, fp + arg);
+                store(stack, sp, value);
+                sp += 1;
+            }
+            2 => {
+                sp -= 1;
+                i64 value = fetch(stack, sp);
+                store(stack, fp + arg, value);
+            }
+            3 => {
+                sp -= 1;
+                i64 value = fetch(stack, sp - 1) + fetch(stack, sp);
+                store(stack, sp - 1, value);
+            }
+            4 => {
+                sp -= 1;
+                i64 value = fetch(stack, sp - 1) - fetch(stack, sp);
+                store(stack, sp - 1, value);
+            }
+            5 => {
+                sp -= 1;
+                i64 value = fetch(stack, sp - 1) * fetch(stack, sp);
+                store(stack, sp - 1, value);
+            }
+            6 => {
+                sp -= 1;
+                if (fetch(stack, sp) == 0) {
+                    throw Error::Message("division by zero");
+                }
+                i64 value = fetch(stack, sp - 1) / fetch(stack, sp);
+                store(stack, sp - 1, value);
+            }
+            7 => {
+                sp -= 1;
+                if (fetch(stack, sp) == 0) {
+                    throw Error::Message("division by zero");
+                }
+                i64 value = fetch(stack, sp - 1) % fetch(stack, sp);
+                store(stack, sp - 1, value);
+            }
+            8 => {
+                sp -= 1;
+                i64 value = truth(fetch(stack, sp - 1) < fetch(stack, sp));
+                store(stack, sp - 1, value);
+            }
+            9 => {
+                sp -= 1;
+                i64 value = truth(fetch(stack, sp - 1) <= fetch(stack, sp));
+                store(stack, sp - 1, value);
+            }
+            10 => {
+                sp -= 1;
+                i64 value = truth(fetch(stack, sp - 1) == fetch(stack, sp));
+                store(stack, sp - 1, value);
+            }
+            11 => {
+                sp -= 1;
+                i64 value = truth(fetch(stack, sp - 1) != fetch(stack, sp));
+                store(stack, sp - 1, value);
+            }
+            12 => {
+                pc = arg;
+            }
+            13 => {
+                sp -= 1;
+                if (fetch(stack, sp) == 0) {
+                    pc = arg;
+                }
+            }
+            14 => {
+                i64 target = arg / 16;
+                i64 base = sp - arg % 16;
+                i64 count = fetch(code, target + 1);
+                if (base + count + 32 >= STACK_SIZE) {
+                    throw Error::Message("stack overflow");
+                }
+                store(stack, base + count, pc);
+                store(stack, base + count + 1, fp);
+                store(stack, base + count + 2, locals);
+                fp = base;
+                locals = count;
+                sp = base + count + 3;
+                pc = target + 2;
+            }
+            15 => {
+                i64 result = fetch(stack, sp - 1);
+                i64 link = fp + locals;
+                pc = fetch(stack, link);
+                store(stack, fp, result);
+                sp = fp + 1;
+                fp = fetch(stack, link + 1);
+                locals = fetch(stack, link + 2);
+            }
+            16 => {
+                sp -= 1;
+                print_i64(fetch(stack, sp));
+                print_nl();
+            }
+            17 => {
+                i64 value = fetch(memory, fetch(stack, sp - 1));
+                store(stack, sp - 1, value);
+            }
+            18 => {
+                sp -= 2;
+                store(memory, fetch(stack, sp), fetch(stack, sp + 1));
+            }
+            _ => {
+                throw Error::Message($"bad opcode {op}");
+            }
+        }
+    }
+    return steps;
+}
+
+// Compile and run one script, printing its step count or its error.
+void execute(str src, i64 argument, &mut Vec[i64] stack, &mut Vec[i64] memory) {
+    Vec[i64] code = vec_new[i64]();
+    try {
+        i64 entry = compile(src, &mut code);
+        i64 steps = run(&code, entry, argument, stack, memory);
+        print_str($"code {vec_len[i64](&code)} steps {steps}");
+    } catch (err) {
+        match (err) {
+            Error::Message(text) => {
+                print_str($"error: {text}");
+            }
+            Error::Code(n) => {
+                print_str($"error {n}");
+            }
+        }
+    }
+    print_nl();
+    vec_free[i64](&mut code);
+}
+
+str program() {
+    str[42] lines = ["fn collatz(n) {", "  steps = 0;", "  while n != 1 {",
+        "    if n % 2 == 0 { n = n / 2; } else { n = 3 * n + 1; }", "    steps = steps + 1;", "  }",
+        "  return steps;", "}", "fn fib(n) {", "  if n < 2 { return n; }",
+        "  return fib(n - 1) + fib(n - 2);", "}", "fn sieve(limit) {", "  i = 0;",
+        "  while i < limit { mem[i] = 1; i = i + 1; }", "  i = 2;", "  count = 0;",
+        "  while i < limit {", "    if mem[i] == 1 {", "      count = count + 1;",
+        "      j = i * i;", "      while j < limit { mem[j] = 0; j = j + i; }", "    }",
+        "    i = i + 1;", "  }", "  return count;", "}", "fn main(n) {",
+        "  best = 0; at = 0; i = 1;", "  while i <= n {", "    steps = collatz(i);",
+        "    if best < steps { best = steps; at = i; }", "    i = i + 1;", "  }", "  print at;",
+        "  print best;", "  k = 0; total = 0;",
+        "  while k < n { total = total + fib(k % 21); k = k + 11; }", "  print total;",
+        "  print sieve(n * 2);", "}", ""];
+    str out = "";
+    for (i64 i = 0; i < 42; i += 1) {
+        out = str_concat(str_concat(out, lines[i]), "\n");
+    }
+    return out;
+}
+
+Vec[i64] zeros(i64 n) {
+    Vec[i64] v = vec_with_capacity[i64](n);
+    for (i64 i = 0; i < n; i += 1) {
+        vec_push[i64](&mut v, 0);
+    }
+    return v;
+}
+
+i32 main() {
+    i64 n = 300;
+    if (arg_count() > 0) {
+        n = option_unwrap_or[i64](str_parse_i64(arg_at(0)), n);
+    }
+    Vec[i64] stack = zeros(STACK_SIZE);
+    Vec[i64] memory = zeros(MEMORY_SIZE);
+    execute(program(), n, &mut stack, &mut memory);
+    execute("fn main(n) { return n / (n - n); }", n, &mut stack, &mut memory);
+    execute("fn f(n) { return f(n + 1); } fn main(n) { return f(n); }", n, &mut stack, &mut memory);
+    execute("fn main(n) { mem[0 - 1] = n; }", n, &mut stack, &mut memory);
+    execute("fn main(n) { return x; }", n, &mut stack, &mut memory);
+    execute("fn main(n) { print (n + 1; }", n, &mut stack, &mut memory);
+    execute("fn main(n) { while n {", n, &mut stack, &mut memory);
+    execute("fn helper() { }", n, &mut stack, &mut memory);
+    vec_free[i64](&mut stack);
+    vec_free[i64](&mut memory);
+    return 0;
+}

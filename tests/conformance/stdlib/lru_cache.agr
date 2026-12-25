@@ -1,0 +1,174 @@
+// test: an LRU cache whose values are destroyed on eviction
+// expect: 1
+// expect: -1
+// expect: 5
+// expect: open 3 closed 3
+// expect: open 0 closed 15
+// expect: hits 3605 misses 395 sum 64793 open 50
+// expect: open 0 closed 14654
+// A least-recently-used cache: a Map from key to node index and a Vec of
+// linked nodes. Values own a handle, so every eviction is observable.
+import collections::map;
+import collections::vec;
+
+global OPEN: i64 = 0;
+global CLOSED: i64 = 0;
+
+struct Handle {
+    i64 id;
+}
+
+drop Handle {
+    OPEN = OPEN - 1;
+    CLOSED = CLOSED + self.id;
+}
+
+Handle open(i64 id) {
+    OPEN = OPEN + 1;
+    return Handle { id: id };
+}
+
+struct Node {
+    str key;
+    i64 prev;
+    i64 next;
+}
+
+// Node 0 is the list head: next is the newest entry, prev the oldest.
+struct Lru[V] {
+    Map[str, i64] index;
+    Map[str, V] values;
+    Vec[Node] nodes;
+    Vec[i64] unused;
+    i64 capacity;
+    i64 hits;
+    i64 misses;
+}
+
+Lru[V] lru_new[V](i64 capacity) {
+    Lru[V] c = Lru[V] {
+        index: map_new[str, i64](),
+        values: map_new[str, V](),
+        nodes: vec_new[Node](),
+        unused: vec_new[i64](),
+        capacity: capacity,
+        hits: 0,
+        misses: 0
+    };
+    vec_push[Node](&mut c.nodes, Node { key: "", prev: 0, next: 0 });
+    return c;
+}
+
+void set_next(&mut Node n, i64 at) {
+    n.next = at;
+}
+
+void set_prev(&mut Node n, i64 at) {
+    n.prev = at;
+}
+
+void unlink(&mut Vec[Node] nodes, i64 at) {
+    i64 prev = vec_at[Node](nodes, at).prev;
+    i64 next = vec_at[Node](nodes, at).next;
+    set_next(vec_at_mut[Node](nodes, prev), next);
+    set_prev(vec_at_mut[Node](nodes, next), prev);
+}
+
+void link_front(&mut Vec[Node] nodes, i64 at) {
+    i64 first = vec_at[Node](nodes, 0).next;
+    set_next(vec_at_mut[Node](nodes, at), first);
+    set_prev(vec_at_mut[Node](nodes, at), 0);
+    set_prev(vec_at_mut[Node](nodes, first), at);
+    set_next(vec_at_mut[Node](nodes, 0), at);
+}
+
+void evict[V](&mut Lru[V] c) {
+    i64 oldest = vec_at[Node](&c.nodes, 0).prev;
+    str key = vec_at[Node](&c.nodes, oldest).key;
+    unlink(&mut c.nodes, oldest);
+    map_remove[str, i64](&mut c.index, key);
+    map_remove[str, V](&mut c.values, key);
+    vec_set[Node](&mut c.nodes, oldest, Node { key: "", prev: 0, next: 0 });
+    vec_push[i64](&mut c.unused, oldest);
+}
+
+void lru_put[V](&mut Lru[V] c, str key, V value) {
+    i64 at = option_unwrap_or[i64](map_get[str, i64](&c.index, key), -1);
+    if (at >= 0) {
+        unlink(&mut c.nodes, at);
+    } else {
+        if (map_len[str, i64](&c.index) == c.capacity) {
+            evict[V](c);
+        }
+        at = option_unwrap_or[i64](vec_pop[i64](&mut c.unused), -1);
+        Node node = Node { key: key, prev: 0, next: 0 };
+        if (at < 0) {
+            at = vec_len[Node](&c.nodes);
+            vec_push[Node](&mut c.nodes, node);
+        } else {
+            vec_set[Node](&mut c.nodes, at, node);
+        }
+        map_insert[str, i64](&mut c.index, key, at);
+    }
+    link_front(&mut c.nodes, at);
+    map_insert[str, V](&mut c.values, key, value);
+}
+
+// Borrow a cached value and make it the newest entry.
+Option[&V] lru_get[V](&mut Lru[V] c, str key) {
+    i64 at = option_unwrap_or[i64](map_get[str, i64](&c.index, key), -1);
+    if (at < 0) {
+        c.misses = c.misses + 1;
+        return Option[&V]::None;
+    }
+    c.hits = c.hits + 1;
+    unlink(&mut c.nodes, at);
+    link_front(&mut c.nodes, at);
+    return map_ref[str, V](&c.values, key);
+}
+
+i64 handle_id(Option[&Handle] h) {
+    match (h) {
+        Option::Some(x) => { return x.id; }
+        Option::None => { return -1; }
+    }
+}
+
+i32 main() {
+    {
+        Lru[Handle] c = lru_new[Handle](3);
+        lru_put[Handle](&mut c, "a", open(1));
+        lru_put[Handle](&mut c, "b", open(2));
+        lru_put[Handle](&mut c, "c", open(3));
+        print_i64(handle_id(lru_get[Handle](&mut c, "a"))); print_nl();
+        lru_put[Handle](&mut c, "d", open(4));
+        print_i64(handle_id(lru_get[Handle](&mut c, "b"))); print_nl();
+        lru_put[Handle](&mut c, "a", open(5));
+        print_i64(handle_id(lru_get[Handle](&mut c, "a"))); print_nl();
+        print_str($"open {OPEN} closed {CLOSED}"); print_nl();
+    }
+    print_str($"open {OPEN} closed {CLOSED}"); print_nl();
+    {
+        Lru[Handle] c = lru_new[Handle](50);
+        i64 x = 7;
+        i64 sum = 0;
+        for (i64 i = 0; i < 4000; i = i + 1) {
+            x = (x * 1103515245 + 12345) % 2147483648;
+            i64 k = x / 65536 % 120;
+            if (k > 60) {
+                k = k % 20;
+            }
+            str key = $"k{k}";
+            i64 got = handle_id(lru_get[Handle](&mut c, key));
+            if (got < 0) {
+                lru_put[Handle](&mut c, key, open(k));
+            } else {
+                assert(got == k);
+                sum = sum + got;
+            }
+        }
+        print_str($"hits {c.hits} misses {c.misses} sum {sum} open {OPEN}"); print_nl();
+    }
+    print_str($"open {OPEN} closed {CLOSED}"); print_nl();
+    return 0;
+}

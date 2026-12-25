@@ -1,0 +1,99 @@
+> set account:ann 100
+ok
+> set account:bob 50
+ok
+> begin
+1
+> incr account:ann -30
+70
+> incr account:bob 30
+80
+> begin
+2
+> set note "will be undone"
+ok
+> del account:ann
+1
+> set account:bob 0
+ok
+> keys
+"account:bob" "note"
+> rollback
+1
+> keys
+"account:ann" "account:bob"
+> get account:bob
+"80"
+> commit
+0
+> log
+1 47e14bda . SET "account:ann" "100" -1
+2 96607845 . SET "account:bob" "50" -1
+3 1b4e9dd0 + SET "account:ann" "70" -1
+4 bb9fbb02 . SET "account:bob" "80" -1
+> begin
+1
+> set temporary 1
+ok
+> tick 5
+error: tick: a transaction is open
+> compact
+error: compact: a transaction is open
+> rollback
+0
+> get temporary
+nil
+> rollback
+error: rollback: no transaction is open
+> commit
+error: commit: no transaction is open
+> begin
+1
+> incr account:ann -70
+0
+> incr account:bob 70
+150
+> commit
+0
+> crash 3
+recovered 3 transactions, 4 records
+dropped 2 records: record 6: wrong checksum
+> get account:ann
+"70"
+> get account:bob
+"80"
+> log
+1 47e14bda . SET "account:ann" "100" -1
+2 96607845 . SET "account:bob" "50" -1
+3 1b4e9dd0 + SET "account:ann" "70" -1
+4 bb9fbb02 . SET "account:bob" "80" -1
+> begin
+1
+> set lost "the transaction is open when the power fails"
+ok
+> crash 0
+recovered 3 transactions, 4 records
+> get lost
+nil
+> verify
+verified 4 records
+> expire account:bob 3
+1
+> tick 2
+2
+> compact
+3
+> log
+1 4b0bd273 + CLOCK 2
+2 784944f4 + SET "account:ann" "70" -1
+3 6590bf92 . SET "account:bob" "80" 3
+> verify
+verified 3 records
+> crash 10000
+recovered 0 transactions, 0 records
+> count
+0
+> set fresh start
+ok
+> verify
+verified 1 records

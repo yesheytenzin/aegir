@@ -1,0 +1,10 @@
+// test: a conditional assignment does not clear a reference to a local
+// expect-error: E0408
+// expect-error-span: 8:12-8:13
+Option[&i64] f(&i64 p, bool c) {
+    i64 x = 5;
+    Option[&i64] o = Option[&i64]::Some(&x);
+    if (c) { o = Option[&i64]::Some(p); }
+    return o;
+}
+i32 main() { i64 q = 1; match (f(&q, false)) { Option::Some(p) => { print_i64(*p); } Option::None => { } } return 0; }

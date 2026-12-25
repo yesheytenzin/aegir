@@ -1,0 +1,419 @@
+// Block structure: headings, paragraphs, lists, quotes, code and tables.
+import collections::vec;
+import inline;
+import page;
+import text::string;
+import texts;
+
+// The start of a list item. `content` is the column of its text, -1 for none.
+struct Marker {
+    i64 content;
+    bool ordered;
+    i64 number;
+}
+
+// The heading level of a line, or 0.
+i64 heading_level(str line) {
+    i64 level = run_length(line, 0, 35);
+    if (level > 6 || (level < str_len(line) && line[level] != 32)) {
+        return 0;
+    }
+    return level;
+}
+
+// Three or more of the same mark and nothing else.
+bool is_rule(str line) {
+    i32 mark = byte_at(line, 0);
+    if (mark != 42 && mark != 45 && mark != 95) {
+        return false;
+    }
+    i64 marks = 0;
+    for (i64 i = 0; i < str_len(line); i += 1) {
+        if (line[i] == mark) {
+            marks += 1;
+        } else if (line[i] != 32) {
+            return false;
+        }
+    }
+    return marks >= 3;
+}
+
+bool is_fence(str line) {
+    return str_starts_with(line, "```") || str_starts_with(line, "~~~");
+}
+
+Marker marker_of(str line) {
+    i64 indent = indent_of(line);
+    str text = str_trim(line);
+    i64 width = 0;
+    bool ordered = false;
+    i64 number = 1;
+    if (!is_rule(text) && str_len(text) > 0 && (text[0] == 45 || text[0] == 42 || text[0] == 43)) {
+        width = 1;
+    } else {
+        i64 digits = 0;
+        while (digits < 9 && is_digit(byte_at(text, digits))) {
+            digits += 1;
+        }
+        if (digits > 0 && (byte_at(text, digits) == 46 || byte_at(text, digits) == 41)) {
+            ordered = true;
+            number = option_unwrap_or[i64](str_parse_i64(str_slice(text, 0, digits)), 1);
+            width = digits + 1;
+        }
+    }
+    if (width == 0 || (str_len(text) > width && text[width] != 32)) {
+        return Marker {
+            content: -1,
+            ordered: false,
+            number: 0
+        };
+    }
+    return Marker {
+        content: indent + width + 1,
+        ordered: ordered,
+        number: number
+    };
+}
+
+bool is_item(str line) {
+    Marker marker = marker_of(line);
+    return marker.content >= 0;
+}
+
+// Whether `line` ends the paragraph before it.
+bool starts_block(str line) {
+    str text = str_trim(line);
+    return heading_level(text) > 0 || is_fence(text) || is_rule(text) || str_starts_with(text, ">")
+        || is_item(line);
+}
+
+// Split a table row at the bars that are not escaped.
+void split_row(str line, &mut Vec[str] cells) {
+    str row = str_trim(line);
+    i64 start = 0;
+    if (str_starts_with(row, "|")) {
+        start = 1;
+    }
+    i64 i = start;
+    while (i < str_len(row)) {
+        if (row[i] == 92) {
+            i += 1;
+        } else if (row[i] == 124) {
+            vec_push[str](cells, str_trim(between(row, start, i)));
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if (start < str_len(row)) {
+        vec_push[str](cells, str_trim(rest_of(row, start)));
+    }
+}
+
+// The row below a table's header: `---`, `:--`, `:-:` and `--:` cells.
+bool is_table_rule(str line) {
+    bool dash = false;
+    bool bar = false;
+    for (i64 i = 0; i < str_len(line); i += 1) {
+        i32 c = line[i];
+        if (c == 45) {
+            dash = true;
+        } else if (c == 124) {
+            bar = true;
+        } else if (c != 58 && c != 32) {
+            return false;
+        }
+    }
+    return dash && bar;
+}
+
+str alignment_of(str cell) {
+    bool left = str_starts_with(cell, ":");
+    bool right = str_ends_with(cell, ":");
+    if (left && right) {
+        return " style=\"text-align:center\"";
+    }
+    if (right) {
+        return " style=\"text-align:right\"";
+    }
+    return "";
+}
+
+void render_row(&mut Page page, &Lines lines, i64 at, str tag, &Vec[str] aligns) {
+    Vec[str] cells = vec_new[str]();
+    split_row(line_text(lines, at), &mut cells);
+    i64 columns = vec_len[str](aligns);
+    if (vec_len[str](&cells) != columns) {
+        report(page, line_number(lines, at),
+            $"table row has {vec_len[str](&cells)} cells, expected {columns}");
+    }
+    write(page, "<tr>");
+    for (i64 i = 0; i < columns; i += 1) {
+        str cell = option_unwrap_or[str](vec_get[str](&cells, i), "");
+        str html = render_inline(page, line_number(lines, at), cell);
+        write(page, $"<{tag}{text_at(aligns, i)}>{html}</{tag}>");
+    }
+    write(page, "</tr>\n");
+    vec_free[str](&mut cells);
+}
+
+// The line after the table that starts at `at`.
+i64 render_table(&mut Page page, &Lines lines, i64 at, i64 end) {
+    Vec[str] rules = vec_new[str]();
+    Vec[str] aligns = vec_new[str]();
+    split_row(line_text(lines, at + 1), &mut rules);
+    for (i64 i = 0; i < vec_len[str](&rules); i += 1) {
+        str align = alignment_of(text_at(&rules, i));
+        vec_push[str](&mut aligns, align);
+    }
+    write(page, "<table>\n<thead>\n");
+    render_row(page, lines, at, "th", &aligns);
+    write(page, "</thead>\n<tbody>\n");
+    i64 i = at + 2;
+    while (i < end && str_contains(line_text(lines, i), "|")) {
+        render_row(page, lines, i, "td", &aligns);
+        i += 1;
+    }
+    write(page, "</tbody>\n</table>\n");
+    vec_free[str](&mut rules);
+    vec_free[str](&mut aligns);
+    return i;
+}
+
+i64 render_code(&mut Page page, &Lines lines, i64 at, i64 end) {
+    str opening = line_text(lines, at);
+    str fence = str_slice(str_trim(opening), 0, 3);
+    str language = str_trim(rest_of(str_trim(opening), 3));
+    if (language == "") {
+        write(page, "<pre><code>");
+    } else {
+        write(page, $"<pre><code class=\"language-{escape_html(language)}\">");
+    }
+    i64 i = at + 1;
+    while (i < end && !str_starts_with(str_trim(line_text(lines, i)), fence)) {
+        write(page, $"{escape_html(unindent(line_text(lines, i), indent_of(opening)))}\n");
+        i += 1;
+    }
+    if (i == end) {
+        report(page, line_number(lines, at), "code block is not closed");
+    }
+    write(page, "</code></pre>\n");
+    return i + 1;
+}
+
+i64 render_quote(&mut Page page, &Lines lines, i64 at, i64 end) {
+    Vec[str] text = vec_new[str]();
+    Vec[i64] number = vec_new[i64]();
+    Lines inner = Lines {
+        text: &mut text,
+        number: &mut number
+    };
+    i64 i = at;
+    while (i < end && !is_blank(lines, i)) {
+        str line = str_trim(line_text(lines, i));
+        if (str_starts_with(line, ">")) {
+            line = unindent(rest_of(line, 1), 1);
+        } else if (starts_block(line)) {
+            break;
+        }
+        lines_push(&mut inner, line, line_number(lines, i));
+        i += 1;
+    }
+    write(page, "<blockquote>\n");
+    render_blocks(page, &inner, false);
+    write(page, "</blockquote>\n");
+    vec_free[str](inner.text);
+    vec_free[i64](inner.number);
+    return i;
+}
+
+// The end of the list item that starts at `at` and has its text at `content`.
+i64 item_end(&Lines lines, i64 at, i64 end, i64 content) {
+    i64 i = at + 1;
+    while (i < end) {
+        str line = line_text(lines, i);
+        if (is_blank(lines, i)) {
+            if (i + 1 >= end || is_blank(lines, i + 1) || indent_of(line_text(lines, i + 1)) <
+                content) {
+                return i;
+            }
+        } else if (indent_of(line) < content && (starts_block(line) || is_blank(lines, i - 1))) {
+            return i;
+        }
+        i += 1;
+    }
+    return end;
+}
+
+// `[ ]` and `[x]` at the start of an item are check boxes.
+str take_checkbox(&mut Page page, str text) {
+    if (str_starts_with(text, "[ ] ")) {
+        write(page, "<input type=\"checkbox\" disabled> ");
+        return rest_of(text, 4);
+    }
+    if (str_starts_with(text, "[x] ")) {
+        write(page, "<input type=\"checkbox\" disabled checked> ");
+        return rest_of(text, 4);
+    }
+    return text;
+}
+
+// Whether a blank line separates items or blocks of the list.
+bool is_loose(&Lines lines, i64 at, i64 end, bool ordered) {
+    i64 i = at;
+    while (i < end) {
+        Marker marker = marker_of(line_text(lines, i));
+        if (marker.content < 0 || marker.ordered != ordered) {
+            return false;
+        }
+        i64 stop = item_end(lines, i, end, marker.content);
+        for (i64 k = i; k < stop; k += 1) {
+            if (is_blank(lines, k)) {
+                return true;
+            }
+        }
+        if (stop < end && is_blank(lines, stop)) {
+            Marker following = marker_of(line_text(lines, next_line(stop, end)));
+            return following.content >= 0 && following.ordered == ordered;
+        }
+        i = stop;
+    }
+    return false;
+}
+
+i64 next_line(i64 i, i64 end) {
+    if (i + 1 < end) {
+        return i + 1;
+    }
+    return i;
+}
+
+i64 render_list(&mut Page page, &Lines lines, i64 at, i64 end) {
+    Marker first = marker_of(line_text(lines, at));
+    i64 indent = indent_of(line_text(lines, at));
+    bool loose = is_loose(lines, at, end, first.ordered);
+    str tag = "ul";
+    str start = "";
+    if (first.ordered) {
+        tag = "ol";
+        if (first.number != 1) {
+            start = $" start=\"{first.number}\"";
+        }
+    }
+    write(page, $"<{tag}{start}>\n");
+    i64 i = at;
+    while (i < end) {
+        str line = line_text(lines, i);
+        Marker marker = marker_of(line);
+        if (marker.content < 0 || marker.ordered != first.ordered || indent_of(line) > indent + 3) {
+            break;
+        }
+        i64 stop = item_end(lines, i, end, marker.content);
+        Vec[str] text = vec_new[str]();
+        Vec[i64] number = vec_new[i64]();
+        Lines inner = Lines {
+            text: &mut text,
+            number: &mut number
+        };
+        write(page, "<li>");
+        str head = str_trim(rest_of(line, marker.content));
+        lines_push(&mut inner, take_checkbox(page, head), line_number(lines, i));
+        for (i64 k = i + 1; k < stop; k += 1) {
+            lines_push(&mut inner, unindent(line_text(lines, k), marker.content), line_number(lines,
+                k));
+        }
+        render_blocks(page, &inner, !loose);
+        write(page, "</li>\n");
+        vec_free[str](inner.text);
+        vec_free[i64](inner.number);
+        i = stop;
+        // A blank line may separate two items.
+        if (i + 1 < end && is_blank(lines, i) && is_item(line_text(lines, i + 1))) {
+            i += 1;
+        }
+    }
+    write(page, $"</{tag}>\n");
+    return i;
+}
+
+i64 render_paragraph(&mut Page page, &Lines lines, i64 at, i64 end, bool tight) {
+    str text = "";
+    i64 i = at;
+    while (i < end && !is_blank(lines, i) && (i == at || !starts_block(line_text(lines, i)))) {
+        str line = unindent(line_text(lines, i), 1000);
+        if (i > at) {
+            text = $"{text}\n{line}";
+        } else {
+            text = line;
+        }
+        i += 1;
+    }
+    str html = render_inline(page, line_number(lines, at), text);
+    if (tight) {
+        write(page, html);
+    } else {
+        write(page, $"<p>{str_trim(html)}</p>\n");
+    }
+    return i;
+}
+
+void render_heading(&mut Page page, i64 line, str text) {
+    i64 level = heading_level(text);
+    str title = str_trim(rest_of(text, level));
+    // Closing marks are decoration.
+    i64 end = str_len(title);
+    while (end > 0 && title[end - 1] == 35) {
+        end -= 1;
+    }
+    if (end == 0 || title[end - 1] == 32) {
+        title = str_trim(str_slice(title, 0, end));
+    }
+    if (title == "") {
+        report(page, line, "heading has no text");
+    }
+    str id = add_heading(page, level, plain_text(title));
+    str html = render_inline(page, line, title);
+    write(page, $"<h{level} id=\"{id}\">{html}</h{level}>\n");
+}
+
+// Convert `lines`. Paragraphs of a tight list have no <p>.
+pub void render_blocks(&mut Page page, &Lines lines, bool tight) {
+    i64 end = lines_count(lines);
+    i64 i = 0;
+    // The chunks that become tables of contents once all headings are known.
+    i64 contents = -1;
+    while (i < end) {
+        str line = line_text(lines, i);
+        str text = str_trim(line);
+        if (text == "") {
+            i += 1;
+        } else if (heading_level(text) > 0) {
+            render_heading(page, line_number(lines, i), text);
+            i += 1;
+        } else if (is_fence(text)) {
+            i = render_code(page, lines, i, end);
+        } else if (is_rule(text)) {
+            write(page, "<hr>\n");
+            i += 1;
+        } else if (str_starts_with(text, ">")) {
+            i = render_quote(page, lines, i, end);
+        } else if (is_item(line)) {
+            if (tight && i > 0) {
+                write(page, "\n");
+            }
+            i = render_list(page, lines, i, end);
+        } else if (text == "[[toc]]") {
+            contents = vec_len[str](page.html);
+            write(page, "");
+            i += 1;
+        } else if (i + 1 < end && str_contains(line, "|") && is_table_rule(line_text(lines, i + 1)))
+            {
+            i = render_table(page, lines, i, end);
+        } else {
+            i = render_paragraph(page, lines, i, end, tight);
+        }
+    }
+    if (contents >= 0) {
+        str list = $"<nav>{contents_of(page)}</nav>\n";
+        vec_set[str](page.html, contents, list);
+    }
+}

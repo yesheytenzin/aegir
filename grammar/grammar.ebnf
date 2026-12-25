@@ -70,7 +70,7 @@ struct_decl        = [ attribute ] , "struct" , identifier ,
                      field_decl , { field_decl } , "}" ;
 drop_decl          = "drop" , [ generic_params ] , identifier ,
                      [ type_args ] , block ;
-field_decl         = type , identifier , ";" ;
+field_decl         = [ "pub" ] , type , identifier , ";" ;
 enum_decl          = "enum" , identifier , [ generic_params ] , "{" ,
                      variant_decl , { "," , variant_decl } , "}" ;
 variant_decl       = identifier ,
@@ -260,7 +260,7 @@ format_spec        = [ "<" | ">" | "^" ] , [ "+" | "-" ] , [ "0" ] ,
                      [ "." , digit , { digit } ] ,
                      [ "s" | "d" | "x" | "X" | "o" | "b"
                      | "f" | "e" | "E" | "g" | "G" ] ;
-escape             = "\\" , ( "n" | "t" | "\\" | "\"" | "0" ) ;
+escape             = "\\" , ( "n" | "t" | "r" | "\\" | "\"" | "0" ) ;
 
 whitespace         = " " | "\t" | "\r" | "\n" ;
 line_comment       = "//" , { ? any byte except LF ? } ;

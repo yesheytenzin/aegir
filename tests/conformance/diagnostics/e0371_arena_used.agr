@@ -1,0 +1,9 @@
+// test: the counters of an Arena are read-only for its users
+// expect-error: E0371
+// expect-error-span: 7:7-7:8
+import collections::arena;
+i32 main() {
+    Arena a = arena_new(4);
+    a.used = 3;
+    return 0;
+}

@@ -1,0 +1,24 @@
+// test: a field viewed as shared cannot also be passed as &mut in one call
+// expect-error: E0402
+// expect-error-span: 13:23-13:24
+struct Pair {
+    &mut i32 a;
+    &mut i32 b;
+}
+i32 add(&i32 x, &mut i32 y) {
+    *y = *y + 1;
+    return *x + *y;
+}
+i32 twice(&mut Pair p) {
+    return add(p.a, p.b);
+}
+i32 main() {
+    i32 x = 1;
+    i32 y = 2;
+    Pair p = Pair {
+        a: &mut x,
+        b: &mut y
+    };
+    print_i32(twice(&mut p));
+    return 0;
+}

@@ -1,0 +1,12 @@
+// test: a later argument cannot free the Vec an earlier one borrows
+// expect-error: E0402
+// expect-error-span: 10:34-10:35
+import collections::vec;
+i64 show(&str s, i64 k) { print_str(*s); return k; }
+i64 clr(&mut Vec[str] v) { vec_free[str](v); return 1; }
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    show(vec_at[str](&v, 0), clr(&mut v));
+    return 0;
+}

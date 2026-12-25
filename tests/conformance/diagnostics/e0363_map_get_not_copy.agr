@@ -1,0 +1,10 @@
+// test: copying a value out of a Map needs a Copy type
+// expect-error: E0363
+// expect-error-span: 8:39-8:40
+import collections::map;
+import collections::vec;
+i32 main() {
+    Map[str, Vec[i64]] m = map_new[str, Vec[i64]]();
+    Option[Vec[i64]] r = map_get[str, Vec[i64]](&m, "a");
+    return 0;
+}

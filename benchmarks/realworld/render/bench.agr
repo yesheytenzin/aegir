@@ -1,0 +1,306 @@
+// Ray tracer with a worker pool: reflective spheres on a checkered floor.
+//
+// Usage: bench <width>. Four threads take rows from a bounded channel and send
+// 16-pixel spans back; the main thread assembles the picture. Square roots use
+// Newton's method in every language because Aegir has no sqrt.
+import collections::vec;
+import math;
+import text::string;
+
+const WORKERS: i64 = 4;
+const SPAN: i64 = 16;
+const SPHERES: i64 = 48;
+const MAX_BOUNCES: i64 = 4;
+
+struct Sphere {
+    f64 x;
+    f64 y;
+    f64 z;
+    f64 radius;
+    f64 r;
+    f64 g;
+    f64 b;
+    f64 mirror;
+}
+
+struct Vec3 {
+    f64 x;
+    f64 y;
+    f64 z;
+}
+
+struct Span {
+    i64 start;
+    u32[16] pixels;
+}
+
+struct Hit {
+    f64 distance;
+    i64 sphere;
+}
+
+Vec3 vec3(f64 x, f64 y, f64 z) {
+    return Vec3 {
+        x: x,
+        y: y,
+        z: z
+    };
+}
+
+// Constants cannot be floating point.
+f64 far() {
+    return 1000000000.0;
+}
+
+f64 dot(&Vec3 a, &Vec3 b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+// a + b * k
+Vec3 along(&Vec3 a, &Vec3 b, f64 k) {
+    return vec3(a.x + b.x * k, a.y + b.y * k, a.z + b.z * k);
+}
+
+f64 square_root(f64 x) {
+    if (x <= 0.0) {
+        return 0.0;
+    }
+    f64 guess = 1.0;
+    if (x > 1.0) {
+        guess = x;
+    }
+    for (i32 i = 0; i < 64; i += 1) {
+        f64 better = 0.5 * (guess + x / guess);
+        if (better >= guess) {
+            break;
+        }
+        guess = better;
+    }
+    return guess;
+}
+
+Vec3 normalize(&Vec3 v) {
+    f64 k = 1.0 / square_root(dot(v, v));
+    return vec3(v.x * k, v.y * k, v.z * k);
+}
+
+f64 at(&Vec[f64] v, i64 i) {
+    match (vec_get[f64](v, i)) {
+        Option::Some(x) => {
+            return x;
+        }
+        Option::None => {
+            assert(false);
+            return 0.0;
+        }
+    }
+}
+
+f64 random_unit(&mut Rng rng) {
+    return ((rng_next(rng) >> 33) % 1000000) as f64 / 1000000.0;
+}
+
+Vec[Sphere] build_scene() {
+    Rng rng = rng_new(42);
+    Vec[Sphere] s = vec_new[Sphere]();
+    for (i64 i = 0; i < SPHERES; i += 1) {
+        f64 radius = 0.3 + random_unit(&mut rng) * 0.5;
+        f64 x = (i % 8) as f64 * 1.7 - 6.0 + random_unit(&mut rng);
+        f64 z = (i / 8) as f64 * 1.9 + random_unit(&mut rng);
+        f64 r = 0.2 + random_unit(&mut rng) * 0.8;
+        f64 g = 0.2 + random_unit(&mut rng) * 0.8;
+        f64 b = 0.2 + random_unit(&mut rng) * 0.8;
+        f64 mirror = random_unit(&mut rng) * 0.7;
+        vec_push[Sphere](&mut s, Sphere {
+            x: x, y: radius, z: z, radius: radius, r: r, g: g, b: b, mirror: mirror
+        });
+    }
+    return s;
+}
+
+// Nearest sphere in front of the ray, or sphere -1.
+Hit nearest(&Vec[Sphere] scene, &Vec3 origin, &Vec3 dir) {
+    Hit hit = Hit {
+        distance: far(),
+        sphere: -1
+    };
+    for (i64 i = 0; i < SPHERES; i += 1) {
+        f64 sx = vec_at[Sphere](scene, i).x;
+        f64 sy = vec_at[Sphere](scene, i).y;
+        f64 sz = vec_at[Sphere](scene, i).z;
+        Vec3 to = vec3(sx - origin.x, sy - origin.y, sz - origin.z);
+        f64 radius = vec_at[Sphere](scene, i).radius;
+        f64 middle = dot(&to, dir);
+        f64 inside = middle * middle - dot(&to, &to) + radius * radius;
+        if (inside > 0.0) {
+            f64 half = square_root(inside);
+            f64 distance = middle - half;
+            if (distance < 0.0001) {
+                distance = middle + half;
+            }
+            if (distance > 0.0001 && distance < hit.distance) {
+                hit.distance = distance;
+                hit.sphere = i;
+            }
+        }
+    }
+    return hit;
+}
+
+u32 channel_byte(f64 v) {
+    if (v >= 1.0) {
+        return 255;
+    }
+    return (v * 255.0) as u32;
+}
+
+u32 trace(&Vec[Sphere] scene, Vec3 origin, Vec3 dir, &Vec3 light) {
+    f64 red = 0.0;
+    f64 green = 0.0;
+    f64 blue = 0.0;
+    f64 weight = 1.0;
+    for (i64 bounce = 0; bounce < MAX_BOUNCES; bounce += 1) {
+        Hit hit = nearest(scene, &origin, &dir);
+        f64 floor = far();
+        if (dir.y < -0.0001) {
+            floor = -origin.y / dir.y;
+        }
+        if (hit.sphere < 0 && floor >= 1000.0) {
+            f64 sky = 0.5 * (dir.y + 1.0);
+            red += weight * (1.0 - sky * 0.5);
+            green += weight * (1.0 - sky * 0.3);
+            blue += weight;
+            break;
+        }
+        Vec3 normal = vec3(0.0, 1.0, 0.0);
+        Vec3 color = vec3(0.9, 0.9, 0.9);
+        Vec3 point = vec3(0.0, 0.0, 0.0);
+        f64 mirror = 0.1;
+        if (floor < hit.distance) {
+            point = along(&origin, &dir, floor);
+            i64 square = (point.x + 1000.0) as i64 + (point.z + 1000.0) as i64;
+            if (square % 2 == 0) {
+                color = vec3(0.2, 0.3, 0.2);
+            }
+        } else {
+            point = along(&origin, &dir, hit.distance);
+            f64 cx = vec_at[Sphere](scene, hit.sphere).x;
+            f64 cy = vec_at[Sphere](scene, hit.sphere).y;
+            f64 cz = vec_at[Sphere](scene, hit.sphere).z;
+            Vec3 center = vec3(cx, cy, cz);
+            Vec3 outward = along(&point, &center, -1.0);
+            normal = normalize(&outward);
+            f64 cr = vec_at[Sphere](scene, hit.sphere).r;
+            f64 cg = vec_at[Sphere](scene, hit.sphere).g;
+            f64 cb = vec_at[Sphere](scene, hit.sphere).b;
+            color = vec3(cr, cg, cb);
+            mirror = vec_at[Sphere](scene, hit.sphere).mirror;
+        }
+        Vec3 start = along(&point, &normal, 0.001);
+        f64 bright = 0.15;
+        f64 facing = dot(&normal, light);
+        if (facing > 0.0) {
+            Hit shadow = nearest(scene, &start, light);
+            if (shadow.sphere < 0) {
+                bright += 0.85 * facing;
+            }
+        }
+        f64 local = weight * bright * (1.0 - mirror);
+        red += local * color.x;
+        green += local * color.y;
+        blue += local * color.z;
+        weight *= mirror;
+        if (weight < 0.01) {
+            break;
+        }
+        f64 turn = -2.0 * dot(&dir, &normal);
+        dir = along(&dir, &normal, turn);
+        origin = along(&start, &normal, 0.0);
+    }
+    return channel_byte(red) << 16 | channel_byte(green) << 8 | channel_byte(blue);
+}
+
+void worker(i64 width, i64 height, chan[i64] rows, chan[Span] spans) {
+    Vec[Sphere] scene = build_scene();
+    Vec3 sun = vec3(-0.5, 0.8, -0.4);
+    Vec3 light = normalize(&sun);
+    i64 y = 0;
+    while (chan_recv(rows, &mut y)) {
+        for (i64 left = 0; left < width; left += SPAN) {
+            u32[16] pixels = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            for (i64 i = 0; i < SPAN; i += 1) {
+                f64 u = ((left + i) as f64 + 0.5) / width as f64 - 0.5;
+                f64 v = 0.5 - (y as f64 + 0.5) / height as f64;
+                Vec3 aim = vec3(u * 1.6, v * 0.9 - 0.25, 1.0);
+                pixels[i] = trace(&scene, vec3(0.0, 2.6, -6.0), normalize(&aim), &light);
+            }
+            chan_send(spans, Span {
+                start: y * width + left, pixels: pixels
+            });
+        }
+    }
+    vec_free[Sphere](&mut scene);
+}
+
+void feed_rows(i64 height, chan[i64] rows) {
+    for (i64 y = 0; y < height; y += 1) {
+        chan_send(rows, y);
+    }
+    chan_close(rows);
+}
+
+// A 64-column preview, darkest to brightest.
+void preview(&Vec[u32] image, i64 width, i64 height) {
+    str shades = " .:-=+*#%@";
+    for (i64 row = 0; row < 18; row += 1) {
+        str line = "";
+        for (i64 column = 0; column < 64; column += 1) {
+            i64 i = row * height / 18 * width + column * width / 64;
+            u32 p = option_unwrap_or[u32](vec_get[u32](image, i), 0);
+            i64 shade = (((p >> 16) + (p >> 8 & 255) + (p & 255)) * 10 / 766) as i64;
+            line = str_concat(line, str_slice(shades, shade, 1));
+        }
+        print_str(line);
+        print_nl();
+    }
+}
+
+i32 main() {
+    i64 width = 64;
+    if (arg_count() > 0) {
+        width = option_unwrap_or[i64](str_parse_i64(arg_at(0)), width) / SPAN * SPAN;
+    }
+    i64 height = width * 9 / 16;
+    chan[i64] rows = chan_create[i64](16);
+    chan[Span] spans = chan_create[Span](256);
+    Vec[u32] image = vec_with_capacity[u32](width * height);
+    for (i64 i = 0; i < width * height; i += 1) {
+        vec_push[u32](&mut image, 0);
+    }
+    scope {
+        Thread _feeder = spawn feed_rows(height, rows);
+        Thread _w1 = spawn worker(width, height, rows, spans);
+        Thread _w2 = spawn worker(width, height, rows, spans);
+        Thread _w3 = spawn worker(width, height, rows, spans);
+        Thread _w4 = spawn worker(width, height, rows, spans);
+        Span span = Span {
+            start: 0,
+            pixels: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        };
+        for (i64 n = 0; n < width / SPAN * height; n += 1) {
+            assert(chan_recv(spans, &mut span));
+            for (i64 i = 0; i < SPAN; i += 1) {
+                assert(vec_set[u32](&mut image, span.start + i, span.pixels[i]));
+            }
+        }
+    }
+    u64 h = 14695981039346656037;
+    for (i64 i = 0; i < vec_len[u32](&image); i += 1) {
+        h = (h ^ option_unwrap_or[u32](vec_get[u32](&image, i), 0) as u64) * 1099511628211;
+    }
+    print_str($"{width}x{height} workers {WORKERS} hash {h}");
+    print_nl();
+    preview(&image, width, height);
+    vec_free[u32](&mut image);
+    return 0;
+}

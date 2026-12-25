@@ -1,7 +1,9 @@
 // bootstrap-expect-error: E0342
-// bootstrap-expect-span: 6:12
+// bootstrap-expect-span: 7:16
 // bootstrap-expect-message: generic argument mismatch
 i32 main() {
     buf b = buf_new();
-    return slot_load(b, 0);
+    unchecked "never runs" {
+        return slot_load(b, 0);
+    }
 }

@@ -248,6 +248,14 @@ copying), `field_set_ref` (field store through `&mut` reference), and `spawn`
 (operand function index, imm argument count; pushes `Thread`). M3/M4 add
 `contract_check` (operand = contract kind 0=requires, 1=ensures, 2=invariant,
 3=decreases; imm = 0; pops a `bool` and traps `R0006`–`R0009` when false).
+Owned slots append `slot_ref` (operand = element TypeId, imm = 1 for `&mut`;
+pops `i64` index and `buf`, pushes a reference to the slot, trapping like
+`slot_load`), `field_ref` (operand = struct TypeId, imm = field index << 32 |
+1 for `&mut`; pops a reference to the struct and pushes a reference to the
+field) and `slot_reserve` (operand = element TypeId; pops `i64` count and
+`buf`). `slot_load`/`slot_store` accept any slot type, and `buf_free` with
+imm = 1 releases the handle too. A `buf_free[T](b, lo, hi)` is lowered to a
+loop of `slot_load` and destructor calls, or to nothing.
 M5/M6 declarations append `global_load` (operand = global index, imm = 0;
 pushes the global's declared storage type), `global_store` (operand = global
 index, imm = 0; pops the declared type), and v9 `make_global_ref` (operand =
@@ -288,7 +296,7 @@ arguments and invokes the target with the explicit arguments followed by the
 closure captures, pushing the return value unless `void`. The verifier checks
 `TY_FN` definitions (valid return/parameter value types, parameter count),
 closure target signature/capture-type validity (void/ref/slice/ptr/Thread
-captures rejected), `call_fn` stack types/counts, and `exc_check` targets.
+captures rejected; the front end also rejects `buf` captures), `call_fn` stack types/counts, and `exc_check` targets.
 The VM stores function values as `VmClosure { func_idx, nenv, env }`; the
 native C emitter represents them as a 16-byte `ag_fn { invoke, env }` struct
 with per-target `ag_invoke_N` thunks, allocating a closure environment via
@@ -763,18 +771,18 @@ C-compatible (`E0351`).
 
 **Slot buffers (`buf`):** `buf_new` creates a zeroed empty handle;
 `buf_reserve(buf, capacity)` reserves `capacity` slots of
-`RT_BUF_SLOT_SIZE` (16) bytes each, overlapping with growth copies and lazy
+`RT_BUF_SLOT_SIZE` (16) bytes each and `buf_reserve[T]` slots of `sizeof(T)`
+bytes (`rt_buf_reserve_sized`), overlapping with growth copies and lazy
 zeroing on the default allocator path; negative capacity traps `R0010` and
-overflow/out-of-memory traps `R0013`. `slot_load[T]`/`slot_store[T]` access
-each slot at stride `sizeof(T)` for Copy scalars (`bool`/`i32`/`i64`/`u32`/
-`u64`/`f32`/`f64`) or 16 bytes for `str`, and bounds-check against the buffer
-capacity
-(`R0010`); capacity greater than zero implies storage is allocated. All
-accesses to one buffer must use the same element type `T` (as guaranteed by
-`Vec`/`Map`/`Set`): mixing element types or widths on one buffer is outside
-the supported contract (the VM traps `R0000` when a load observes a stored
-element of another type, and generated C's typed slot accesses assume the
-single-type invariant). `buf_free` releases storage idempotently. These
+overflow/out-of-memory traps `R0013`. Slots are aligned for every value type.
+`slot_load[T]`/`slot_store[T]` access each slot at stride `sizeof(T)` and
+bounds-check against the buffer capacity (`R0010`), as does the address
+computed for `slot_load[&T]`; capacity greater than zero implies storage is
+allocated. All accesses to one buffer must use the same element type `T`:
+the `unchecked` block that contains them promises it (§07.7). The VM traps
+`R0000` when a load observes a stored element of another type; generated code
+does not check it. `buf_free(b)` releases storage idempotently;
+`buf_free[T](b)` calls `rt_buf_release`, which also recycles the handle. These
 layouts are internal to generated C and `librt` (runtime ABI 7).
 
 ## §12.5 Security, determinism, and resource bounds

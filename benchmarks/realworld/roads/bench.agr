@@ -1,0 +1,332 @@
+// Route finder: Dijkstra and A* on a generated road network.
+//
+// Usage: bench <side>. The network is a side x side grid with random travel
+// times, closed roads and long motorways, stored as compressed adjacency rows.
+import collections::vec;
+import math;
+import text::string;
+
+const INFINITE: i64 = 1000000000000;
+
+// Adjacency rows: edges of node n are first[n] .. first[n + 1].
+struct Graph {
+    i64 side;
+    i64 nodes;
+    &Vec[i32] first;
+    &Vec[i32] target;
+    &Vec[i32] cost;
+}
+
+// Binary min-heap of (key, node).
+struct HeapEntry {
+    i64 key;
+    i32 node;
+}
+
+struct Heap {
+    &mut Vec[HeapEntry] entries;
+}
+
+struct Search {
+    i64 settled;
+    i64 pushed;
+}
+
+T at[T](&Vec[T] v, i64 i, T other) {
+    match (vec_get[T](v, i)) {
+        Option::Some(x) => {
+            return x;
+        }
+        Option::None => {
+            assert(false);
+            return other;
+        }
+    }
+}
+
+i32 at32(&Vec[i32] v, i64 i) {
+    return at[i32](v, i, 0);
+}
+
+i64 at64(&Vec[i64] v, i64 i) {
+    return at[i64](v, i, 0);
+}
+
+void put32(&mut Vec[i32] v, i64 i, i32 x) {
+    assert(vec_set[i32](v, i, x));
+}
+
+void put64(&mut Vec[i64] v, i64 i, i64 x) {
+    assert(vec_set[i64](v, i, x));
+}
+
+i64 next_below(&mut Rng rng, i64 n) {
+    return (rng_next(rng) >> 33) as i64 % n;
+}
+
+void add_road(&mut Vec[i32] edges, i64 a, i64 b, i64 cost) {
+    vec_push[i32](edges, a as i32);
+    vec_push[i32](edges, b as i32);
+    vec_push[i32](edges, cost as i32);
+}
+
+// Two-way roads as (a, b, cost) triples.
+void generate(i64 side, &mut Vec[i32] edges) {
+    Rng rng = rng_new(5);
+    for (i64 y = 0; y < side; y += 1) {
+        for (i64 x = 0; x < side; x += 1) {
+            i64 n = y * side + x;
+            if (x + 1 < side && next_below(&mut rng, 100) < 88) {
+                add_road(edges, n, n + 1, 10 + next_below(&mut rng, 90));
+            }
+            if (y + 1 < side && next_below(&mut rng, 100) < 88) {
+                add_road(edges, n, n + side, 10 + next_below(&mut rng, 90));
+            }
+        }
+    }
+    // Motorways: cheap per block, but never cheaper than the A* estimate.
+    for (i64 i = 0; i < side; i += 1) {
+        i64 y = next_below(&mut rng, side);
+        i64 x = next_below(&mut rng, side);
+        i64 length = 1 + next_below(&mut rng, side - x);
+        if (length < side - x) {
+            add_road(edges, y * side + x, y * side + x + length, length * 10 + 5);
+        }
+    }
+}
+
+// Counting sort of both directions of every road into adjacency rows.
+void build_rows(i64 nodes, &Vec[i32] edges, &mut Vec[i32] first, &mut Vec[i32] target, &mut Vec[i32]
+    cost) {
+    i64 count = vec_len[i32](edges);
+    for (i64 i = 0; i <= nodes; i += 1) {
+        vec_push[i32](first, 0);
+    }
+    for (i64 e = 0; e < count; e += 3) {
+        for (i64 end = 0; end < 2; end += 1) {
+            i64 n = at32(edges, e + end) as i64;
+            i32 seen = at32(first, n);
+            put32(first, n, seen + 1);
+            vec_push[i32](target, 0);
+            vec_push[i32](cost, 0);
+        }
+    }
+    i32 total = 0;
+    for (i64 i = 0; i <= nodes; i += 1) {
+        total += at32(first, i);
+        put32(first, i, total);
+    }
+    for (i64 e = count - 3; e >= 0; e -= 3) {
+        for (i64 end = 0; end < 2; end += 1) {
+            i64 n = at32(edges, e + end) as i64;
+            i32 slot = at32(first, n) - 1;
+            put32(first, n, slot);
+            put32(target, slot as i64, at32(edges, e + 1 - end));
+            put32(cost, slot as i64, at32(edges, e + 2));
+        }
+    }
+}
+
+void heap_push(&mut Heap h, i64 key, i32 node) {
+    i64 i = vec_len[HeapEntry](h.entries);
+    vec_push[HeapEntry](h.entries, HeapEntry {
+        key: key, node: node
+    });
+    while (i > 0) {
+        i64 up = (i - 1) / 2;
+        i64 above = vec_at[HeapEntry](h.entries, up).key;
+        if (above <= key) {
+            break;
+        }
+        i32 moved = vec_at[HeapEntry](h.entries, up).node;
+        assert(vec_set[HeapEntry](h.entries, i, HeapEntry {
+            key: above, node: moved
+        }));
+        i = up;
+    }
+    assert(vec_set[HeapEntry](h.entries, i, HeapEntry {
+        key: key, node: node
+    }));
+}
+
+// Remove the smallest entry, which the caller has already read.
+void heap_pop(&mut Heap h) {
+    i64 key = 0;
+    i32 node = 0;
+    match (vec_pop[HeapEntry](h.entries)) {
+        Option::Some(e) => {
+            key = e.key;
+            node = e.node;
+        }
+        Option::None => {
+            return;
+        }
+    }
+    i64 n = vec_len[HeapEntry](h.entries);
+    if (n == 0) {
+        return;
+    }
+    i64 i = 0;
+    loop {
+        i64 child = i * 2 + 1;
+        if (child >= n) {
+            break;
+        }
+        i64 low = vec_at[HeapEntry](h.entries, child).key;
+        if (child + 1 < n) {
+            i64 right = vec_at[HeapEntry](h.entries, child + 1).key;
+            if (right < low) {
+                low = right;
+                child += 1;
+            }
+        }
+        if (key <= low) {
+            break;
+        }
+        i32 moved = vec_at[HeapEntry](h.entries, child).node;
+        assert(vec_set[HeapEntry](h.entries, i, HeapEntry {
+            key: low, node: moved
+        }));
+        i = child;
+    }
+    assert(vec_set[HeapEntry](h.entries, i, HeapEntry {
+        key: key, node: node
+    }));
+}
+
+i64 distance(i64 a, i64 b) {
+    if (a > b) {
+        return a - b;
+    }
+    return b - a;
+}
+
+// Lower bound on the cost from `n` to `goal`: 10 per block. 0 without a goal.
+i64 estimate(&Graph g, i64 n, i64 goal) {
+    if (goal < 0) {
+        return 0;
+    }
+    return 10 * (distance(n % g.side, goal % g.side) + distance(n / g.side, goal / g.side));
+}
+
+// Shortest paths from `source`; stops at `goal` unless it is negative.
+Search search(&Graph g, i64 source, i64 goal, &mut Vec[i64] dist, &mut Vec[i32] parent) {
+    for (i64 i = 0; i < g.nodes; i += 1) {
+        put64(dist, i, INFINITE);
+        put32(parent, i, -1);
+    }
+    Vec[HeapEntry] entries = vec_new[HeapEntry]();
+    Heap h = Heap {
+        entries: &mut entries
+    };
+    Search result = Search {
+        settled: 0,
+        pushed: 1
+    };
+    put64(dist, source, 0);
+    heap_push(&mut h, estimate(g, source, goal), source as i32);
+    while (vec_len[HeapEntry](h.entries) > 0) {
+        i64 key = vec_at[HeapEntry](h.entries, 0).key;
+        i64 n = vec_at[HeapEntry](h.entries, 0).node as i64;
+        heap_pop(&mut h);
+        i64 base = at64(dist, n);
+        if (key > base + estimate(g, n, goal)) {
+            continue;
+        }
+        result.settled += 1;
+        if (n == goal) {
+            break;
+        }
+        i64 end = at32(g.first, n + 1) as i64;
+        for (i64 e = at32(g.first, n) as i64; e < end; e += 1) {
+            i32 next = at32(g.target, e);
+            i64 through = base + at32(g.cost, e) as i64;
+            if (through < at64(dist, next as i64)) {
+                put64(dist, next as i64, through);
+                put32(parent, next as i64, n as i32);
+                heap_push(&mut h, through + estimate(g, next as i64, goal), next);
+                result.pushed += 1;
+            }
+        }
+    }
+    vec_free[HeapEntry](&mut entries);
+    return result;
+}
+
+i64 path_length(&Vec[i32] parent, i64 goal) {
+    i64 hops = 0;
+    i32 n = at32(parent, goal);
+    while (n >= 0) {
+        hops += 1;
+        n = at32(parent, n as i64);
+    }
+    return hops;
+}
+
+i32 main() {
+    i64 side = 60;
+    if (arg_count() > 0) {
+        side = option_unwrap_or[i64](str_parse_i64(arg_at(0)), side);
+    }
+    i64 nodes = side * side;
+    Vec[i32] edges = vec_new[i32]();
+    generate(side, &mut edges);
+    Vec[i32] first = vec_new[i32]();
+    Vec[i32] target = vec_new[i32]();
+    Vec[i32] cost = vec_new[i32]();
+    build_rows(nodes, &edges, &mut first, &mut target, &mut cost);
+    print_str($"nodes {nodes} roads {vec_len[i32](&edges) / 3}");
+    print_nl();
+    vec_free[i32](&mut edges);
+    Graph g = Graph {
+        side: side,
+        nodes: nodes,
+        first: &first,
+        target: &target,
+        cost: &cost
+    };
+    Vec[i64] dist = vec_with_capacity[i64](nodes);
+    Vec[i32] parent = vec_with_capacity[i32](nodes);
+    for (i64 i = 0; i < nodes; i += 1) {
+        vec_push[i64](&mut dist, INFINITE);
+        vec_push[i32](&mut parent, -1);
+    }
+    Search all = search(&g, 0, -1, &mut dist, &mut parent);
+    i64 unreachable = 0;
+    i64 farthest = 0;
+    u64 sum = 0;
+    for (i64 i = 0; i < nodes; i += 1) {
+        i64 d = at64(&dist, i);
+        if (d == INFINITE) {
+            unreachable += 1;
+        } else {
+            sum = sum * 31 + d as u64;
+            if (d > at64(&dist, farthest)) {
+                farthest = i;
+            }
+        }
+    }
+    print_str($"dijkstra settled {all.settled} pushed {all.pushed} unreachable {unreachable} sum {sum}");
+    print_nl();
+    print_str($"farthest {farthest} cost {at64(&dist, farthest)} hops {path_length(&parent, farthest)}");
+    print_nl();
+    Rng rng = rng_new(77);
+    for (i64 q = 0; q < 8; q += 1) {
+        i64 from = next_below(&mut rng, nodes);
+        i64 to = next_below(&mut rng, nodes);
+        Search one = search(&g, from, to, &mut dist, &mut parent);
+        i64 d = at64(&dist, to);
+        if (d == INFINITE) {
+            print_str($"route {from} to {to}: none, settled {one.settled}");
+        } else {
+            print_str($"route {from} to {to}: cost {d} hops {path_length(&parent, to)} settled {one.settled}");
+        }
+        print_nl();
+    }
+    vec_free[i32](&mut first);
+    vec_free[i32](&mut target);
+    vec_free[i32](&mut cost);
+    vec_free[i64](&mut dist);
+    vec_free[i32](&mut parent);
+    return 0;
+}

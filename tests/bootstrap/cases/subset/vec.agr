@@ -1,0 +1,109 @@
+// A growable array in the bootstrap subset. It exercises generics and raw slots in the
+// self-hosted compiler; the stdlib collections use generic destructors and slot
+// references, which are outside the subset (spec/bootstrap.md).
+
+pub struct Vec[T] {
+    buf data;
+    i64 len;
+    i64 cap;
+}
+
+pub Vec[T] vec_new[T]() {
+    return Vec[T] {
+        data: buf_new(),
+        len: 0,
+        cap: 0
+    };
+}
+
+pub Vec[T] vec_with_capacity[T](i64 capacity) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        if (capacity < 0) {
+            capacity = 0;
+        }
+        Vec[T] out = Vec[T] {
+            data: buf_new(),
+            len: 0,
+            cap: 0
+        };
+        if (capacity > 0) {
+            buf_reserve(out.data, capacity);
+            out.cap = capacity;
+        }
+        return out;
+    }
+}
+
+pub void vec_push[T](&mut Vec[T] self, T value) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        i64 len = self.len;
+        i64 cap = self.cap;
+        i64 next_len = slot_try_push[T](self.data, len, cap, value);
+        if (next_len >= 0) {
+            self.len = next_len;
+            return;
+        }
+        if (len == cap) {
+            if (cap > 1073741824) {
+                assert(false);
+            }
+            i64 next_cap = cap * 2;
+            if (next_cap < 4) {
+                next_cap = 4;
+            }
+            buf_reserve(self.data, next_cap);
+            self.cap = next_cap;
+            slot_store[T](self.data, len, value);
+            self.len = len + 1;
+            return;
+        }
+        slot_store[T](self.data, len, value);
+        self.len = len + 1;
+    }
+}
+
+pub Option[T] vec_get[T](&Vec[T] self, i64 index) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        return slot_get_opt[T](self.data, index, self.len);
+    }
+}
+
+pub bool vec_set[T](&mut Vec[T] self, i64 index, T value) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        if (index < 0 || index >= self.len) {
+            return false;
+        }
+        slot_store[T](self.data, index, value);
+        return true;
+    }
+}
+
+pub Option[T] vec_pop[T](&mut Vec[T] self) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        if (self.len == 0) {
+            return Option[T]::None;
+        }
+        self.len = self.len - 1;
+        return Option[T]::Some(slot_load[T](self.data, self.len));
+    }
+}
+
+pub void vec_clear[T](&mut Vec[T] self) {
+    self.len = 0;
+}
+
+pub i64 vec_len[T](&Vec[T] self) {
+    return self.len;
+}
+
+pub bool vec_is_empty[T](&Vec[T] self) {
+    return self.len == 0;
+}
+
+pub void vec_free[T](&mut Vec[T] self) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        buf_free(self.data);
+        self.len = 0;
+        self.cap = 0;
+    }
+}

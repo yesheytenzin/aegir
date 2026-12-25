@@ -1,0 +1,14 @@
+// test: fs_read_file leaves the destination string unchanged on failure
+// expect: false 4 init
+// expect: false 0 
+i32 main() {
+    str a = "init";
+    bool ok1 = fs_read_file("__aegir_does_not_exist_1__", &mut a);
+    print_bool(ok1); print_str(" "); print_i64(str_len(a)); print_str(" ");
+    print_str(a); print_nl();
+    str b = "";
+    bool ok2 = fs_read_file("__aegir_does_not_exist_2__", &mut b);
+    print_bool(ok2); print_str(" "); print_i64(str_len(b)); print_str(" ");
+    print_str(b); print_nl();
+    return 0;
+}

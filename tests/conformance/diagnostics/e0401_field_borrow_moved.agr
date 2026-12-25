@@ -1,0 +1,22 @@
+// test: a moved field cannot be borrowed
+// expect-error: E0401
+// expect-error-span: 20:20-20:21
+struct Inner {
+    i64 x;
+}
+struct Bag {
+    Inner a;
+    Inner b;
+}
+void consume(Inner v) {
+}
+i64 get(&Inner v) {
+    return v.x;
+}
+i32 main() {
+    Bag g = Bag { a: Inner { x: 1 }, b: Inner { x: 2 } };
+    consume(g.a);
+    print_i64(get(&g.b));
+    print_i64(get(&g.a));
+    return 0;
+}

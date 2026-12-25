@@ -1,4 +1,4 @@
-ir version 9 main=0 nfuncs=20 ntypes=15 nstrings=0 nglobals=0
+ir version 9 main=0 nfuncs=21 ntypes=15 nstrings=0 nglobals=0
 type 0 kind=0 base=0 fields=0 variants=0
 type 1 kind=1 base=0 fields=0 variants=0
 type 2 kind=2 base=0 fields=0 variants=0
@@ -89,3 +89,15 @@ func 18 name=result_ok flags=0 nparams=0 locals=0 ret=0
   0000: return_void 0 0 @0:0
 func 19 name=result_err flags=0 nparams=0 locals=0 ret=0
   0000: return_void 0 0 @0:0
+func 20 name=__ag_drop flags=0 nparams=1 locals=1 ret=0
+  local 0 type=14
+  0000: load 0 0 @53:10
+  0001: enum_tag 14 0 @53:10
+  0002: push_u32 0 0 @53:10
+  0003: eq_u32 0 0 @53:10
+  0004: jmp_if_false 9 0 @53:10
+  0005: load 0 0 @53:10
+  0006: enum_payload 14 0 @53:10
+  0007: str_release 0 0 @53:10
+  0008: return_void 0 0 @53:10
+  0009: return_void 0 0 @53:10

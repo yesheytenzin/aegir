@@ -1,0 +1,14 @@
+// test: a field of a global cannot be borrowed
+// expect-error: E0405
+// expect-error-span: 12:19-12:20
+struct P {
+    i64 x;
+}
+global G: P = P { x: 1 };
+i64 get(&i64 p) {
+    return *p;
+}
+i32 main() {
+    print_i64(get(&G.x));
+    return 0;
+}

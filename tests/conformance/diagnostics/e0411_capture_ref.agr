@@ -1,0 +1,16 @@
+// test: a closure cannot keep a reference
+// expect-error: E0411
+// expect-error-span: 11:16-11:17
+struct P {
+    i64 x;
+}
+i32 main() {
+    P h = P { x: 1 };
+    &P r = &h;
+    fn() -> i64 f = fn() -> i64 {
+        return r.x;
+    };
+    h.x = 4;
+    print_i64(f());
+    return 0;
+}

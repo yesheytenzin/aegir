@@ -1,0 +1,9 @@
+// test: Copy is a predeclared trait
+// expect-error: E0302
+// expect-error-span: 4:7-4:8
+trait Copy {
+    i64 copy(Self self);
+}
+i32 main() {
+    return 0;
+}

@@ -1,0 +1,22 @@
+// test: generic Vec over raw slots in the bootstrap subset
+// expect: 45
+// expect: 9
+// expect: true
+import subset::vec;
+i32 main() {
+    Vec[i32] v = vec_new[i32]();
+    for (i32 i = 0; i < 10; i = i + 1) {
+        vec_push[i32](&mut v, i);
+    }
+    i64 sum = 0;
+    for (i64 j = 0; j < vec_len[i32](&v); j = j + 1) {
+        Option[i32] got = vec_get[i32](&v, j);
+        sum = sum + (option_unwrap_or[i32](got, 0) as i64);
+    }
+    print_i64(sum); print_nl();
+    Option[i32] popped = vec_pop[i32](&mut v);
+    print_i32(option_unwrap_or[i32](popped, 0)); print_nl();
+    print_bool(vec_is_empty[i32](&v) == false); print_nl();
+    vec_free[i32](&mut v);
+    return 0;
+}

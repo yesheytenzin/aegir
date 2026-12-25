@@ -43,6 +43,7 @@ typedef struct DropEntry {
     uint32_t value_slot;
     uint32_t flag_slot;
     uint32_t drop_fn;
+    TypeId value_type;
     Stmt *defer_body;
     bool is_defer;
     bool is_scope_exit;
@@ -498,6 +499,39 @@ static BcOp eq_opcode(BinOp op, TypeId t) {
     lower_fail("invalid equality operand type");
 }
 
+static void lower_expr(Lower *l, Expr *e);
+
+/* Push a reference to the struct a field path is rooted in, then narrow it
+ * one field at a time. */
+static void lower_field_ref(Lower *l, const Expr *place, uint32_t is_mut,
+                            size_t off) {
+    Expr *base;
+    TypeId struct_ty;
+    while (place->kind == EX_GROUP) {
+        place = place->u.group.inner;
+    }
+    if (place->kind != EX_FIELD) {
+        lower_fail("bad field borrow during lowering");
+    }
+    base = place->u.field.base;
+    while (base->kind == EX_GROUP) {
+        base = base->u.group.inner;
+    }
+    struct_ty = base->resolved_type;
+    if (lower_type_is_ref(l, struct_ty)) {
+        struct_ty = lower_ref_inner(l, struct_ty);
+        lower_expr(l, base);
+    } else if (base->kind == EX_VAR) {
+        set_loc(l, off);
+        (void)emit(l, BC_MAKE_REF, base->local_slot, is_mut);
+    } else {
+        lower_field_ref(l, base, is_mut, off);
+    }
+    set_loc(l, place->u.field.field.offset);
+    (void)emit(l, BC_FIELD_REF, (uint32_t)struct_ty,
+               ((uint64_t)place->field_index << 32) | is_mut);
+}
+
 static uint32_t lower_drop_fn_index(const Lower *l, TypeId t) {
     const TypeDef *td;
     if (l->prog == NULL || (size_t)t >= l->prog->ntypes) {
@@ -510,30 +544,306 @@ static uint32_t lower_drop_fn_index(const Lower *l, TypeId t) {
     return td->drop_glue != NULL ? td->drop_glue->index : UINT32_MAX;
 }
 
+static uint32_t lower_retain_fn_index(const Lower *l, TypeId t) {
+    if (l->prog == NULL || (size_t)t >= l->prog->ntypes) {
+        return UINT32_MAX;
+    }
+    return l->prog->types[t].retain_glue != NULL
+               ? l->prog->types[t].retain_glue->index
+               : UINT32_MAX;
+}
+
+static bool lower_has_copy_str(const Lower *l, TypeId t) {
+    if (t == TID_STR) {
+        return true;
+    }
+    return lower_retain_fn_index(l, t) != UINT32_MAX;
+}
+
+static bool lower_type_needs_cleanup(const Lower *l, TypeId t) {
+    return t == TID_STR || lower_drop_fn_index(l, t) != UINT32_MAX;
+}
+
+static void lower_emit_retain(Lower *l, TypeId t) {
+    if (t == TID_STR) {
+        (void)emit(l, BC_STR_RETAIN, 0, 0);
+        return;
+    }
+    {
+        uint32_t rfn = lower_retain_fn_index(l, t);
+        if (rfn != UINT32_MAX) {
+            (void)emit(l, BC_CALL, rfn, 0);
+        }
+    }
+}
+
+static void lower_emit_cleanup_value(Lower *l, TypeId t) {
+    if (t == TID_STR) {
+        (void)emit(l, BC_STR_RELEASE, 0, 0);
+        return;
+    }
+    {
+        uint32_t dfn = lower_drop_fn_index(l, t);
+        if (dfn != UINT32_MAX) {
+            (void)emit(l, BC_CALL, dfn, 0);
+        } else {
+            (void)emit(l, BC_POP, 0, 0);
+        }
+    }
+}
+
+static uint32_t lower_alloc_temp(Lower *l, TypeId ty) {
+    BcFunction *bf = l->cur_fn;
+    uint32_t slot;
+    TypeId *fresh;
+    if (bf == NULL) {
+        lower_fail("cannot allocate temp outside function");
+    }
+    slot = bf->local_count;
+    if (slot == UINT32_MAX) {
+        lower_fail("function local slot overflow");
+    }
+    fresh = (TypeId *)realloc(bf->local_types,
+                              ((size_t)slot + 1u) * sizeof(TypeId));
+    if (fresh == NULL) {
+        lower_fail("out of memory allocating lowering temp");
+    }
+    fresh[slot] = ty;
+    bf->local_types = fresh;
+    bf->local_count = slot + 1u;
+    return slot;
+}
+
+static bool lower_is_borrowed_str_expr(const Expr *e) {
+    while (e != NULL && e->kind == EX_GROUP) {
+        e = e->u.group.inner;
+    }
+    if (e == NULL || e->resolved_type != TID_STR) {
+        return false;
+    }
+    if (e->is_const && e->const_kind == CONST_STR) {
+        return true;
+    }
+    if (e->kind == EX_STR) {
+        return true;
+    }
+    if (e->kind == EX_VAR && !e->is_global && !e->is_cb_ref && !e->is_fn_ref) {
+        return true;
+    }
+    return false;
+}
+
+static void lower_expr_borrowed_str(Lower *l, Expr *e, bool *out_owned,
+                                    uint32_t *out_temp) {
+    Expr *u = e;
+    while (u != NULL && u->kind == EX_GROUP) {
+        u = u->u.group.inner;
+    }
+    if (u != NULL && u->resolved_type == TID_STR) {
+        if (u->is_const && u->const_kind == CONST_STR) {
+            uint32_t idx = add_string(l, u->const_str_data, u->const_str_len);
+            set_loc(l, u->span.offset);
+            (void)emit(l, BC_PUSH_STR, idx, 0);
+            *out_owned = false;
+            *out_temp = UINT32_MAX;
+            return;
+        }
+        if (u->kind == EX_STR) {
+            uint32_t idx = add_string(l, u->u.str_lit.data, u->u.str_lit.len);
+            set_loc(l, u->span.offset);
+            (void)emit(l, BC_PUSH_STR, idx, 0);
+            *out_owned = false;
+            *out_temp = UINT32_MAX;
+            return;
+        }
+        if (u->kind == EX_VAR && !u->is_global && !u->is_cb_ref &&
+            !u->is_fn_ref) {
+            set_loc(l, u->span.offset);
+            (void)emit(l, BC_LOAD, u->local_slot, 0);
+            *out_owned = false;
+            *out_temp = UINT32_MAX;
+            return;
+        }
+    }
+    lower_expr(l, e);
+    *out_owned = true;
+    *out_temp = lower_alloc_temp(l, TID_STR);
+    (void)emit(l, BC_STORE, *out_temp, 0);
+    (void)emit(l, BC_LOAD, *out_temp, 0);
+}
+
+static void lower_release_temp_if_owned(Lower *l, bool owned, uint32_t temp) {
+    if (owned) {
+        (void)emit(l, BC_LOAD, temp, 0);
+        (void)emit(l, BC_STR_RELEASE, 0, 0);
+    }
+}
+
+/* `buf_free[T](b, lo, hi)`: destroy the values in slots lo..hi, last first.
+ * The three operands are on the stack. */
+static void lower_slot_destroy(Lower *l, const Expr *e) {
+    TypeId elem_ty = (TypeId)e->call_type_id;
+    uint32_t base = e->call_cb_slot;
+    uint32_t top;
+    uint32_t done;
+    if (base == UINT32_MAX || !lower_type_needs_cleanup(l, elem_ty)) {
+        (void)emit(l, BC_POP, 0, 0);
+        (void)emit(l, BC_POP, 0, 0);
+        (void)emit(l, BC_POP, 0, 0);
+        return;
+    }
+    (void)emit(l, BC_STORE, base + 2u, 0);
+    (void)emit(l, BC_STORE, base + 1u, 0);
+    (void)emit(l, BC_STORE, base, 0);
+    top = l->code.len;
+    (void)emit(l, BC_LOAD, base + 2u, 0);
+    (void)emit(l, BC_LOAD, base + 1u, 0);
+    (void)emit(l, BC_GT_I64, 0, 0);
+    done = emit(l, BC_JMP_IF_FALSE, 0, 0);
+    (void)emit(l, BC_LOAD, base + 2u, 0);
+    (void)emit(l, BC_PUSH_I64, 0, 1u);
+    (void)emit(l, BC_SUB_I64, 0, 0);
+    (void)emit(l, BC_STORE, base + 2u, 0);
+    (void)emit(l, BC_LOAD, base, 0);
+    (void)emit(l, BC_LOAD, base + 2u, 0);
+    (void)emit(l, BC_SLOT_LOAD, e->call_type_id, 0);
+    lower_emit_cleanup_value(l, elem_ty);
+    (void)emit(l, BC_JMP, top, 0);
+    patch(l, done, l->code.len);
+}
+
 /* Destroy every drop-managed field of the struct in `slot`, last field first. */
 static void emit_field_drops(Lower *l, uint32_t slot, TypeId t) {
     const StructDecl *sd = l->prog->types[t].st;
     size_t i = sd->nfields;
     while (i > 0) {
-        uint32_t dfn;
+        TypeId fty;
         i--;
-        dfn = lower_drop_fn_index(l, sd->fields[i].type.resolved);
-        if (dfn == UINT32_MAX) {
+        fty = sd->fields[i].type.resolved;
+        if (!lower_type_needs_cleanup(l, fty)) {
             continue;
         }
         (void)emit(l, BC_LOAD, slot, 0);
         (void)emit(l, BC_FIELD_GET, (uint32_t)t, (uint64_t)i);
-        (void)emit(l, BC_CALL, dfn, 0);
+        lower_emit_cleanup_value(l, fty);
     }
 }
 
+static bool lower_type_rec_depth(const Program *prog, TypeId root, TypeId id,
+                                 uint8_t *seen) {
+    const TypeDef *td;
+    size_t i;
+    if (prog == NULL || id == TID_INVALID || (size_t)id >= prog->ntypes) {
+        return false;
+    }
+    td = &prog->types[id];
+    if (td->kind == TY_STRUCT && td->st != NULL && td->st->fields != NULL) {
+        if (seen[id]) {
+            return false;
+        }
+        seen[id] = 1u;
+        for (i = 0; i < td->st->nfields; i++) {
+            TypeId fty = td->st->fields[i].type.resolved;
+            if (fty == root || lower_type_rec_depth(prog, root, fty, seen)) {
+                return true;
+            }
+        }
+    } else if (td->kind == TY_ENUM && td->en != NULL &&
+               td->en->variants != NULL) {
+        if (seen[id]) {
+            return false;
+        }
+        seen[id] = 1u;
+        for (i = 0; i < td->en->nvariants; i++) {
+            size_t pi;
+            const VariantDecl *vd = &td->en->variants[i];
+            if (vd->payload == NULL) {
+                continue;
+            }
+            for (pi = 0; pi < vd->npayload; pi++) {
+                TypeId pty = vd->payload[pi].resolved;
+                if (pty == root ||
+                    lower_type_rec_depth(prog, root, pty, seen)) {
+                    return true;
+                }
+            }
+        }
+    } else if (td->kind == TY_ARRAY) {
+        return td->base == root ||
+               lower_type_rec_depth(prog, root, td->base, seen);
+    }
+    return false;
+}
+
+static bool lower_type_is_recursive(const Lower *l, TypeId id) {
+    uint8_t *seen;
+    bool out;
+    if (l->prog == NULL || id == TID_INVALID ||
+        (size_t)id >= l->prog->ntypes) {
+        return false;
+    }
+    if (l->prog->types[id].kind != TY_STRUCT &&
+        l->prog->types[id].kind != TY_ENUM) {
+        return false;
+    }
+    seen = (uint8_t *)calloc(
+        l->prog->ntypes == 0 ? 1u : l->prog->ntypes, sizeof(uint8_t));
+    if (seen == NULL) {
+        return false;
+    }
+    out = lower_type_rec_depth(l->prog, id, id, seen);
+    free(seen);
+    return out;
+}
+
 /* Body of a hidden destructor: fields in reverse for structs, the active
- * variant's payloads in reverse for enums. */
+ * variant's payloads in reverse for enums, elements in reverse for arrays.
+ * Recursive boxed types guard on non-NULL and release their outer box after
+ * dropping children. */
 static void lower_drop_glue(Lower *l, TypeId t) {
     const TypeDef *td = &l->prog->types[t];
+    bool rec = lower_type_is_recursive(l, t);
+    uint32_t jnull = UINT32_MAX;
     size_t vi;
+    if (rec) {
+        (void)emit(l, BC_LOAD, 0, 0);
+        (void)emit(l, BC_BOX_NONNULL, (uint32_t)t, 0);
+        jnull = emit(l, BC_JMP_IF_FALSE, 0, 0);
+    }
+    if (td->kind == TY_ARRAY) {
+        TypeId elem_ty = td->base;
+        if (lower_type_needs_cleanup(l, elem_ty) && td->array_len > 0u) {
+            uint32_t idx = lower_alloc_temp(l, TID_I64);
+            uint32_t top;
+            uint32_t done;
+            (void)emit(l, BC_PUSH_I64, 0, (uint64_t)td->array_len);
+            (void)emit(l, BC_STORE, idx, 0);
+            top = l->code.len;
+            (void)emit(l, BC_LOAD, idx, 0);
+            (void)emit(l, BC_PUSH_I64, 0, 0u);
+            (void)emit(l, BC_GT_I64, 0, 0);
+            done = emit(l, BC_JMP_IF_FALSE, 0, 0);
+            (void)emit(l, BC_LOAD, idx, 0);
+            (void)emit(l, BC_PUSH_I64, 0, 1u);
+            (void)emit(l, BC_SUB_I64, 0, 0);
+            (void)emit(l, BC_STORE, idx, 0);
+            (void)emit(l, BC_LOAD, 0, 0);
+            (void)emit(l, BC_LOAD, idx, 0);
+            (void)emit(l, BC_ARRAY_GET, (uint32_t)t, 0);
+            lower_emit_cleanup_value(l, elem_ty);
+            (void)emit(l, BC_JMP, top, 0);
+            patch(l, done, l->code.len);
+        }
+        (void)emit(l, BC_RETURN_VOID, 0, 0);
+        return;
+    }
     if (td->kind == TY_STRUCT) {
         emit_field_drops(l, 0, t);
+        if (rec) {
+            (void)emit(l, BC_LOAD, 0, 0);
+            (void)emit(l, BC_BOX_FREE, (uint32_t)t, 0);
+            patch(l, jnull, l->code.len);
+        }
         (void)emit(l, BC_RETURN_VOID, 0, 0);
         return;
     }
@@ -542,10 +852,10 @@ static void lower_drop_glue(Lower *l, TypeId t) {
         uint32_t jnext = UINT32_MAX;
         size_t pi = vd->npayload;
         while (pi > 0) {
-            uint32_t dfn;
+            TypeId pty;
             pi--;
-            dfn = lower_drop_fn_index(l, vd->payload[pi].resolved);
-            if (dfn == UINT32_MAX) {
+            pty = vd->payload[pi].resolved;
+            if (!lower_type_needs_cleanup(l, pty)) {
                 continue;
             }
             if (jnext == UINT32_MAX) {
@@ -558,14 +868,116 @@ static void lower_drop_glue(Lower *l, TypeId t) {
             (void)emit(l, BC_LOAD, 0, 0);
             (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)t,
                        ((uint64_t)pi << 32) | (uint64_t)vi);
-            (void)emit(l, BC_CALL, dfn, 0);
+            lower_emit_cleanup_value(l, pty);
         }
         if (jnext != UINT32_MAX) {
+            if (rec) {
+                (void)emit(l, BC_LOAD, 0, 0);
+                (void)emit(l, BC_BOX_FREE, (uint32_t)t, 0);
+            }
             (void)emit(l, BC_RETURN_VOID, 0, 0);
             patch(l, jnext, l->code.len);
         }
     }
+    if (rec) {
+        (void)emit(l, BC_LOAD, 0, 0);
+        (void)emit(l, BC_BOX_FREE, (uint32_t)t, 0);
+        patch(l, jnull, l->code.len);
+    }
     (void)emit(l, BC_RETURN_VOID, 0, 0);
+}
+
+/* Body of a hidden retain helper for Copy composites containing `str`. */
+static void lower_retain_glue(Lower *l, TypeId t) {
+    const TypeDef *td = &l->prog->types[t];
+    size_t i;
+    if (td->kind == TY_ARRAY) {
+        TypeId elem_ty = td->base;
+        if (lower_has_copy_str(l, elem_ty) && td->array_len > 0u) {
+            uint32_t idx = lower_alloc_temp(l, TID_I64);
+            uint32_t top;
+            uint32_t done;
+            (void)emit(l, BC_PUSH_I64, 0, 0u);
+            (void)emit(l, BC_STORE, idx, 0);
+            top = l->code.len;
+            (void)emit(l, BC_LOAD, idx, 0);
+            (void)emit(l, BC_PUSH_I64, 0, (uint64_t)td->array_len);
+            (void)emit(l, BC_LT_I64, 0, 0);
+            done = emit(l, BC_JMP_IF_FALSE, 0, 0);
+            (void)emit(l, BC_LOAD, 0, 0);
+            (void)emit(l, BC_LOAD, idx, 0);
+            (void)emit(l, BC_ARRAY_GET, (uint32_t)t, 0);
+            lower_emit_retain(l, elem_ty);
+            (void)emit(l, BC_POP, 0, 0);
+            (void)emit(l, BC_LOAD, idx, 0);
+            (void)emit(l, BC_PUSH_I64, 0, 1u);
+            (void)emit(l, BC_ADD_I64, 0, 0);
+            (void)emit(l, BC_STORE, idx, 0);
+            (void)emit(l, BC_JMP, top, 0);
+            patch(l, done, l->code.len);
+        }
+        (void)emit(l, BC_LOAD, 0, 0);
+        (void)emit(l, BC_RETURN_VALUE, 0, 0);
+        return;
+    }
+    if (td->kind == TY_STRUCT) {
+        const StructDecl *sd = td->st;
+        for (i = 0; i < sd->nfields; i++) {
+            TypeId fty = sd->fields[i].type.resolved;
+            if (!lower_has_copy_str(l, fty)) {
+                continue;
+            }
+            (void)emit(l, BC_LOAD, 0, 0);
+            (void)emit(l, BC_FIELD_GET, (uint32_t)t, (uint64_t)i);
+            lower_emit_retain(l, fty);
+            (void)emit(l, BC_POP, 0, 0);
+        }
+        (void)emit(l, BC_LOAD, 0, 0);
+        (void)emit(l, BC_RETURN_VALUE, 0, 0);
+        return;
+    }
+    if (td->kind == TY_ENUM) {
+        const EnumDecl *ed = td->en;
+        for (i = 0; i < ed->nvariants; i++) {
+            const VariantDecl *vd = &ed->variants[i];
+            size_t pi;
+            bool any = false;
+            uint32_t jnext;
+            for (pi = 0; pi < vd->npayload; pi++) {
+                if (lower_has_copy_str(l, vd->payload[pi].resolved)) {
+                    any = true;
+                    break;
+                }
+            }
+            if (!any) {
+                continue;
+            }
+            (void)emit(l, BC_LOAD, 0, 0);
+            (void)emit(l, BC_ENUM_TAG, (uint32_t)t, 0);
+            (void)emit(l, BC_PUSH_U32, 0, (uint64_t)i);
+            (void)emit(l, BC_EQ_U32, 0, 0);
+            jnext = emit(l, BC_JMP_IF_FALSE, 0, 0);
+            for (pi = 0; pi < vd->npayload; pi++) {
+                TypeId pty = vd->payload[pi].resolved;
+                if (!lower_has_copy_str(l, pty)) {
+                    continue;
+                }
+                (void)emit(l, BC_LOAD, 0, 0);
+                (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)t,
+                           ((uint64_t)pi << 32) | (uint64_t)i);
+                lower_emit_retain(l, pty);
+                (void)emit(l, BC_POP, 0, 0);
+            }
+            (void)emit(l, BC_LOAD, 0, 0);
+            (void)emit(l, BC_RETURN_VALUE, 0, 0);
+            patch(l, jnext, l->code.len);
+        }
+        (void)emit(l, BC_LOAD, 0, 0);
+        (void)emit(l, BC_RETURN_VALUE, 0, 0);
+        return;
+    }
+    (void)emit(l, BC_LOAD, 0, 0);
+    (void)emit(l, BC_RETURN_VALUE, 0, 0);
 }
 
 static void drop_scope_push(Lower *l) {
@@ -602,6 +1014,17 @@ static void drop_add(Lower *l, uint32_t value_slot, uint32_t flag_slot,
     e->value_slot = value_slot;
     e->flag_slot = flag_slot;
     e->drop_fn = drop_fn;
+    e->value_type = TID_INVALID;
+    e->defer_body = NULL;
+    e->is_defer = false;
+}
+
+static void drop_add_uncond(Lower *l, uint32_t value_slot, TypeId value_type) {
+    DropEntry *e = cleanup_append(l);
+    e->value_slot = value_slot;
+    e->flag_slot = UINT32_MAX;
+    e->drop_fn = lower_drop_fn_index(l, value_type);
+    e->value_type = value_type;
     e->defer_body = NULL;
     e->is_defer = false;
 }
@@ -716,6 +1139,15 @@ static void emit_cleanup_entry(Lower *l, const DropEntry *d) {
         }
         return;
     }
+    if (d->flag_slot == UINT32_MAX) {
+        (void)emit(l, BC_LOAD, d->value_slot, 0);
+        if (d->value_type == TID_STR) {
+            (void)emit(l, BC_STR_RELEASE, 0, 0);
+        } else {
+            (void)emit(l, BC_CALL, d->drop_fn, 0);
+        }
+        return;
+    }
     (void)emit(l, BC_LOAD, d->flag_slot, 0);
     jfalse = emit(l, BC_JMP_IF_FALSE, 0, 0);
     emit_push_bool(l, false);
@@ -813,6 +1245,14 @@ static void lower_match_expr(Lower *l, Expr *e);
 static void emit_contract_clauses(Lower *l, ContractClause *clauses,
                                   size_t nclauses, ContractKind kind);
 
+/* Lower a call argument, retagging a `&mut` view passed as a shared one. */
+static void lower_arg(Lower *l, Expr *arg) {
+    lower_expr(l, arg);
+    if (arg->shared_view != 0) {
+        (void)emit(l, BC_CAST, arg->shared_view, 0);
+    }
+}
+
 static void lower_expr(Lower *l, Expr *e) {
     if (e == NULL) {
         lower_fail("missing expression during lowering");
@@ -874,6 +1314,9 @@ static void lower_expr(Lower *l, Expr *e) {
         }
         if (e->is_global) {
             (void)emit(l, BC_GLOBAL_LOAD, e->global_index, 0);
+            if (lower_has_copy_str(l, e->resolved_type)) {
+                lower_emit_retain(l, e->resolved_type);
+            }
             break;
         }
         (void)emit(l, BC_LOAD, e->local_slot, 0);
@@ -884,6 +1327,8 @@ static void lower_expr(Lower *l, Expr *e) {
                 emit_push_bool(l, false);
                 (void)emit(l, BC_STORE, flag, 0);
             }
+        } else if (!e->moved_out && lower_has_copy_str(l, e->resolved_type)) {
+            lower_emit_retain(l, e->resolved_type);
         }
         break;
     case EX_CALL: {
@@ -915,12 +1360,112 @@ static void lower_expr(Lower *l, Expr *e) {
                                           e->call_aux_type_id);
             }
         }
+        if (e->call_is_builtin && !e->call_is_indirect) {
+            BuiltinId bid = (BuiltinId)e->call_target;
+            if (bid == BI_STR_LEN || bid == BI_PRINT_STR ||
+                bid == BI_EPRINT_STR || bid == BI_FS_EXISTS) {
+                bool ow = false;
+                uint32_t tp = UINT32_MAX;
+                lower_expr_borrowed_str(l, e->u.call.args[0], &ow, &tp);
+                set_loc(l, e->u.call.callee.offset);
+                (void)emit(l, BC_CALL_BUILTIN, e->call_target, imm);
+                lower_release_temp_if_owned(l, ow, tp);
+                break;
+            }
+            if (bid == BI_STR_BYTE) {
+                bool ow = false;
+                uint32_t tp = UINT32_MAX;
+                lower_expr_borrowed_str(l, e->u.call.args[0], &ow, &tp);
+                lower_arg(l, e->u.call.args[1]);
+                set_loc(l, e->u.call.callee.offset);
+                (void)emit(l, BC_CALL_BUILTIN, e->call_target, imm);
+                lower_release_temp_if_owned(l, ow, tp);
+                break;
+            }
+            if (bid == BI_STR_SLICE) {
+                bool ow = false;
+                uint32_t tp = UINT32_MAX;
+                lower_expr_borrowed_str(l, e->u.call.args[0], &ow, &tp);
+                lower_arg(l, e->u.call.args[1]);
+                lower_arg(l, e->u.call.args[2]);
+                set_loc(l, e->u.call.callee.offset);
+                (void)emit(l, BC_CALL_BUILTIN, e->call_target, imm);
+                lower_release_temp_if_owned(l, ow, tp);
+                break;
+            }
+            if (bid == BI_STR_CONCAT || bid == BI_STR_EQ ||
+                bid == BI_FS_WRITE_FILE) {
+                bool ow0 = false, ow1 = false;
+                uint32_t tp0 = UINT32_MAX, tp1 = UINT32_MAX;
+                if (!lower_is_borrowed_str_expr(e->u.call.args[0]) ||
+                    !lower_is_borrowed_str_expr(e->u.call.args[1])) {
+                    lower_expr_borrowed_str(l, e->u.call.args[0], &ow0, &tp0);
+                    if (ow0) {
+                        (void)emit(l, BC_POP, 0, 0);
+                    } else {
+                        tp0 = lower_alloc_temp(l, TID_STR);
+                        (void)emit(l, BC_STORE, tp0, 0);
+                    }
+                    lower_expr_borrowed_str(l, e->u.call.args[1], &ow1, &tp1);
+                    if (ow1) {
+                        (void)emit(l, BC_POP, 0, 0);
+                    } else {
+                        tp1 = lower_alloc_temp(l, TID_STR);
+                        (void)emit(l, BC_STORE, tp1, 0);
+                    }
+                    (void)emit(l, BC_LOAD, tp0, 0);
+                    (void)emit(l, BC_LOAD, tp1, 0);
+                } else {
+                    lower_expr_borrowed_str(l, e->u.call.args[0], &ow0, &tp0);
+                    lower_expr_borrowed_str(l, e->u.call.args[1], &ow1, &tp1);
+                }
+                set_loc(l, e->u.call.callee.offset);
+                (void)emit(l, BC_CALL_BUILTIN, e->call_target, imm);
+                lower_release_temp_if_owned(l, ow1, tp1);
+                lower_release_temp_if_owned(l, ow0, tp0);
+                break;
+            }
+            if (bid == BI_FS_READ_FILE) {
+                bool ow = false;
+                uint32_t tp = UINT32_MAX;
+                uint32_t tref = lower_alloc_temp(
+                    l, e->u.call.args[1]->resolved_type);
+                uint32_t told = lower_alloc_temp(l, TID_STR);
+                uint32_t tok = lower_alloc_temp(l, TID_BOOL);
+                uint32_t jskip;
+                lower_expr_borrowed_str(l, e->u.call.args[0], &ow, &tp);
+                if (ow) {
+                    (void)emit(l, BC_POP, 0, 0);
+                } else {
+                    tp = lower_alloc_temp(l, TID_STR);
+                    (void)emit(l, BC_STORE, tp, 0);
+                }
+                lower_arg(l, e->u.call.args[1]);
+                (void)emit(l, BC_STORE, tref, 0);
+                (void)emit(l, BC_LOAD, tref, 0);
+                (void)emit(l, BC_DEREF_LOAD, 0, 0);
+                (void)emit(l, BC_STORE, told, 0);
+                (void)emit(l, BC_LOAD, tp, 0);
+                (void)emit(l, BC_LOAD, tref, 0);
+                set_loc(l, e->u.call.callee.offset);
+                (void)emit(l, BC_CALL_BUILTIN, e->call_target, imm);
+                (void)emit(l, BC_STORE, tok, 0);
+                (void)emit(l, BC_LOAD, tok, 0);
+                jskip = emit(l, BC_JMP_IF_FALSE, 0, 0);
+                (void)emit(l, BC_LOAD, told, 0);
+                (void)emit(l, BC_STR_RELEASE, 0, 0);
+                patch(l, jskip, l->code.len);
+                lower_release_temp_if_owned(l, ow, tp);
+                (void)emit(l, BC_LOAD, tok, 0);
+                break;
+            }
+        }
         nlower = e->u.call.nargs - (skips_order ? 1u : 0u);
         if (e->call_is_indirect && e->call_cb_type != 0) {
             (void)emit(l, BC_LOAD, e->call_cb_slot, 0);
         }
         for (i = 0; i < nlower; i++) {
-            lower_expr(l, e->u.call.args[i]);
+            lower_arg(l, e->u.call.args[i]);
         }
         set_loc(l, e->u.call.callee.offset);
         if (e->call_is_indirect && e->call_cb_type != 0) {
@@ -933,7 +1478,13 @@ static void lower_expr(Lower *l, Expr *e) {
         } else if (e->call_is_builtin &&
             (e->call_target == (uint32_t)BI_SLOT_LOAD ||
              e->call_target == (uint32_t)BI_SLOT_STORE)) {
-            if (e->call_target == (uint32_t)BI_SLOT_LOAD) {
+            if (e->call_target == (uint32_t)BI_SLOT_LOAD &&
+                lower_type_is_ref(l, e->resolved_type)) {
+                (void)emit(l, BC_SLOT_REF, e->call_type_id,
+                           lower_type_kind(l, e->resolved_type) == TY_REF_MUT
+                               ? 1u
+                               : 0u);
+            } else if (e->call_target == (uint32_t)BI_SLOT_LOAD) {
                 (void)emit(l, BC_SLOT_LOAD, e->call_type_id, 0);
             } else {
                 (void)emit(l, BC_SLOT_STORE, e->call_type_id, 0);
@@ -942,9 +1493,37 @@ static void lower_expr(Lower *l, Expr *e) {
                    e->call_target == (uint32_t)BI_SLOT_GET_OPT) {
             (void)emit(l, BC_SLOT_GET_OPT, e->call_type_id,
                        e->call_aux_type_id);
+            if (lower_has_copy_str(l, (TypeId)e->call_type_id)) {
+                uint32_t topt = lower_alloc_temp(l, e->resolved_type);
+                uint32_t jnone;
+                (void)emit(l, BC_STORE, topt, 0);
+                (void)emit(l, BC_LOAD, topt, 0);
+                (void)emit(l, BC_ENUM_TAG, (uint32_t)e->resolved_type, 0);
+                (void)emit(l, BC_PUSH_U32, 0, 1u);
+                (void)emit(l, BC_EQ_U32, 0, 0);
+                jnone = emit(l, BC_JMP_IF_FALSE, 0, 0);
+                (void)emit(l, BC_LOAD, topt, 0);
+                (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)e->resolved_type, 1u);
+                lower_emit_retain(l, (TypeId)e->call_type_id);
+                (void)emit(l, BC_POP, 0, 0);
+                patch(l, jnone, l->code.len);
+                (void)emit(l, BC_LOAD, topt, 0);
+            }
         } else if (e->call_is_builtin &&
                    e->call_target == (uint32_t)BI_SLOT_TRY_PUSH) {
             (void)emit(l, BC_SLOT_TRY_PUSH, e->call_type_id, 0);
+        } else if (e->call_is_builtin &&
+                   e->call_target == (uint32_t)BI_BUF_RESERVE &&
+                   e->call_type_id != (uint32_t)TID_VOID) {
+            (void)emit(l, BC_SLOT_RESERVE, e->call_type_id, 0);
+        } else if (e->call_is_builtin &&
+                   e->call_target == (uint32_t)BI_BUF_FREE &&
+                   e->call_type_id != (uint32_t)TID_VOID) {
+            if (e->u.call.nargs == 1u) {
+                (void)emit(l, BC_CALL_BUILTIN, e->call_target, 1);
+            } else {
+                lower_slot_destroy(l, e);
+            }
         } else if (e->call_is_builtin) {
             (void)emit(l, BC_CALL_BUILTIN, e->call_target, imm);
             if (e->call_target == (uint32_t)BI_JOIN ||
@@ -966,15 +1545,54 @@ static void lower_expr(Lower *l, Expr *e) {
     case EX_FIELD: {
         TypeId base_ty = e->u.field.base->resolved_type;
         TypeId struct_id;
-        lower_expr(l, e->u.field.base);
-        set_loc(l, e->u.field.field.offset);
-        if (lower_type_is_ref(l, base_ty)) {
-            (void)emit(l, BC_DEREF_LOAD, 0, 0);
-            struct_id = lower_ref_inner(l, base_ty);
+        Expr *bexpr = e->u.field.base;
+        bool is_ref = lower_type_is_ref(l, base_ty);
+        bool is_local_var;
+        while (bexpr != NULL && bexpr->kind == EX_GROUP) {
+            bexpr = bexpr->u.group.inner;
+        }
+        is_local_var = (!is_ref && bexpr != NULL && bexpr->kind == EX_VAR &&
+                        !bexpr->is_global);
+        struct_id = is_ref ? lower_ref_inner(l, base_ty) : base_ty;
+        if (!is_ref && !is_local_var &&
+            lower_has_copy_str(l, struct_id)) {
+            uint32_t tbase = lower_alloc_temp(l, struct_id);
+            uint32_t tres = lower_alloc_temp(l, e->resolved_type);
+            lower_expr(l, e->u.field.base);
+            (void)emit(l, BC_STORE, tbase, 0);
+            set_loc(l, e->u.field.field.offset);
+            (void)emit(l, BC_LOAD, tbase, 0);
+            (void)emit(l, BC_FIELD_GET, (uint32_t)struct_id, e->field_index);
+            if (lower_has_copy_str(l, e->resolved_type)) {
+                lower_emit_retain(l, e->resolved_type);
+            }
+            (void)emit(l, BC_STORE, tres, 0);
+            (void)emit(l, BC_LOAD, tbase, 0);
+            lower_emit_cleanup_value(l, struct_id);
+            (void)emit(l, BC_LOAD, tres, 0);
+            break;
+        }
+        if (is_local_var) {
+            set_loc(l, e->u.field.field.offset);
+            (void)emit(l, BC_LOAD, bexpr->local_slot, 0);
         } else {
-            struct_id = base_ty;
+            lower_expr(l, e->u.field.base);
+            set_loc(l, e->u.field.field.offset);
+            if (is_ref) {
+                (void)emit(l, BC_DEREF_LOAD, 0, 0);
+            }
         }
         (void)emit(l, BC_FIELD_GET, (uint32_t)struct_id, e->field_index);
+        if (e->moved_box) {
+            if (is_local_var) {
+                (void)emit(l, BC_ZERO, (uint32_t)e->resolved_type, 0);
+                (void)emit(l, BC_FIELD_SET_LOCAL, (uint32_t)struct_id,
+                           ((uint64_t)e->field_index << 32) |
+                               (uint64_t)bexpr->local_slot);
+            }
+        } else if (lower_has_copy_str(l, e->resolved_type)) {
+            lower_emit_retain(l, e->resolved_type);
+        }
         break;
     }
     case EX_BORROW: {
@@ -1001,6 +1619,11 @@ static void lower_expr(Lower *l, Expr *e) {
             set_loc(l, e->u.borrow.amp_offset);
             (void)emit(l, BC_MAKE_SLICE, (uint32_t)e->resolved_type,
                        (uint64_t)op->local_slot);
+            break;
+        }
+        if (op->kind == EX_FIELD) {
+            lower_field_ref(l, op, e->u.borrow.is_mut ? 1u : 0u,
+                            e->u.borrow.amp_offset);
             break;
         }
         if (op->kind != EX_VAR) {
@@ -1090,7 +1713,7 @@ static void lower_expr(Lower *l, Expr *e) {
         size_t i;
         lower_expr(l, e->u.method_call.receiver);
         for (i = 0; i < e->u.method_call.nargs; i++) {
-            lower_expr(l, e->u.method_call.args[i]);
+            lower_arg(l, e->u.method_call.args[i]);
         }
         set_loc(l, e->u.method_call.method_offset);
         (void)emit(l, BC_CALL, e->call_target, 0);
@@ -1101,6 +1724,9 @@ static void lower_expr(Lower *l, Expr *e) {
             lower_expr(l, e->u.unary.operand);
             set_loc(l, e->u.unary.op_offset);
             (void)emit(l, BC_DEREF_LOAD, 0, 0);
+            if (lower_has_copy_str(l, e->resolved_type)) {
+                lower_emit_retain(l, e->resolved_type);
+            }
         } else if (e->u.unary.op == UNARY_NEG) {
             lower_expr(l, e->u.unary.operand);
             set_loc(l, e->u.unary.op_offset);
@@ -1186,6 +1812,43 @@ static void lower_expr(Lower *l, Expr *e) {
             if ((size_t)acc_ty >= l->prog->ntypes) {
                 lower_fail("expression chain operand has no resolved type");
             }
+            if (acc_ty == TID_STR && count == 1u) {
+                BinOp op = e->u.chain.ops[0].op;
+                bool ow0 = false, ow1 = false;
+                uint32_t tp0 = UINT32_MAX, tp1 = UINT32_MAX;
+                if (!lower_is_borrowed_str_expr(first) ||
+                    !lower_is_borrowed_str_expr(e->u.chain.rest[0])) {
+                    lower_expr_borrowed_str(l, first, &ow0, &tp0);
+                    if (ow0) {
+                        (void)emit(l, BC_POP, 0, 0);
+                    } else {
+                        tp0 = lower_alloc_temp(l, TID_STR);
+                        (void)emit(l, BC_STORE, tp0, 0);
+                    }
+                    lower_expr_borrowed_str(l, e->u.chain.rest[0], &ow1, &tp1);
+                    if (ow1) {
+                        (void)emit(l, BC_POP, 0, 0);
+                    } else {
+                        tp1 = lower_alloc_temp(l, TID_STR);
+                        (void)emit(l, BC_STORE, tp1, 0);
+                    }
+                    (void)emit(l, BC_LOAD, tp0, 0);
+                    (void)emit(l, BC_LOAD, tp1, 0);
+                } else {
+                    lower_expr_borrowed_str(l, first, &ow0, &tp0);
+                    lower_expr_borrowed_str(l, e->u.chain.rest[0], &ow1, &tp1);
+                }
+                set_loc(l, e->u.chain.ops[0].offset);
+                if (op == BIN_LT || op == BIN_LE || op == BIN_GT ||
+                    op == BIN_GE) {
+                    (void)emit(l, rel_opcode(op, TID_STR), 0, 0);
+                } else {
+                    (void)emit(l, eq_opcode(op, TID_STR), 0, 0);
+                }
+                lower_release_temp_if_owned(l, ow1, tp1);
+                lower_release_temp_if_owned(l, ow0, tp0);
+                break;
+            }
             lower_expr(l, first);
             for (i = 0; i < count; i++) {
                 Expr *rhs = e->u.chain.rest[i];
@@ -1244,15 +1907,66 @@ static void lower_expr(Lower *l, Expr *e) {
         break;
     }
     case EX_INDEX:
-        lower_expr(l, e->u.index.base);
-        lower_expr(l, e->u.index.index);
-        set_loc(l, e->u.index.bracket_offset);
         if (e->index_is_str) {
+            bool ow = false;
+            uint32_t tp = UINT32_MAX;
+            lower_expr_borrowed_str(l, e->u.index.base, &ow, &tp);
+            lower_expr(l, e->u.index.index);
+            set_loc(l, e->u.index.bracket_offset);
             (void)emit(l, BC_STR_GET, 0, 0);
-        } else if (e->index_is_slice) {
+            lower_release_temp_if_owned(l, ow, tp);
+            break;
+        }
+        if (e->index_is_slice) {
+            lower_expr(l, e->u.index.base);
+            lower_expr(l, e->u.index.index);
+            set_loc(l, e->u.index.bracket_offset);
             (void)emit(l, BC_SLICE_GET, 0, 0);
-        } else {
+            if (lower_has_copy_str(l, e->resolved_type)) {
+                lower_emit_retain(l, e->resolved_type);
+            }
+            break;
+        }
+        {
+            Expr *bexpr = e->u.index.base;
+            bool is_local_var;
+            while (bexpr != NULL && bexpr->kind == EX_GROUP) {
+                bexpr = bexpr->u.group.inner;
+            }
+            is_local_var = (bexpr != NULL && bexpr->kind == EX_VAR &&
+                            !bexpr->is_global);
+            if (!is_local_var &&
+                lower_has_copy_str(l, (TypeId)e->array_type)) {
+                uint32_t tbase = lower_alloc_temp(l, (TypeId)e->array_type);
+                uint32_t tres = lower_alloc_temp(l, e->resolved_type);
+                lower_expr(l, e->u.index.base);
+                (void)emit(l, BC_STORE, tbase, 0);
+                (void)emit(l, BC_LOAD, tbase, 0);
+                lower_expr(l, e->u.index.index);
+                set_loc(l, e->u.index.bracket_offset);
+                (void)emit(l, BC_ARRAY_GET, e->array_type, 0);
+                if (lower_has_copy_str(l, e->resolved_type)) {
+                    lower_emit_retain(l, e->resolved_type);
+                }
+                (void)emit(l, BC_STORE, tres, 0);
+                (void)emit(l, BC_LOAD, tbase, 0);
+                lower_emit_cleanup_value(l, (TypeId)e->array_type);
+                (void)emit(l, BC_LOAD, tres, 0);
+                break;
+            }
+            if (is_local_var) {
+                (void)emit(l, BC_LOAD, bexpr->local_slot, 0);
+                lower_expr(l, e->u.index.index);
+                set_loc(l, e->u.index.bracket_offset);
+            } else {
+                lower_expr(l, e->u.index.base);
+                lower_expr(l, e->u.index.index);
+                set_loc(l, e->u.index.bracket_offset);
+            }
             (void)emit(l, BC_ARRAY_GET, e->array_type, 0);
+            if (lower_has_copy_str(l, e->resolved_type)) {
+                lower_emit_retain(l, e->resolved_type);
+            }
         }
         break;
     case EX_SLICE:
@@ -1320,8 +2034,12 @@ static void lower_expr(Lower *l, Expr *e) {
         }
         {
             bool have = false;
+            bool acc_owned = false;
+            uint32_t acc_temp = UINT32_MAX;
             for (i = 0; i < e->u.interp.nparts; i++) {
                 InterpPart *part = &e->u.interp.parts[i];
+                bool part_owned = false;
+                uint32_t part_temp = UINT32_MAX;
                 if (!part->is_expr) {
                     uint32_t idx;
                     if (part->len == 0) {
@@ -1330,25 +2048,60 @@ static void lower_expr(Lower *l, Expr *e) {
                     idx = add_string(l, part->data, part->len);
                     set_loc(l, e->span.offset);
                     (void)emit(l, BC_PUSH_STR, idx, 0);
+                    part_owned = false;
                 } else {
                     Expr *pe = part->expr;
-                    lower_expr(l, pe);
                     if (pe->resolved_type != TID_STR || part->fmt.present) {
+                        lower_expr(l, pe);
                         set_loc(l, e->span.offset);
                         (void)emit(l, BC_STR_FROM,
                                    (uint32_t)pe->resolved_type,
                                    part->fmt.present
                                        ? fmt_spec_pack(&part->fmt)
                                        : 0u);
+                        part_owned = true;
+                    } else {
+                        lower_expr_borrowed_str(l, pe, &part_owned,
+                                                &part_temp);
                     }
                 }
-                if (have) {
+                if (!have) {
+                    have = true;
+                    acc_owned = part_owned;
+                    acc_temp = part_temp;
+                    if (acc_owned && acc_temp == UINT32_MAX) {
+                        acc_temp = lower_alloc_temp(l, TID_STR);
+                        (void)emit(l, BC_STORE, acc_temp, 0);
+                        (void)emit(l, BC_LOAD, acc_temp, 0);
+                    }
+                } else {
+                    uint32_t t_acc = acc_temp;
+                    uint32_t t_part = part_temp;
+                    if (t_part == UINT32_MAX) {
+                        t_part = lower_alloc_temp(l, TID_STR);
+                        (void)emit(l, BC_STORE, t_part, 0);
+                    } else {
+                        (void)emit(l, BC_POP, 0, 0);
+                    }
+                    if (t_acc == UINT32_MAX) {
+                        t_acc = lower_alloc_temp(l, TID_STR);
+                        (void)emit(l, BC_STORE, t_acc, 0);
+                    } else {
+                        (void)emit(l, BC_POP, 0, 0);
+                    }
+                    (void)emit(l, BC_LOAD, t_acc, 0);
+                    (void)emit(l, BC_LOAD, t_part, 0);
                     set_loc(l, e->span.offset);
                     (void)emit(l, BC_CALL_BUILTIN,
                                (uint32_t)BI_STR_CONCAT, 0);
-                } else {
-                    have = true;
+                    lower_release_temp_if_owned(l, part_owned, t_part);
+                    lower_release_temp_if_owned(l, acc_owned, t_acc);
+                    acc_owned = true;
+                    acc_temp = UINT32_MAX;
                 }
+            }
+            if (have && !acc_owned) {
+                (void)emit(l, BC_STR_RETAIN, 0, 0);
             }
         }
         break;
@@ -1383,6 +2136,17 @@ static void lower_expr(Lower *l, Expr *e) {
             (void)emit(l, BC_ENUM_NEW, (uint32_t)ret_ty,
                        ((uint64_t)1u << 32) | (uint64_t)e->try_err_variant);
         } else {
+            const EnumDecl *ed = l->prog->types[en_ty].en;
+            if (ed != NULL && e->try_err_variant < ed->nvariants &&
+                ed->variants[e->try_err_variant].npayload > 0 &&
+                lower_type_needs_cleanup(
+                    l, ed->variants[e->try_err_variant].payload[0].resolved)) {
+                (void)emit(l, BC_LOAD, temp, 0);
+                (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)en_ty,
+                           e->try_err_variant);
+                lower_emit_cleanup_value(
+                    l, ed->variants[e->try_err_variant].payload[0].resolved);
+            }
             (void)emit(l, BC_ENUM_NEW, (uint32_t)ret_ty,
                        (uint64_t)e->try_err_variant);
         }
@@ -1622,7 +2386,6 @@ static void lower_drop_field_assign(Lower *l, Stmt *st) {
     Expr *base = target->u.field.base;
     TypeId base_ty = base->resolved_type;
     TypeId struct_id = base_ty;
-    uint32_t dfn = lower_drop_fn_index(l, target->resolved_type);
     uint32_t rhs_slot = st->u.assign.temp_slot;
     uint32_t ref_slot = st->u.assign.temp_slot2;
     uint32_t btemp = st->u.assign.base_temp_slot;
@@ -1648,7 +2411,7 @@ static void lower_drop_field_assign(Lower *l, Stmt *st) {
         (void)emit(l, BC_LOAD, base->local_slot, 0);
     }
     (void)emit(l, BC_FIELD_GET, (uint32_t)struct_id, target->field_index);
-    (void)emit(l, BC_CALL, dfn, 0);
+    lower_emit_cleanup_value(l, target->resolved_type);
     if (is_ref) {
         (void)emit(l, BC_LOAD, ref_slot, 0);
         (void)emit(l, BC_LOAD, rhs_slot, 0);
@@ -1679,13 +2442,13 @@ static void lower_assign(Lower *l, Stmt *st) {
     if (target->kind == EX_VAR) {
         uint32_t slot = target->local_slot;
         uint32_t flag = UINT32_MAX;
-        uint32_t dfn = lower_drop_fn_index(l, target->resolved_type);
         if (target->is_global) {
-            if (dfn != UINT32_MAX && st->u.assign.temp_slot != UINT32_MAX) {
+            if (lower_type_needs_cleanup(l, target->resolved_type) &&
+                st->u.assign.temp_slot != UINT32_MAX) {
                 lower_expr(l, st->u.assign.value);
                 (void)emit(l, BC_STORE, st->u.assign.temp_slot, 0);
                 (void)emit(l, BC_GLOBAL_LOAD, target->global_index, 0);
-                (void)emit(l, BC_CALL, dfn, 0);
+                lower_emit_cleanup_value(l, target->resolved_type);
                 (void)emit(l, BC_LOAD, st->u.assign.temp_slot, 0);
                 (void)emit(l, BC_GLOBAL_STORE, target->global_index, 0);
                 return;
@@ -1698,7 +2461,8 @@ static void lower_assign(Lower *l, Stmt *st) {
             flag = l->slot_flag[slot];
         }
         lower_expr(l, st->u.assign.value);
-        if (flag != UINT32_MAX && dfn != UINT32_MAX) {
+        if (flag != UINT32_MAX &&
+            lower_type_needs_cleanup(l, target->resolved_type)) {
             uint32_t jfalse;
             uint32_t end_label;
             (void)emit(l, BC_LOAD, flag, 0);
@@ -1706,12 +2470,19 @@ static void lower_assign(Lower *l, Stmt *st) {
             emit_push_bool(l, false);
             (void)emit(l, BC_STORE, flag, 0);
             (void)emit(l, BC_LOAD, slot, 0);
-            (void)emit(l, BC_CALL, dfn, 0);
+            lower_emit_cleanup_value(l, target->resolved_type);
             end_label = (uint32_t)l->code.len;
             patch(l, jfalse, end_label);
             (void)emit(l, BC_STORE, slot, 0);
             emit_push_bool(l, true);
             (void)emit(l, BC_STORE, flag, 0);
+        } else if (lower_has_copy_str(l, target->resolved_type)) {
+            uint32_t trhs = lower_alloc_temp(l, target->resolved_type);
+            (void)emit(l, BC_STORE, trhs, 0);
+            (void)emit(l, BC_LOAD, slot, 0);
+            lower_emit_cleanup_value(l, target->resolved_type);
+            (void)emit(l, BC_LOAD, trhs, 0);
+            (void)emit(l, BC_STORE, slot, 0);
         } else {
             (void)emit(l, BC_STORE, slot, 0);
         }
@@ -1719,7 +2490,7 @@ static void lower_assign(Lower *l, Stmt *st) {
         Expr *base = target->u.field.base;
         TypeId base_ty = base->resolved_type;
         TypeId struct_id;
-        if (lower_drop_fn_index(l, target->resolved_type) != UINT32_MAX) {
+        if (lower_type_needs_cleanup(l, target->resolved_type)) {
             lower_drop_field_assign(l, st);
             return;
         }
@@ -1755,15 +2526,37 @@ static void lower_assign(Lower *l, Stmt *st) {
         }
     } else if (target->kind == EX_INDEX) {
         Expr *base = target->u.index.base;
+        bool elem_clean = lower_type_needs_cleanup(l, target->resolved_type);
         if (base->kind != EX_VAR) {
             lower_fail("array index assignment base is not a variable");
         }
         if (target->index_is_slice) {
-            lower_expr(l, base);
-            lower_expr(l, target->u.index.index);
-            lower_expr(l, st->u.assign.value);
-            set_loc(l, target->u.index.bracket_offset);
-            (void)emit(l, BC_SLICE_SET, 0, 0);
+            if (elem_clean) {
+                uint32_t tbase = lower_alloc_temp(l, base->resolved_type);
+                uint32_t tidx = lower_alloc_temp(l, TID_I64);
+                uint32_t trhs = lower_alloc_temp(l, target->resolved_type);
+                lower_expr(l, base);
+                (void)emit(l, BC_STORE, tbase, 0);
+                lower_expr(l, target->u.index.index);
+                (void)emit(l, BC_STORE, tidx, 0);
+                lower_expr(l, st->u.assign.value);
+                (void)emit(l, BC_STORE, trhs, 0);
+                (void)emit(l, BC_LOAD, tbase, 0);
+                (void)emit(l, BC_LOAD, tidx, 0);
+                set_loc(l, target->u.index.bracket_offset);
+                (void)emit(l, BC_SLICE_GET, 0, 0);
+                lower_emit_cleanup_value(l, target->resolved_type);
+                (void)emit(l, BC_LOAD, tbase, 0);
+                (void)emit(l, BC_LOAD, tidx, 0);
+                (void)emit(l, BC_LOAD, trhs, 0);
+                (void)emit(l, BC_SLICE_SET, 0, 0);
+            } else {
+                lower_expr(l, base);
+                lower_expr(l, target->u.index.index);
+                lower_expr(l, st->u.assign.value);
+                set_loc(l, target->u.index.bracket_offset);
+                (void)emit(l, BC_SLICE_SET, 0, 0);
+            }
         } else if (base->is_global) {
             uint32_t btemp = st->u.assign.base_temp_slot;
             if (btemp == UINT32_MAX) {
@@ -1771,23 +2564,54 @@ static void lower_assign(Lower *l, Stmt *st) {
             }
             (void)emit(l, BC_GLOBAL_LOAD, base->global_index, 0);
             (void)emit(l, BC_STORE, btemp, 0);
-            lower_expr(l, target->u.index.index);
-            lower_expr(l, st->u.assign.value);
+            if (elem_clean) {
+                uint32_t tidx = lower_alloc_temp(l, TID_I64);
+                uint32_t trhs = lower_alloc_temp(l, target->resolved_type);
+                lower_expr(l, target->u.index.index);
+                (void)emit(l, BC_STORE, tidx, 0);
+                lower_expr(l, st->u.assign.value);
+                (void)emit(l, BC_STORE, trhs, 0);
+                (void)emit(l, BC_LOAD, btemp, 0);
+                (void)emit(l, BC_LOAD, tidx, 0);
+                set_loc(l, target->u.index.bracket_offset);
+                (void)emit(l, BC_ARRAY_GET, target->array_type, 0);
+                lower_emit_cleanup_value(l, target->resolved_type);
+                (void)emit(l, BC_LOAD, tidx, 0);
+                (void)emit(l, BC_LOAD, trhs, 0);
+            } else {
+                lower_expr(l, target->u.index.index);
+                lower_expr(l, st->u.assign.value);
+            }
             (void)emit(l, BC_ARRAY_SET_LOCAL, target->array_type,
                        (uint64_t)btemp);
             (void)emit(l, BC_LOAD, btemp, 0);
             (void)emit(l, BC_GLOBAL_STORE, base->global_index, 0);
         } else {
-            lower_expr(l, target->u.index.index);
-            lower_expr(l, st->u.assign.value);
+            if (elem_clean) {
+                uint32_t tidx = lower_alloc_temp(l, TID_I64);
+                uint32_t trhs = lower_alloc_temp(l, target->resolved_type);
+                lower_expr(l, target->u.index.index);
+                (void)emit(l, BC_STORE, tidx, 0);
+                lower_expr(l, st->u.assign.value);
+                (void)emit(l, BC_STORE, trhs, 0);
+                (void)emit(l, BC_LOAD, base->local_slot, 0);
+                (void)emit(l, BC_LOAD, tidx, 0);
+                set_loc(l, target->u.index.bracket_offset);
+                (void)emit(l, BC_ARRAY_GET, target->array_type, 0);
+                lower_emit_cleanup_value(l, target->resolved_type);
+                (void)emit(l, BC_LOAD, tidx, 0);
+                (void)emit(l, BC_LOAD, trhs, 0);
+            } else {
+                lower_expr(l, target->u.index.index);
+                lower_expr(l, st->u.assign.value);
+            }
             (void)emit(l, BC_ARRAY_SET_LOCAL, target->array_type,
                        (uint64_t)base->local_slot);
         }
     } else if (target->kind == EX_UNARY &&
                target->u.unary.op == UNARY_DEREF) {
         TypeId tty = target->resolved_type;
-        uint32_t dfn = lower_drop_fn_index(l, tty);
-        if (dfn != UINT32_MAX) {
+        if (lower_type_needs_cleanup(l, tty)) {
             uint32_t rhs_slot = st->u.assign.temp_slot;
             uint32_t ref_slot = st->u.assign.temp_slot2;
             if (rhs_slot == UINT32_MAX || ref_slot == UINT32_MAX) {
@@ -1799,7 +2623,7 @@ static void lower_assign(Lower *l, Stmt *st) {
             (void)emit(l, BC_STORE, rhs_slot, 0);
             (void)emit(l, BC_LOAD, ref_slot, 0);
             (void)emit(l, BC_DEREF_LOAD, 0, 0);
-            (void)emit(l, BC_CALL, dfn, 0);
+            lower_emit_cleanup_value(l, tty);
             (void)emit(l, BC_LOAD, ref_slot, 0);
             (void)emit(l, BC_LOAD, rhs_slot, 0);
             (void)emit(l, BC_DEREF_STORE, 0, 0);
@@ -1846,11 +2670,55 @@ static void lower_match_bindings(Lower *l, MatchArm *arm, uint32_t slot,
         return;
     }
     for (bi = 0; bi < arm->nbinds; bi++) {
+        uint32_t bslot = arm->bind_slots[bi];
+        uint32_t bflag = arm->bind_flag_slots != NULL
+                             ? arm->bind_flag_slots[bi]
+                             : UINT32_MAX;
+        TypeId bty = l->cur_fn->local_types[bslot];
         (void)emit(l, BC_LOAD, slot, 0);
         (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)scr_ty,
                    ((uint64_t)bi << 32) |
                        (uint64_t)arm->variant_index);
-        (void)emit(l, BC_STORE, arm->bind_slots[bi], 0);
+        if (bflag == UINT32_MAX && lower_has_copy_str(l, bty)) {
+            lower_emit_retain(l, bty);
+        }
+        (void)emit(l, BC_STORE, bslot, 0);
+    }
+}
+
+static void lower_match_register_copy_bindings(Lower *l,
+                                               const MatchArm *arm) {
+    size_t bi;
+    if (arm->pat_kind != PAT_ENUM) {
+        return;
+    }
+    for (bi = 0; bi < arm->nbinds; bi++) {
+        uint32_t bslot = arm->bind_slots[bi];
+        uint32_t bflag = arm->bind_flag_slots != NULL
+                             ? arm->bind_flag_slots[bi]
+                             : UINT32_MAX;
+        TypeId bty = l->cur_fn->local_types[bslot];
+        if (bflag == UINT32_MAX && lower_has_copy_str(l, bty)) {
+            drop_add_uncond(l, bslot, bty);
+        }
+    }
+}
+
+static void lower_match_release_copy_bindings(Lower *l, const MatchArm *arm) {
+    size_t bi;
+    if (arm->pat_kind != PAT_ENUM) {
+        return;
+    }
+    for (bi = arm->nbinds; bi > 0; bi--) {
+        uint32_t bslot = arm->bind_slots[bi - 1u];
+        uint32_t bflag = arm->bind_flag_slots != NULL
+                             ? arm->bind_flag_slots[bi - 1u]
+                             : UINT32_MAX;
+        TypeId bty = l->cur_fn->local_types[bslot];
+        if (bflag == UINT32_MAX && lower_has_copy_str(l, bty)) {
+            (void)emit(l, BC_LOAD, bslot, 0);
+            lower_emit_cleanup_value(l, bty);
+        }
     }
 }
 
@@ -1868,7 +2736,8 @@ static void lower_match_own(Lower *l, uint32_t slot, uint32_t flag,
 }
 
 /* Once an arm is selected its drop-managed bindings become the owners. */
-static void lower_match_take(Lower *l, const MatchArm *arm, uint32_t flag) {
+static void lower_match_take(Lower *l, const MatchArm *arm, uint32_t slot,
+                             uint32_t flag, TypeId scr_ty) {
     bool taken = false;
     size_t bi;
     if (flag == UINT32_MAX || arm->pat_kind != PAT_ENUM) {
@@ -1895,6 +2764,29 @@ static void lower_match_take(Lower *l, const MatchArm *arm, uint32_t flag) {
         (void)emit(l, BC_STORE, bflag, 0);
         drop_add(l, bslot, bflag, dfn);
     }
+    /* Free the outer box of a consumed recursive enum after extracting its
+     * payloads; drop any managed payload the arm ignored. */
+    if (taken && lower_type_is_recursive(l, scr_ty)) {
+        const EnumDecl *ed = l->prog->types[scr_ty].en;
+        const VariantDecl *vd = &ed->variants[arm->variant_index];
+        size_t pi;
+        for (pi = 0; pi < vd->npayload; pi++) {
+            uint32_t dfn;
+            if (pi < arm->nbinds && arm->bind_flag_slots[pi] != UINT32_MAX) {
+                continue;
+            }
+            dfn = lower_drop_fn_index(l, vd->payload[pi].resolved);
+            if (dfn == UINT32_MAX) {
+                continue;
+            }
+            (void)emit(l, BC_LOAD, slot, 0);
+            (void)emit(l, BC_ENUM_PAYLOAD, (uint32_t)scr_ty,
+                       ((uint64_t)pi << 32) | (uint64_t)arm->variant_index);
+            (void)emit(l, BC_CALL, dfn, 0);
+        }
+        (void)emit(l, BC_LOAD, slot, 0);
+        (void)emit(l, BC_BOX_FREE, (uint32_t)scr_ty, 0);
+    }
 }
 
 static void lower_match(Lower *l, Stmt *st) {
@@ -1916,6 +2808,9 @@ static void lower_match(Lower *l, Stmt *st) {
     drop_scope_push(l);
     if (flag != UINT32_MAX) {
         lower_match_own(l, slot, flag, scr_ty);
+    } else if (st->u.match_s.scrutinee_is_temp &&
+               lower_has_copy_str(l, scr_ty)) {
+        drop_add_uncond(l, slot, scr_ty);
     }
     end_jumps = (uint32_t *)malloc(narms * sizeof(uint32_t));
     if (end_jumps == NULL) {
@@ -1925,15 +2820,23 @@ static void lower_match(Lower *l, Stmt *st) {
         MatchArm *arm = &st->u.match_s.arms[ai];
         uint32_t jpat;
         uint32_t jguard = UINT32_MAX;
+        uint32_t jguard_skip = UINT32_MAX;
         uint32_t next_label;
         jpat = lower_match_test(l, arm, slot, scr_ty);
         lower_match_bindings(l, arm, slot, scr_ty);
         if (arm->guard != NULL) {
+            uint32_t jgok;
             lower_expr(l, arm->guard);
             jguard = emit(l, BC_JMP_IF_FALSE, 0, 0);
+            jgok = emit(l, BC_JMP, 0, 0);
+            patch(l, jguard, l->code.len);
+            lower_match_release_copy_bindings(l, arm);
+            jguard_skip = emit(l, BC_JMP, 0, 0);
+            patch(l, jgok, l->code.len);
         }
         drop_scope_push(l);
-        lower_match_take(l, arm, flag);
+        lower_match_register_copy_bindings(l, arm);
+        lower_match_take(l, arm, slot, flag, scr_ty);
         lower_stmt(l, arm->body);
         drop_scope_pop(l);
         end_jumps[end_count++] = emit(l, BC_JMP, 0, 0);
@@ -1941,8 +2844,8 @@ static void lower_match(Lower *l, Stmt *st) {
         if (jpat != UINT32_MAX) {
             patch(l, jpat, next_label);
         }
-        if (jguard != UINT32_MAX) {
-            patch(l, jguard, next_label);
+        if (jguard_skip != UINT32_MAX) {
+            patch(l, jguard_skip, next_label);
         }
     }
     end_label = l->code.len;
@@ -1972,6 +2875,9 @@ static void lower_match_expr(Lower *l, Expr *e) {
     drop_scope_push(l);
     if (flag != UINT32_MAX) {
         lower_match_own(l, slot, flag, scr_ty);
+    } else if (e->u.match_e.scrutinee_is_temp &&
+               lower_has_copy_str(l, scr_ty)) {
+        drop_add_uncond(l, slot, scr_ty);
     }
     end_jumps = (uint32_t *)malloc(narms * sizeof(uint32_t));
     if (end_jumps == NULL) {
@@ -1981,15 +2887,23 @@ static void lower_match_expr(Lower *l, Expr *e) {
         MatchArm *arm = &e->u.match_e.arms[ai];
         uint32_t jpat;
         uint32_t jguard = UINT32_MAX;
+        uint32_t jguard_skip = UINT32_MAX;
         uint32_t next_label;
         jpat = lower_match_test(l, arm, slot, scr_ty);
         lower_match_bindings(l, arm, slot, scr_ty);
         if (arm->guard != NULL) {
+            uint32_t jgok;
             lower_expr(l, arm->guard);
             jguard = emit(l, BC_JMP_IF_FALSE, 0, 0);
+            jgok = emit(l, BC_JMP, 0, 0);
+            patch(l, jguard, l->code.len);
+            lower_match_release_copy_bindings(l, arm);
+            jguard_skip = emit(l, BC_JMP, 0, 0);
+            patch(l, jgok, l->code.len);
         }
         drop_scope_push(l);
-        lower_match_take(l, arm, flag);
+        lower_match_register_copy_bindings(l, arm);
+        lower_match_take(l, arm, slot, flag, scr_ty);
         lower_expr(l, arm->value);
         drop_scope_pop(l);
         end_jumps[end_count++] = emit(l, BC_JMP, 0, 0);
@@ -1997,8 +2911,8 @@ static void lower_match_expr(Lower *l, Expr *e) {
         if (jpat != UINT32_MAX) {
             patch(l, jpat, next_label);
         }
-        if (jguard != UINT32_MAX) {
-            patch(l, jguard, next_label);
+        if (jguard_skip != UINT32_MAX) {
+            patch(l, jguard_skip, next_label);
         }
     }
     (void)emit(l, BC_TRAP_INTERNAL, 0, 0);
@@ -2113,6 +3027,8 @@ static void lower_stmt(Lower *l, Stmt *st) {
             emit_push_bool(l, true);
             (void)emit(l, BC_STORE, flag, 0);
             drop_add(l, slot, flag, dfn);
+        } else if (lower_has_copy_str(l, st->u.local.type.resolved)) {
+            drop_add_uncond(l, slot, st->u.local.type.resolved);
         }
         break;
     }
@@ -2389,9 +3305,8 @@ static void lower_stmt(Lower *l, Stmt *st) {
             lower_fail("expression statement has no resolved type");
         }
         if (ety != TID_VOID) {
-            uint32_t dfn = lower_drop_fn_index(l, ety);
-            if (dfn != UINT32_MAX) {
-                (void)emit(l, BC_CALL, dfn, 0);
+            if (lower_type_needs_cleanup(l, ety)) {
+                lower_emit_cleanup_value(l, ety);
             } else {
                 (void)emit(l, BC_POP, 0, 0);
             }
@@ -2520,7 +3435,15 @@ static void lower_stmt(Lower *l, Stmt *st) {
         tf->jumps = NULL;
         tf->njumps = 0;
         tf->cap = 0;
-        lower_stmt(l, st->u.try_s.catch_body);
+        {
+            TypeId cty = l->cur_fn->local_types[st->u.try_s.catch_slot];
+            drop_scope_push(l);
+            if (lower_type_needs_cleanup(l, cty)) {
+                drop_add_uncond(l, st->u.try_s.catch_slot, cty);
+            }
+            lower_stmt(l, st->u.try_s.catch_body);
+            drop_scope_pop(l);
+        }
         patch(l, jend, l->code.len);
         break;
     }
@@ -2892,6 +3815,7 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
         free(mod);
         return false;
     }
+    bc_module_index_types(mod);
     if (!copy_globals(prog, mod, err)) {
         bc_module_destroy(mod);
         free(mod);
@@ -2998,7 +3922,7 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
             continue;
         }
         if (fd->body == NULL && !fd->is_init && !fd->is_fini &&
-            !fd->is_drop_glue) {
+            !fd->is_drop_glue && !fd->is_retain_glue) {
             bc_module_destroy(mod);
             free(mod);
             *err = "missing function body during lowering";
@@ -3064,10 +3988,13 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
                 l.slot_flag[si] = UINT32_MAX;
             }
         }
-        if (fd->is_init || fd->is_fini || fd->is_drop_glue) {
+        if (fd->is_init || fd->is_fini || fd->is_drop_glue ||
+            fd->is_retain_glue) {
             set_loc(&l, fd->name_offset);
             if (fd->is_drop_glue) {
                 lower_drop_glue(&l, fd->local_types[0]);
+            } else if (fd->is_retain_glue) {
+                lower_retain_glue(&l, fd->local_types[0]);
             } else if (fd->is_init) {
                 size_t oi;
                 for (oi = 0; oi < prog->ninit_order; oi++) {
@@ -3086,22 +4013,20 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
                 size_t oi = prog->ninit_order;
                 while (oi > 0) {
                     const GlobalDecl *gd;
-                    uint32_t dfn;
                     oi--;
                     gd = prog->globals[prog->init_order[oi]];
                     if (!gd->needs_fini) {
                         continue;
                     }
-                    dfn = lower_drop_fn_index(&l, gd->type_id);
-                    if (dfn == UINT32_MAX) {
+                    if (!lower_type_needs_cleanup(&l, gd->type_id)) {
                         lower_fail("missing global drop function during lowering");
                     }
                     set_loc(&l, gd->name_offset);
                     (void)emit(&l, BC_GLOBAL_LOAD, gd->index, 0);
-                    (void)emit(&l, BC_CALL, dfn, 0);
+                    lower_emit_cleanup_value(&l, gd->type_id);
                 }
             }
-            if (!fd->is_drop_glue) {
+            if (!fd->is_drop_glue && !fd->is_retain_glue) {
                 (void)emit(&l, BC_RETURN_VOID, 0, 0);
             }
             free(l.slot_flag);
@@ -3136,6 +4061,10 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
                 emit_push_bool(&l, true);
                 (void)emit(&l, BC_STORE, flag, 0);
                 drop_add(&l, (uint32_t)li, flag, dfn);
+            } else if (!fd->is_drop &&
+                       lower_has_copy_str(&l, fd->params[li].type.resolved)) {
+                drop_add_uncond(&l, (uint32_t)li,
+                                fd->params[li].type.resolved);
             }
         }
         set_loc(&l, fd->name_offset);
@@ -3143,8 +4072,15 @@ bool ir_lower_program(const Program *prog, const SourceFile *src,
             size_t oi;
             for (oi = 0; oi < fd->nparams; oi++) {
                 if (fd->old_slots[oi] != UINT32_MAX) {
+                    TypeId pt = fd->params[oi].type.resolved;
                     (void)emit(&l, BC_LOAD, (uint32_t)oi, 0);
-                    (void)emit(&l, BC_STORE, fd->old_slots[oi], 0);
+                    if (lower_has_copy_str(&l, pt)) {
+                        lower_emit_retain(&l, pt);
+                        (void)emit(&l, BC_STORE, fd->old_slots[oi], 0);
+                        drop_add_uncond(&l, fd->old_slots[oi], pt);
+                    } else {
+                        (void)emit(&l, BC_STORE, fd->old_slots[oi], 0);
+                    }
                 }
             }
         }

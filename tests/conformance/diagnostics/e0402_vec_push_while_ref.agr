@@ -1,0 +1,16 @@
+// test: growing a Vec while an element reference is live
+// expect-error: E0402
+// expect-error-span: 10:27-10:28
+import collections::vec;
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    match (vec_ref[str](&v, 0)) {
+        Option::Some(s) => {
+            vec_push[str](&mut v, "b");
+            print_str(*s);
+        }
+        Option::None => { }
+    }
+    return 0;
+}

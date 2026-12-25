@@ -1,0 +1,15 @@
+// test: an element reference stored in a struct keeps the Vec borrowed
+// expect-error: E0402
+// expect-error-span: 12:19-12:20
+import collections::vec;
+struct Cursor {
+    &str at;
+}
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    Cursor c = Cursor { at: vec_at[str](&v, 0) };
+    vec_push[str](&mut v, "b");
+    print_str(*c.at);
+    return 0;
+}

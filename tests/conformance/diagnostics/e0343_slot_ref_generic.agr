@@ -1,0 +1,13 @@
+// test: a generic slot cannot be given a reference type
+// expect-error: E0343
+// expect-error-span: 6:9-6:10
+void put[T](buf b, T value) {
+    unchecked "proof: the caller reserved slot 0" {
+        slot_store[T](b, 0, value);
+    }
+}
+i32 main() {
+    i32 x = 1;
+    put[&i32](buf_new(), &x);
+    return 0;
+}

@@ -1,0 +1,229 @@
+// test: shortest paths and components over a Vec of vertices
+// expect: Paro to Bumthang: 319 Paro Thimphu Punakha Trongsa Bumthang
+// expect: Haa to Punakha: 187 Haa Paro Thimphu Punakha
+// expect: Paro to Phuentsholing: 155 Paro Haa Phuentsholing
+// expect: Paro to Island: no route
+// expect: Paro to Atlantis: no route
+// expect: 2
+// expect: 149 47
+// expect: 1
+// A road graph: Vec of struct vertices that own their edge lists, shortest
+// paths with a binary heap, components with union-find, routes as Vec[Vec].
+import collections::map;
+import collections::vec;
+
+struct Edge {
+    i64 to;
+    i64 cost;
+    str road;
+}
+
+struct Vertex {
+    str name;
+    Vec[Edge] edges;
+}
+
+struct Graph {
+    Vec[Vertex] vertices;
+    Map[str, i64] names;
+}
+
+struct Visit {
+    i64 cost;
+    i64 at;
+    i64 from;
+}
+
+Graph graph_new() {
+    return Graph { vertices: vec_new[Vertex](), names: map_new[str, i64]() };
+}
+
+i64 vertex(&mut Graph g, str name) {
+    i64 known = option_unwrap_or[i64](map_get[str, i64](&g.names, name), -1);
+    if (known >= 0) {
+        return known;
+    }
+    i64 at = vec_len[Vertex](&g.vertices);
+    vec_push[Vertex](&mut g.vertices, Vertex { name: name, edges: vec_new[Edge]() });
+    map_insert[str, i64](&mut g.names, name, at);
+    return at;
+}
+
+void connect(&mut Graph g, str a, str b, i64 cost, str road) {
+    i64 from = vertex(g, a);
+    i64 to = vertex(g, b);
+    vec_push[Edge](&mut vec_at_mut[Vertex](&mut g.vertices, from).edges, Edge { to: to, cost: cost, road: road });
+    vec_push[Edge](&mut vec_at_mut[Vertex](&mut g.vertices, to).edges, Edge { to: from, cost: cost, road: road });
+}
+
+bool before(&Vec[Visit] heap, i64 a, i64 b) {
+    return vec_at[Visit](heap, a).cost < vec_at[Visit](heap, b).cost;
+}
+
+void heap_push(&mut Vec[Visit] heap, Visit v) {
+    vec_push[Visit](heap, v);
+    i64 at = vec_len[Visit](heap) - 1;
+    while (at > 0 && before(heap, at, (at - 1) / 2)) {
+        vec_swap[Visit](heap, at, (at - 1) / 2);
+        at = (at - 1) / 2;
+    }
+}
+
+Visit heap_pop(&mut Vec[Visit] heap) {
+    Visit top = vec_swap_remove[Visit](heap, 0);
+    i64 n = vec_len[Visit](heap);
+    i64 at = 0;
+    while (at * 2 + 1 < n) {
+        i64 child = at * 2 + 1;
+        if (child + 1 < n && before(heap, child + 1, child)) {
+            child = child + 1;
+        }
+        if (!before(heap, child, at)) {
+            break;
+        }
+        vec_swap[Visit](heap, at, child);
+        at = child;
+    }
+    return top;
+}
+
+struct Route {
+    i64 cost;
+    Vec[str] stops;
+}
+
+Option[Route] route(&Graph g, str from, str to) {
+    i64 a = option_unwrap_or[i64](map_get[str, i64](&g.names, from), -1);
+    i64 b = option_unwrap_or[i64](map_get[str, i64](&g.names, to), -1);
+    if (a < 0 || b < 0) {
+        return Option[Route]::None;
+    }
+    i64 n = vec_len[Vertex](&g.vertices);
+    Vec[Visit] best = vec_with_capacity[Visit](n);
+    for (i64 i = 0; i < n; i = i + 1) {
+        vec_push[Visit](&mut best, Visit { cost: -1, at: i, from: -1 });
+    }
+    Vec[Visit] heap = vec_new[Visit]();
+    heap_push(&mut heap, Visit { cost: 0, at: a, from: -1 });
+    while (!vec_is_empty[Visit](&heap)) {
+        Visit v = heap_pop(&mut heap);
+        if (vec_at[Visit](&best, v.at).cost >= 0) {
+            continue;
+        }
+        match (vec_ref_mut[Visit](&mut best, v.at)) {
+            Option::Some(slot) => {
+                slot.cost = v.cost;
+                slot.from = v.from;
+            }
+            Option::None => { assert(false); }
+        }
+        if (v.at == b) {
+            break;
+        }
+        match (vec_ref[Vertex](&g.vertices, v.at)) {
+            Option::Some(here) => {
+                for (i64 i = 0; i < vec_len[Edge](&here.edges); i = i + 1) {
+                    i64 next = vec_at[Edge](&here.edges, i).to;
+                    i64 cost = v.cost + vec_at[Edge](&here.edges, i).cost;
+                    if (vec_at[Visit](&best, next).cost < 0) {
+                        heap_push(&mut heap, Visit { cost: cost, at: next, from: v.at });
+                    }
+                }
+            }
+            Option::None => { assert(false); }
+        }
+    }
+    i64 total = vec_at[Visit](&best, b).cost;
+    if (total < 0) {
+        return Option[Route]::None;
+    }
+    Vec[str] stops = vec_new[str]();
+    i64 at = b;
+    while (at >= 0) {
+        vec_insert[str](&mut stops, 0, vec_at[Vertex](&g.vertices, at).name);
+        at = vec_at[Visit](&best, at).from;
+    }
+    return Option[Route]::Some(Route { cost: total, stops: stops });
+}
+
+i64 root(&mut Vec[i64] parent, i64 x) {
+    while (*vec_at[i64](parent, x) != x) {
+        i64 up = *vec_at[i64](parent, *vec_at[i64](parent, x));
+        vec_set[i64](parent, x, up);
+        x = up;
+    }
+    return x;
+}
+
+i64 components(&Graph g) {
+    i64 n = vec_len[Vertex](&g.vertices);
+    Vec[i64] parent = vec_with_capacity[i64](n);
+    for (i64 i = 0; i < n; i = i + 1) {
+        vec_push[i64](&mut parent, i);
+    }
+    i64 count = n;
+    for (i64 i = 0; i < n; i = i + 1) {
+        i64 m = vec_len[Edge](&vec_at[Vertex](&g.vertices, i).edges);
+        for (i64 j = 0; j < m; j = j + 1) {
+            i64 a = root(&mut parent, i);
+            i64 b = root(&mut parent, vec_at[Edge](&vec_at[Vertex](&g.vertices, i).edges, j).to);
+            if (a != b) {
+                vec_set[i64](&mut parent, a, b);
+                count = count - 1;
+            }
+        }
+    }
+    return count;
+}
+
+void show(&Graph g, str from, str to) {
+    print_str($"{from} to {to}:");
+    match (route(g, from, to)) {
+        Option::Some(r) => {
+            print_str($" {r.cost}");
+            for (i64 i = 0; i < vec_len[str](&r.stops); i = i + 1) {
+                print_str(" "); print_str(*vec_at[str](&r.stops, i));
+            }
+        }
+        Option::None => { print_str(" no route"); }
+    }
+    print_nl();
+}
+
+i32 main() {
+    Graph g = graph_new();
+    connect(&mut g, "Thimphu", "Paro", 50, "west");
+    connect(&mut g, "Thimphu", "Punakha", 72, "pass");
+    connect(&mut g, "Punakha", "Trongsa", 129, "central");
+    connect(&mut g, "Thimphu", "Phuentsholing", 145, "south");
+    connect(&mut g, "Paro", "Haa", 65, "west");
+    connect(&mut g, "Haa", "Phuentsholing", 90, "back");
+    connect(&mut g, "Trongsa", "Bumthang", 68, "central");
+    connect(&mut g, "Island", "Harbour", 3, "ferry");
+    show(&g, "Paro", "Bumthang");
+    show(&g, "Haa", "Punakha");
+    show(&g, "Paro", "Phuentsholing");
+    show(&g, "Paro", "Island");
+    show(&g, "Paro", "Atlantis");
+    print_i64(components(&g)); print_nl();
+    // A generated grid, large enough to grow every buffer several times.
+    Graph grid = graph_new();
+    i64 side = 24;
+    for (i64 y = 0; y < side; y = y + 1) {
+        for (i64 x = 0; x < side; x = x + 1) {
+            if (x + 1 < side) {
+                connect(&mut grid, $"{x},{y}", $"{x + 1},{y}", 1 + (x * 7 + y * 13) % 10, "h");
+            }
+            if (y + 1 < side) {
+                connect(&mut grid, $"{x},{y}", $"{x},{y + 1}", 1 + (x * 11 + y * 5) % 10, "v");
+            }
+        }
+    }
+    match (route(&grid, "0,0", "23,23")) {
+        Option::Some(r) => { print_i64(r.cost); print_str(" "); print_i64(vec_len[str](&r.stops)); }
+        Option::None => { print_str("no route"); }
+    }
+    print_nl();
+    print_i64(components(&grid)); print_nl();
+    return 0;
+}

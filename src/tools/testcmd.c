@@ -143,6 +143,31 @@ static bool read_file(const char *path, char **out, size_t *out_len) {
 static void collect_files(const char *path, const char *name_prefix,
                           TestList *out, bool docs_mode);
 
+/* Files found in a directory are tests when they say so: a directive comment
+   or a `_test.agr` name. The rest are modules and programs. */
+static bool is_test_source(const char *name, const char *src) {
+    static const char *const directives[] = {
+        "// test:", "// expect", "// no_run", "// native-only"
+    };
+    static const char suffix[] = "_test.agr";
+    size_t n = strlen(name);
+    if (n >= sizeof(suffix) - 1u &&
+        strcmp(name + n - (sizeof(suffix) - 1u), suffix) == 0) {
+        return true;
+    }
+    while (src != NULL) {
+        size_t i;
+        for (i = 0; i < sizeof(directives) / sizeof(directives[0]); i++) {
+            if (strncmp(src, directives[i], strlen(directives[i])) == 0) {
+                return true;
+            }
+        }
+        src = strchr(src, '\n');
+        if (src != NULL) src++;
+    }
+    return false;
+}
+
 static void collect_dir(const char *dir, const char *name_prefix,
                         TestList *out, bool docs_mode) {
     DIR *d = opendir(dir);
@@ -168,7 +193,12 @@ static void collect_dir(const char *dir, const char *name_prefix,
                     collect_files(p, name_prefix, out, true);
                 }
             } else if (n >= 4 && strcmp(de->d_name + n - 4, ".agr") == 0) {
-                collect_files(p, name_prefix, out, false);
+                char *src = NULL;
+                size_t len = 0;
+                if (read_file(p, &src, &len) && is_test_source(p, src)) {
+                    testlist_add(out, p, p, src, len);
+                }
+                free(src);
             }
         }
     }
@@ -496,7 +526,8 @@ static void parse_directive_text(const char *c, size_t cl, Expected *ex) {
     } else if (cl >= 7 && memcmp(c, "expect:", 7) == 0) {
         size_t n = cl - 7;
         const char *v = c + 7;
-        while (n > 0 && (*v == ' ' || *v == '\t')) { v++; n--; }
+        /* One separating space; further leading spaces are output. */
+        if (n > 0 && *v == ' ') { v++; n--; }
         while (n > 0 && v[n - 1] == '\r') n--;
         sb_add(&ex->out, v, n);
         sb_add(&ex->out, "\n", 1);
@@ -750,7 +781,8 @@ int cmd_test(int argc, char **argv) {
             TestFile *tf = &list.items[idx];
             Expected ex;
             char tmpdir[] = "/tmp/aegir-test-XXXXXX";
-            char test_path[4200];
+            char test_path[PATH_MAX];
+            bool in_place = true;
             char out_path[4300];
             char err_path[4300];
             char *out_data;
@@ -785,21 +817,17 @@ int cmd_test(int argc, char **argv) {
                 free(ex.lint_code);
                 break;
             }
-            {
-                const char *base = strrchr(tf->path, '/');
-                size_t plen = strlen(tf->path);
-                base = base != NULL ? base + 1 : tf->path;
-                if (plen > 4 && strcmp(tf->path + plen - 4, ".agr") == 0) {
-                    snprintf(test_path, sizeof(test_path), "%s/%s", tmpdir,
-                             base);
-                } else {
-                    snprintf(test_path, sizeof(test_path), "%s/test.agr",
-                             tmpdir);
-                }
+            /* A file runs in place, with the temporary directory as working
+               directory, so that it can import the modules beside it. Doc
+               examples have no file of their own. */
+            if (docs || realpath(tf->path, test_path) == NULL) {
+                snprintf(test_path, sizeof(test_path), "%s/test.agr", tmpdir);
+                in_place = false;
             }
             snprintf(out_path, sizeof(out_path), "%s/out", tmpdir);
             snprintf(err_path, sizeof(err_path), "%s/err", tmpdir);
-            if (!write_text(test_path, tf->source, tf->source_len)) {
+            if (!in_place &&
+                !write_text(test_path, tf->source, tf->source_len)) {
                 snprintf(reason, sizeof(reason), "cannot write test file");
                 status = "fail";
                 failed++;

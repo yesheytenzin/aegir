@@ -1,0 +1,16 @@
+// test: an element reference cannot leave the function that owns the Vec
+// expect-error: E0408
+// expect-error-span: 8:12-8:13
+import collections::vec;
+Option[&str] first() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    return vec_ref[str](&v, 0);
+}
+i32 main() {
+    match (first()) {
+        Option::Some(s) => { print_str(*s); }
+        Option::None => { }
+    }
+    return 0;
+}

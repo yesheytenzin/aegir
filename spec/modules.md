@@ -43,6 +43,10 @@ import collections::vec;
   impl identifier). `pub` applies to the declaration, not to trait/impl method
   members; a private `impl` is not considered by trait dispatch outside its
   module. Generic instantiations inherit the visibility of their template.
+  Inside a struct, `pub` marks a field that other modules may read; a struct
+  with a marked field is sealed (§03.9): other modules cannot name its
+  unmarked fields, change any field, build it, or give it a destructor
+  (`E0371`). A struct without marked fields is open wherever it is visible.
   A prototype and its definition must agree on `pub` (`E0359` otherwise).
   Private items still occupy the shared name namespace: duplicate top-level
   names across modules are `E0302` at the second declaration (program/source

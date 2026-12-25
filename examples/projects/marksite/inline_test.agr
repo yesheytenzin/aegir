@@ -1,0 +1,57 @@
+// Edge cases of text markup, slugs and escaping.
+// expect: a &lt;b&gt; &amp; &quot;c&quot;
+// expect: *a* _b_ `c` <em>x</em>
+// expect: **open and <em>closed</em>
+// expect: 2 * 3 * 4, a_b_c, __
+// expect: <em>a <strong>b</strong> c</em>
+// expect: <strong>a <em>b</em> c</strong>
+// expect: <code>*a*</code> ``` <code>`</code>
+// expect: [x] (y) [z
+// expect: <a href="a(b).html">t [u]</a>
+// expect: one<br>
+// expect: two
+// expect: <a href="#">x</a>
+// expect: <a href="#">y</a>
+// expect: a.md:7: only http, https and mailto links are allowed
+// expect: a.md:8: link has no address
+// expect: hello-world-2 section
+// expect: Bold code link and [x]
+import collections::vec;
+import inline;
+import page;
+import texts;
+
+void show(&mut Page page, str text) {
+    print_str($"{render_inline(page, 7, text)}\n");
+}
+
+i32 main() {
+    Vec[str] html = vec_new[str]();
+    Vec[Heading] headings = vec_new[Heading]();
+    Vec[Link] links = vec_new[Link]();
+    Vec[str] problems = vec_new[str]();
+    Page page = Page {
+        path: "a.md",
+        html: &mut html,
+        headings: &mut headings,
+        links: &mut links,
+        problems: &mut problems
+    };
+    print_str($"{escape_html("a <b> & \"c\"")}\n");
+    show(&mut page, "\\*a\\* \\_b\\_ \\`c\\` *x*");
+    show(&mut page, "**open and *closed*");
+    show(&mut page, "2 * 3 * 4, a_b_c, __");
+    show(&mut page, "*a **b** c*");
+    show(&mut page, "**a *b* c**");
+    show(&mut page, "`*a*` ``` `` ` ``");
+    show(&mut page, "[x] (y) [z");
+    show(&mut page, "[t [u]](a(b).md)");
+    show(&mut page, "one  \ntwo");
+    show(&mut page, "[x](data:text/html,1)\n[y]()");
+    for (i64 i = 0; i < vec_len[str](page.problems); i += 1) {
+        print_str($"{text_at(page.problems, i)}\n");
+    }
+    print_str($"{slug_of("  Hello, World (2)!")} {slug_of("!?")}\n");
+    print_str($"{plain_text("**Bold** `code` [link *and*](x.md) [x]")}\n");
+    return 0;
+}

@@ -1,0 +1,14 @@
+// test: a match through a reference cannot take a payload that is not Copy
+// expect-error: E0407
+// expect-error-span: 7:12-7:13
+struct Res { i64 id; }
+enum Slot { Full(Res), Empty }
+i64 take(&Slot s) {
+    match (*s) {
+        Slot::Full(r) => { return r.id; }
+        Slot::Empty => { return 0; }
+    }
+}
+i32 main() {
+    return 0;
+}

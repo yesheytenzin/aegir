@@ -1,0 +1,62 @@
+// Random changes to a table compared with a plain array of the same keys.
+// expect: 2000 changes, 93 live, 417 entries reused
+import collections::vec;
+import table;
+import text::string;
+import util;
+
+const KEYS: i64 = 200;
+
+i32 main() {
+    Vec[i64] buckets = vec_new[i64]();
+    Vec[Entry] entries = vec_new[Entry]();
+    Table t = Table {
+        live: 0,
+        free: -1,
+        buckets: &mut buckets,
+        entries: &mut entries
+    };
+    table_clear(&mut t);
+    // The number stored for each key, or -1 for a missing key.
+    Vec[i64] model = vec_new[i64]();
+    for (i64 i = 0; i < KEYS; i += 1) {
+        vec_push[i64](&mut model, -1);
+    }
+    u32 seed = 7;
+    i64 inserted = 0;
+    for (i64 step = 0; step < 2000; step += 1) {
+        seed = seed * 1664525 + 1013904223;
+        i64 key = ((seed >> 16) as i64) % KEYS;
+        str name = $"key-{key}";
+        if (((seed >> 8) & 1) == 0) {
+            if (int_at(&model, key) < 0) {
+                inserted += 1;
+            }
+            table_put(&mut t, name, str_from_i64(step), NEVER);
+            vec_set[i64](&mut model, key, step);
+        } else {
+            bool removed = table_remove(&mut t, name);
+            assert(removed == (int_at(&model, key) >= 0));
+            vec_set[i64](&mut model, key, -1);
+        }
+        i64 probe = step % KEYS;
+        i64 slot = table_find(&t, $"key-{probe}");
+        assert((slot >= 0) == (int_at(&model, probe) >= 0));
+        if (slot >= 0) {
+            assert(table_value(&t, slot) == str_from_i64(int_at(&model, probe)));
+        }
+    }
+    i64 live = 0;
+    for (i64 key = 0; key < KEYS; key += 1) {
+        if (int_at(&model, key) >= 0) {
+            live += 1;
+        }
+    }
+    assert(live == t.live);
+    Vec[str] all = vec_new[str]();
+    table_keys(&t, &mut all);
+    assert(vec_len[str](&all) == live);
+    i64 reused = inserted - vec_len[Entry](t.entries);
+    print_str($"2000 changes, {live} live, {reused} entries reused\n");
+    return 0;
+}

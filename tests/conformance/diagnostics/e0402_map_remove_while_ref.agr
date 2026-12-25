@@ -1,0 +1,16 @@
+// test: removing from a Map while a value reference is live
+// expect-error: E0402
+// expect-error-span: 10:34-10:35
+import collections::map;
+i32 main() {
+    Map[i64, str] m = map_new[i64, str]();
+    map_insert[i64, str](&mut m, 1, "a");
+    match (map_ref_mut[i64, str](&mut m, 1)) {
+        Option::Some(s) => {
+            map_remove[i64, str](&mut m, 1);
+            *s = "b";
+        }
+        Option::None => { }
+    }
+    return 0;
+}

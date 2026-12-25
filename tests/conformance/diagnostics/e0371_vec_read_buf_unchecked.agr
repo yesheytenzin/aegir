@@ -1,0 +1,12 @@
+// test: an unchecked block does not open the fields of a sealed struct
+// expect-error: E0371
+// expect-error-span: 9:36-9:37
+import collections::vec;
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    unchecked "proof: slot 0 holds a str" {
+        print_i64(slot_load[i64](v.data, 0));
+    }
+    return 0;
+}

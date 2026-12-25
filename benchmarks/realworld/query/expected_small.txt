@@ -1,0 +1,60 @@
+> SELECT c_region, COUNT(*), SUM(o_qty * o_price) FROM orders JOIN customers ON o_customer = c_id GROUP BY c_region ORDER BY 3 DESC
+north | 579 | 16086244
+west | 491 | 13497252
+east | 473 | 12783271
+south | 457 | 12193873
+(4 rows)
+> SELECT p_category, AVG(o_price), MAX(o_qty), SUM(o_qty * (o_price - p_cost)) FROM orders JOIN products ON o_product = p_id WHERE o_day >= 90 AND o_day < 180 GROUP BY p_category ORDER BY 4 DESC LIMIT 5
+category-5 | 2667 | 20 | 878173
+category-8 | 2933 | 20 | 842489
+category-7 | 2851 | 20 | 796796
+category-9 | 2477 | 20 | 785446
+category-4 | 2779 | 18 | 739954
+(12 rows)
+> SELECT o_id, o_qty * o_price, c_region FROM orders JOIN customers ON o_customer = c_id WHERE c_segment = 'retail' AND o_qty * o_price > 40000 ORDER BY 2 DESC LIMIT 6
+1661 | 96640 | west
+613 | 93670 | east
+1323 | 91584 | east
+1307 | 91044 | west
+1792 | 90774 | north
+251 | 88794 | east
+(207 rows)
+> SELECT o_customer, COUNT(*), SUM(o_qty) FROM orders WHERE NOT o_day = 13 GROUP BY o_customer ORDER BY 3 DESC LIMIT 5
+160 | 30 | 395
+148 | 36 | 340
+271 | 26 | 323
+274 | 26 | 307
+298 | 26 | 292
+(110 rows)
+> SELECT o_day / 30, MIN(o_price), MAX(o_price), COUNT(*) FROM orders JOIN products ON o_product = p_id JOIN customers ON o_customer = c_id WHERE p_category = 'category-3' OR c_region = 'north' AND c_credit > 5000 GROUP BY o_day / 30 ORDER BY 1
+0 | 429 | 5001 | 28
+1 | 256 | 4739 | 33
+2 | 464 | 5027 | 31
+3 | 561 | 5044 | 33
+4 | 178 | 5001 | 35
+5 | 316 | 4834 | 26
+6 | 101 | 4890 | 38
+7 | 126 | 4818 | 24
+8 | 177 | 5097 | 39
+9 | 385 | 4972 | 35
+10 | 286 | 5045 | 32
+11 | 208 | 5077 | 33
+12 | 532 | 3400 | 6
+(13 rows)
+> SELECT o_id, o_price FROM orders WHERE o_qty + 1 > 15 ORDER BY 2 LIMIT 3
+1926 | 106
+991 | 126
+19 | 137
+(580 rows)
+> SELECT o_nope FROM orders
+error: unknown column 'o_nope'
+> SELECT o_id FROM orders WHERE
+error: unknown column ''
+> SELECT o_id FROM archive
+error: unknown table archive
+> SELECT c_region FROM orders
+error: table of c_region is not joined
+> SELECT o_id FROM orders ORDER 2
+error: expected BY but found '2'
+> SELECT o_id FROM orders WHERE c_region = 'north
+error: unterminated text

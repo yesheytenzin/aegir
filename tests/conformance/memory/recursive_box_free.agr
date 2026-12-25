@@ -1,0 +1,69 @@
+// test: recursive boxed enums and structs are freed automatically across loops, Vec, match, and reassignment
+// expect: 20000
+// expect: 15
+// expect: 6
+// expect: 42
+import collections::vec;
+
+enum Tree {
+    Leaf(i32),
+    Branch(Tree, Tree)
+}
+
+i32 left_sum(Tree t) {
+    match (t) {
+        Tree::Leaf(v) => { return v; }
+        Tree::Branch(left, _) => { return left_sum(left); }
+    }
+}
+
+struct Node {
+    i32 val;
+    Option[Node] next;
+}
+
+i32 sum_node(Node n) {
+    i32 here = n.val;
+    match (n.next) {
+        Option::None => { return here; }
+        Option::Some(child) => { return here + sum_node(child); }
+    }
+}
+
+i32 main() {
+    i64 i = 0;
+    i64 total = 0;
+    while (i < 10000) {
+        Tree t = Tree::Branch(Tree::Leaf(2), Tree::Leaf(99));
+        total += (left_sum(t) as i64);
+        i += 1;
+    }
+    print_i64(total); print_nl();
+
+    Tree r = Tree::Branch(Tree::Leaf(5), Tree::Leaf(10));
+    r = Tree::Branch(Tree::Leaf(15), Tree::Leaf(20));
+    print_i32(left_sum(r)); print_nl();
+
+    Vec[Node] v = vec_new[Node]();
+    vec_push[Node](&mut v, Node { val: 1, next: Option[Node]::Some(Node { val: 2, next: Option[Node]::None }) });
+    vec_push[Node](&mut v, Node { val: 3, next: Option[Node]::None });
+    i32 s = 0;
+    Option[Node] p1 = vec_pop[Node](&mut v);
+    match (p1) {
+        Option::None => { assert(false); }
+        Option::Some(n) => { s += sum_node(n); }
+    }
+    Option[Node] p2 = vec_pop[Node](&mut v);
+    match (p2) {
+        Option::None => { assert(false); }
+        Option::Some(n) => { s += sum_node(n); }
+    }
+    print_i32(s); print_nl();
+
+    // Unused recursive value in Vec freed by vec_free/drop
+    Vec[Node] v2 = vec_new[Node]();
+    vec_push[Node](&mut v2, Node { val: 42, next: Option[Node]::Some(Node { val: 7, next: Option[Node]::None }) });
+    vec_free[Node](&mut v2);
+    print_i32(42); print_nl();
+    return 0;
+}

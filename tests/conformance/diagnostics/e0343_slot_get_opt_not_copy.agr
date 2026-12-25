@@ -1,0 +1,16 @@
+// test: an optional slot read copies its value
+// expect-error: E0343
+// expect-error-span: 13:25-13:26
+struct Res {
+    i64 id;
+}
+drop Res {
+    print_i64(self.id);
+}
+i32 main() {
+    buf b = buf_new();
+    unchecked "proof: the buffer is empty" {
+        Option[Res] r = slot_get_opt[Res](b, 0, 0);
+    }
+    return 0;
+}

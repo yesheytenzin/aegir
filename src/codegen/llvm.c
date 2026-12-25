@@ -211,17 +211,6 @@ static bool is_ptr_kind(const BcModule *mod, TypeId id) {
            mod->types[id].kind == (uint32_t)TY_PTR_MUT;
 }
 
-static TypeId find_ref_type(const BcModule *mod, TypeId base, bool is_mut) {
-    uint32_t i;
-    uint32_t want = is_mut ? (uint32_t)TY_REF_MUT : (uint32_t)TY_REF_SHARED;
-    for (i = 0; i < mod->ntypes; i++) {
-        if (mod->types[i].kind == want && mod->types[i].base == base) {
-            return (TypeId)i;
-        }
-    }
-    return TID_INVALID;
-}
-
 static bool module_has_throw(const BcModule *mod) {
     uint32_t fi;
     uint32_t ci;
@@ -1108,6 +1097,8 @@ static void emit_runtime_decls(LBuf *b) {
         "declare ptr @rt_alloc_checked(i64)\n"
         "declare void @rt_free(ptr)\n"
         "declare ptr @rt_box_alloc(i64)\n"
+        "declare ptr @rt_box_alloc_owned(i64)\n"
+        "declare void @rt_box_free(ptr)\n"
         "declare ptr @rt_slice_alloc(i64, i64)\n"
         "declare ptr @rt_ptr_add(ptr, i64, i64)\n"
         "declare void @rt_ptr_check(ptr)\n"
@@ -1159,11 +1150,15 @@ static void emit_runtime_decls(LBuf *b) {
         "declare void @rt_scope_exit()\n"
         "declare ptr @rt_buf_new()\n"
         "declare void @rt_buf_reserve(ptr, i64)\n"
+        "declare void @rt_buf_reserve_sized(ptr, i64, i64)\n"
         "declare void @rt_buf_free(ptr)\n"
+        "declare void @rt_buf_release(ptr)\n"
         "declare void @rt_buf_get(ptr, i64, ptr, i64)\n"
         "declare void @rt_buf_set(ptr, i64, ptr, i64)\n"
         "declare void @rt_str_slice(ptr, i32, i64, i64, ptr, ptr)\n"
         "declare void @rt_str_concat(ptr, i32, ptr, i32, ptr, ptr)\n"
+        "declare void @rt_str_retain(ptr, i32)\n"
+        "declare void @rt_str_release(ptr, i32)\n"
         "declare i8 @rt_str_eq(ptr, i32, ptr, i32)\n");
 lb_str(b,
         
@@ -2590,6 +2585,7 @@ static bool instr_may_trap(const BcInstr *ins) {
     case BC_ARRAY_GET: case BC_ARRAY_SET_LOCAL:
     case BC_STR_GET: case BC_STR_FROM:
     case BC_SLOT_LOAD: case BC_SLOT_STORE:
+    case BC_SLOT_REF: case BC_FIELD_REF: case BC_SLOT_RESERVE:
     case BC_MAKE_SLICE: case BC_SLICE_NEW: case BC_SLICE_GET:
     case BC_SLICE_SET: case BC_SLICE_RANGE:
     case BC_DEREF_LOAD: case BC_DEREF_STORE:
@@ -3137,7 +3133,7 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
         }
         case BC_MAKE_GLOBAL_REF: {
             TypeId ref_ty =
-                find_ref_type(mod, mod->globals[ins.operand].type,
+                bc_ref_type(mod, mod->globals[ins.operand].type,
                               ins.imm != 0);
             char gp[48];
             if (ref_ty == TID_INVALID) {
@@ -3862,18 +3858,19 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
                 char sv[32];
                 char p[32];
                 char n[32];
+                char n64[32];
+                uint32_t mid, zid;
                 slot_load(ctx, base, TID_STR, sv, sizeof(sv));
                 extract_str(ctx, sv, p, sizeof(p), n, sizeof(n));
-                {
-                    uint32_t zid = ctx->next_tmp++;
-                    char n64[32];
-                    lb_fmt(&body, "  %%t%u = zext i32 %s to i64\n",
-                           (unsigned)zid, n);
-                    (void)snprintf(n64, sizeof(n64), "%%t%u", (unsigned)zid);
-                    lb_fmt(&body,
-                           "  call i8 @rt_write_stderr(ptr %s, i64 %s)\n", p,
-                           n64);
-                }
+                mid = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = and i32 %s, 2147483647\n",
+                       (unsigned)mid, n);
+                zid = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = zext i32 %%t%u to i64\n",
+                       (unsigned)zid, (unsigned)mid);
+                (void)snprintf(n64, sizeof(n64), "%%t%u", (unsigned)zid);
+                lb_fmt(&body, "  call i8 @rt_write_stderr(ptr %s, i64 %s)\n",
+                       p, n64);
                 break;
             }
             case BI_EPRINT_NL:
@@ -4215,12 +4212,15 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
                 char sv[32];
                 char p[32];
                 char n[32];
-                uint32_t id;
+                uint32_t mid, id;
                 slot_load(ctx, base, TID_STR, sv, sizeof(sv));
                 extract_str(ctx, sv, p, sizeof(p), n, sizeof(n));
+                mid = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = and i32 %s, 2147483647\n",
+                       (unsigned)mid, n);
                 id = ctx->next_tmp++;
-                lb_fmt(&body, "  %%t%u = zext i32 %s to i64\n", (unsigned)id,
-                       n);
+                lb_fmt(&body, "  %%t%u = zext i32 %%t%u to i64\n", (unsigned)id,
+                       (unsigned)mid);
                 (void)snprintf(scratch, sizeof(scratch), "%%t%u",
                                (unsigned)id);
                 slot_store(ctx, base, TID_I64, scratch);
@@ -4231,16 +4231,19 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
                 char p[32];
                 char n[32];
                 char idx[32];
-                uint32_t a1, a2, a3, a4, a5, a6, a7;
+                uint32_t am, a1, a2, a3, a4, a5, a6, a7;
                 slot_load(ctx, base, TID_STR, sv, sizeof(sv));
                 extract_str(ctx, sv, p, sizeof(p), n, sizeof(n));
                 slot_load(ctx, base + 1u, TID_I64, idx, sizeof(idx));
+                am = ctx->next_tmp++;
+                lb_fmt(&body, "  %%t%u = and i32 %s, 2147483647\n",
+                       (unsigned)am, n);
                 a1 = ctx->next_tmp++;
                 lb_fmt(&body, "  %%t%u = icmp slt i64 %s, 0\n", (unsigned)a1,
                        idx);
                 a2 = ctx->next_tmp++;
-                lb_fmt(&body, "  %%t%u = zext i32 %s to i64\n", (unsigned)a2,
-                       n);
+                lb_fmt(&body, "  %%t%u = zext i32 %%t%u to i64\n", (unsigned)a2,
+                       (unsigned)am);
                 a3 = ctx->next_tmp++;
                 lb_fmt(&body, "  %%t%u = icmp uge i64 %s, %%t%u\n",
                        (unsigned)a3, idx, (unsigned)a2);
@@ -4365,7 +4368,8 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
             case BI_BUF_FREE: {
                 char b[32];
                 slot_load(ctx, base, TID_BUF, b, sizeof(b));
-                lb_fmt(&body, "  call void @rt_buf_free(ptr %s)\n", b);
+                lb_fmt(&body, "  call void @%s(ptr %s)\n",
+                       ins.imm != 0 ? "rt_buf_release" : "rt_buf_free", b);
                 slot_store(ctx, base, TID_BUF, "null");
                 break;
             }
@@ -4715,7 +4719,7 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
                     goto fail;
                 }
                 id = ctx->next_tmp++;
-                lb_fmt(&body, "  %%t%u = call ptr @rt_box_alloc(i64 %u)\n",
+                lb_fmt(&body, "  %%t%u = call ptr @rt_box_alloc_owned(i64 %u)\n",
                        (unsigned)id, (unsigned)blayout.size);
                 (void)snprintf(bptr, sizeof(bptr), "%%t%u", (unsigned)id);
                 slot_store_raw(ctx, base, "ptr", bptr);
@@ -4791,7 +4795,7 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
                     goto fail;
                 }
                 id = ctx->next_tmp++;
-                lb_fmt(&body, "  %%t%u = call ptr @rt_box_alloc(i64 %u)\n",
+                lb_fmt(&body, "  %%t%u = call ptr @rt_box_alloc_owned(i64 %u)\n",
                        (unsigned)id, (unsigned)blayout.size);
                 (void)snprintf(bptr, sizeof(bptr), "%%t%u", (unsigned)id);
                 slot_store_raw(ctx, base, "ptr", bptr);
@@ -5163,7 +5167,10 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
             lb_fmt(&body, "  %%t%u = icmp slt i64 %s, 0\n", (unsigned)id, idx);
             (void)snprintf(bad1, sizeof(bad1), "%%t%u", (unsigned)id);
             id = ctx->next_tmp++;
-            lb_fmt(&body, "  %%t%u = zext i32 %s to i64\n", (unsigned)id, n);
+            lb_fmt(&body, "  %%t%u = and i32 %s, 2147483647\n", (unsigned)id, n);
+            id = ctx->next_tmp++;
+            lb_fmt(&body, "  %%t%u = zext i32 %%t%u to i64\n", (unsigned)id,
+                   (unsigned)(id - 1u));
             (void)snprintf(n64, sizeof(n64), "%%t%u", (unsigned)id);
             id = ctx->next_tmp++;
             lb_fmt(&body, "  %%t%u = icmp uge i64 %s, %s\n", (unsigned)id,
@@ -5320,6 +5327,75 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
             lb_fmt(&body,
                    "  call void @rt_buf_get(ptr %s, i64 %s, ptr %s, i64 %u)\n",
                    buf, idx, dst, (unsigned)tl.size);
+            break;
+        }
+        case BC_SLOT_RESERVE: {
+            TypeLayout tl;
+            char buf[32];
+            char cap[32];
+            if (!layout_type(mod, (TypeId)ins.operand, &tl)) {
+                *err = "invalid slot type layout";
+                goto fail;
+            }
+            slot_load_raw(ctx, (uint32_t)(d - 2), "ptr", buf, sizeof(buf));
+            slot_load(ctx, (uint32_t)(d - 1), TID_I64, cap, sizeof(cap));
+            lb_fmt(&body,
+                   "  call void @rt_buf_reserve_sized(ptr %s, i64 %s, i64 %u)\n",
+                   buf, cap, (unsigned)tl.size);
+            break;
+        }
+        case BC_SLOT_REF: {
+            TypeLayout tl;
+            char buf[32];
+            char idx[32];
+            char slots[32];
+            char cap[32];
+            char addr[32];
+            uint32_t id;
+            if (!layout_type(mod, (TypeId)ins.operand, &tl)) {
+                *err = "invalid slot type layout";
+                goto fail;
+            }
+            slot_load_raw(ctx, (uint32_t)(d - 2), "ptr", buf, sizeof(buf));
+            slot_load(ctx, (uint32_t)(d - 1), TID_I64, idx, sizeof(idx));
+            lb_fmt(&body,
+                   "  call void @ag_buf_info(ptr %s, ptr %%sp, ptr %%si64)\n",
+                   buf);
+            load_at(ctx, "%sp", "ptr", slots, sizeof(slots));
+            load_at(ctx, "%si64", "i64", cap, sizeof(cap));
+            id = ctx->next_tmp++;
+            lb_fmt(&body, "  %%t%u = icmp uge i64 %s, %s\n", (unsigned)id,
+                   idx, cap);
+            lb_fmt(&body, "  call void @ag_trap_if(i1 %%t%u, i32 11)\n",
+                   (unsigned)id);
+            id = ctx->next_tmp++;
+            lb_fmt(&body, "  %%t%u = mul i64 %s, %u\n", (unsigned)id, idx,
+                   (unsigned)tl.size);
+            id = ctx->next_tmp++;
+            lb_fmt(&body, "  %%t%u = getelementptr i8, ptr %s, i64 %%t%u\n",
+                   (unsigned)id, slots, (unsigned)(id - 1u));
+            (void)snprintf(addr, sizeof(addr), "%%t%u", (unsigned)id);
+            slot_store_raw(ctx, (uint32_t)(d - 2), "ptr", addr);
+            break;
+        }
+        case BC_FIELD_REF: {
+            uint32_t off = 0;
+            char ref[32];
+            char agg[32];
+            char addr[32];
+            if (!layout_struct_field(mod, (TypeId)ins.operand,
+                                     (uint32_t)(ins.imm >> 32), &off, NULL)) {
+                *err = "invalid struct field layout";
+                goto fail;
+            }
+            slot_load_raw(ctx, (uint32_t)(d - 1), "ptr", ref, sizeof(ref));
+            if (ctx->recursive[ins.operand]) {
+                load_at(ctx, ref, "ptr", agg, sizeof(agg));
+            } else {
+                (void)snprintf(agg, sizeof(agg), "%s", ref);
+            }
+            emit_gep_offset(ctx, agg, off, addr, sizeof(addr));
+            slot_store_raw(ctx, (uint32_t)(d - 1), "ptr", addr);
             break;
         }
         case BC_SLOT_STORE: {
@@ -5917,6 +5993,9 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
             }
             sk = (TypeKind)mod->types[src].kind;
             dk = (TypeKind)mod->types[dst].kind;
+            if (typekind_is_shared_reborrow(sk, dk)) {
+                break; /* same view, narrower permission */
+            }
             if (dk == TY_PTR || dk == TY_PTR_MUT) {
                 char p[32];
                 if (sk == TY_SLICE_SHARED || sk == TY_SLICE_MUT) {
@@ -6362,6 +6441,39 @@ static bool emit_function_body(LlvmCtx *ctx, uint32_t fi, LBuf *out_body,
             store_at(ctx, addr, "i64", iv);
             lb_fmt(&body, "  br label %%I%u_exdone\n", (unsigned)pc);
             lb_fmt(&body, "I%u_exdone:\n", (unsigned)pc);
+            break;
+        }
+        case BC_BOX_FREE: {
+            char bp[32];
+            slot_load_raw(ctx, (uint32_t)(d - 1), "ptr", bp, sizeof(bp));
+            lb_fmt(&body, "  call void @rt_box_free(ptr %s)\n", bp);
+            break;
+        }
+        case BC_BOX_NONNULL: {
+            char bp[32];
+            int cid = (int)(ctx->next_tmp++);
+            slot_load_raw(ctx, (uint32_t)(d - 1), "ptr", bp, sizeof(bp));
+            lb_fmt(&body, "  %%t%d = icmp ne ptr %s, null\n", cid, bp);
+            (void)snprintf(bp, sizeof(bp), "%%t%d", cid);
+            slot_store_raw(ctx, (uint32_t)(d - 1), "i1", bp);
+            break;
+        }
+        case BC_STR_RETAIN: {
+            char sv[32];
+            char p[32];
+            char n[32];
+            slot_load(ctx, (uint32_t)(d - 1), TID_STR, sv, sizeof(sv));
+            extract_str(ctx, sv, p, sizeof(p), n, sizeof(n));
+            lb_fmt(&body, "  call void @rt_str_retain(ptr %s, i32 %s)\n", p, n);
+            break;
+        }
+        case BC_STR_RELEASE: {
+            char sv[32];
+            char p[32];
+            char n[32];
+            slot_load(ctx, (uint32_t)(d - 1), TID_STR, sv, sizeof(sv));
+            extract_str(ctx, sv, p, sizeof(p), n, sizeof(n));
+            lb_fmt(&body, "  call void @rt_str_release(ptr %s, i32 %s)\n", p, n);
             break;
         }
         case BC_ZERO: {

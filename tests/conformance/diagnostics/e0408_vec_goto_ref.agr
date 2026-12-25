@@ -1,0 +1,18 @@
+// test: an element reference cannot be kept across a backward goto
+// expect-error: E0408
+// expect-error-span: 14:12-14:13
+import collections::vec;
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    Option[&str] last = Option[&str]::None;
+    i64 n = 0;
+again: vec_push[str](&mut v, "x");
+    match (last) {
+        Option::Some(s) => { print_str(*s); }
+        Option::None => { }
+    }
+    last = vec_ref[str](&v, 0);
+    n = n + 1;
+    if (n < 9) { goto again; }
+    return 0;
+}

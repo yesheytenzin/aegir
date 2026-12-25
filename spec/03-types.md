@@ -29,7 +29,7 @@ declarations with the same name in the type namespace collide with `E0302`).
 | `mutex[T]` | mutex handle | Copy Send/Share OS mutex handle; bare `mutex` has no payload, `mutex[T]` guards a `T` payload (§10.3, §10.6) |
 | `atomic[T]` | atomic handle | Copy Send/Share atomic of `bool`/integer `T` (§10.3, §10.6); bare `atomic` is `atomic[i64]` |
 | `Thread` | thread join handle | predeclared type name (not a keyword); move-only, not Send, consumed by `join`/`detach` (§10.1) |
-| `buf` | runtime slot buffer handle | predeclared type name (not a keyword); Copy handle (not Send) created by `buf_new`, used by `collections` (§03.17, §07.7) |
+| `buf` | runtime slot buffer handle | predeclared type name (not a keyword); Copy handle (not Send, not Share) created by `buf_new`; its slots are reachable only in `unchecked` blocks (§03.17, §07.7) |
 | `T[N]` | fixed-length array | N in 1..65,536; element type may be a Copy scalar (`bool`/integers/`f32`/`f64`/`str`) or a reference type (`&T`/`&mut T`, lexed as `&T[N]`/`&mut T[N]`); never `void`, arrays, `Thread`, or user aggregates (`E0343`); Copy for scalar/str elements, move-only for reference elements; §03.15 |
 | `struct Name { ... }` | user-defined product type | fields may be Copy scalars, nested structs/enums, fixed arrays of those, references (`&T`/`&mut T`, with §07.2 lexical-origin rules; drop-managed types cannot contain references, `E0349`), and inhabited recursive aggregate types (boxed pointer-sized values, §03.1/§07.8); move-only (§07.1); generic definitions §03.16 |
 | `enum Name { ... }` | user-defined sum type | variants with zero or more payload entries of any non-void value type except `Thread`, including references (with §07.2 lexical-origin rules) and inhabited recursive aggregate types; move-only (§07.1); generic definitions §03.16 |
@@ -65,7 +65,7 @@ declarations with the same name in the type namespace collide with `E0302`).
   rejected with `E0328` at the offending field/payload type token. `Thread`
   is rejected with `E0343`; `void` with `E0319`; references remain rejected
   only in cast targets, constants/globals, and explicit slot builtin type
-  arguments (`E0327`), while struct fields, enum payloads, reference arrays
+  arguments other than those of `slot_load` (`E0327`), while struct fields, enum payloads, reference arrays
   (`&T[N]`/`&mut T[N]`), and generic type arguments accept references under
   the lexical-origin rules of §07.2. Arrays may only have Copy scalar/`str`
   or reference element types (§03.15); reference arrays are move-only. A
@@ -185,12 +185,12 @@ Eighty-two builtin functions are predeclared in the function namespace
 | `str_eq` | `str`, `str` | `bool` |
 | `assert` | `bool` | `void` |
 | `buf_new` | none | `buf` |
-| `buf_reserve` | `buf`, `i64` | `void` |
-| `buf_free` | `buf` | `void` |
-| `slot_load` | `buf`, `i64` (plus explicit type argument `[T]`) | `T` (T Copy scalar or `str`) |
-| `slot_store` | `buf`, `i64`, `T` (plus explicit type argument `[T]`) | `void` (T Copy scalar or `str`) |
-| `slot_get_opt` | `buf`, `i64` index, `i64` length (plus explicit `[T]`) | `Option[T]` (`None` if index is outside `0..min(length, capacity)`) |
-| `slot_try_push` | `buf`, `i64` index, `i64` cap, `T` (plus explicit `[T]`) | `i64` (`index + 1` after storing when `index < min(cap, capacity)`, else `-1`) |
+| `buf_reserve` | `buf`, `i64` (plus optional type argument `[T]`) | `void`; `unchecked` only |
+| `buf_free` | `buf`, or `buf`, `i64` low, `i64` high (the latter needs `[T]`, the former allows it) | `void`; `unchecked` only |
+| `slot_load` | `buf`, `i64` (plus explicit type argument `[T]`) | `T`, any slot type, or a reference when the type argument is `&T`/`&mut T`; `unchecked` only |
+| `slot_store` | `buf`, `i64`, `T` (plus explicit type argument `[T]`) | `void`; `unchecked` only |
+| `slot_get_opt` | `buf`, `i64` index, `i64` length (plus explicit `[T]`) | `Option[T]` (`None` if index is outside `0..min(length, capacity)`), T Copy; `unchecked` only |
+| `slot_try_push` | `buf`, `i64` index, `i64` cap, `T` (plus explicit `[T]`) | `i64` (`index + 1` after storing when `index < min(cap, capacity)`, else `-1`), T Copy; `unchecked` only |
 | `eprint_str` | `str` | `void` |
 | `eprint_nl` | none | `void` |
 | `fs_read_file` | `str`, `&mut str` | `bool` |
@@ -287,7 +287,9 @@ expression statement defaults to `f64` (§03.4).
    variables; a reference parameter expects a borrow expression `&x`/`&mut x`
    of the matching base type and mutability (type mismatch is `E0306` at the
    argument, i.e. the `&` token) or a reference parameter variable (a
-   reborrow). Temporary argument borrows live until the call expression
+   reborrow). A reference variable or place of type `&mut T` also satisfies a
+   `&T` parameter, and a `&mut [T]` variable a `&[T]` parameter: the view is
+   reborrowed as shared for the call (§07.2). Temporary argument borrows live until the call expression
    completes (§07.2). `synth` of the call is the declared return type, which
    may be `void`.
 
@@ -702,6 +704,20 @@ operator token (`-`, `!`, `+`, `*`, `/`, `%`, `==`, `<`, `&&`, etc.).
   (`E0349`); reference fields follow §07.2. Duplicate field
   names are `E0302` at the second field name. Duplicate type names in the
   type namespace are `E0302` at the second type declaration.
+* **Sealed structs.** A field may be marked `pub`. A struct with at least one
+  marked field is *sealed*: its fields depend on each other, and only its own
+  module may change them. In every other module
+  * an unmarked field cannot be named in any expression (`E0371` at the field
+    name);
+  * a marked field can be read and borrowed with `&`; assigning it, compound
+    assignment to it, and `&mut` borrows of it or of anything inside it are
+    `E0371` at the field name;
+  * the struct cannot be built with a struct literal (`E0371` at the struct
+    name) and cannot be given a destructor (`E0371`).
+
+  Type arguments, generic instantiation and inlining do not widen access: the
+  module that contains the source text of the access decides. `unchecked`
+  does not lift these rules. A struct with no marked field is unchanged.
 * Struct literal `Name { f: e, ... }`:
   * `Name` must resolve to a struct in the type namespace; unknown is `E0303`
     at the name token, and an enum or non-type is `E0322` at the name token.
@@ -960,6 +976,11 @@ Exact positions and messages are normative in `spec/diagnostics.md`.
   may be used as a local, parameter, or return type (not a struct field/enum
   payload, `E0343`), is consumed by `join`/`detach`, cannot be copied, cannot
   be discarded as an expression statement (`E0331`), and is not Send.
+* **`Copy` marker.** `Copy` is a predeclared trait usable in bounds
+  (`T: Copy`). It holds exactly for the Copy types of §07.1 and for a type
+  parameter whose own bounds include it. It has no methods; implementing it,
+  negatively or positively, is `E0366`, and declaring a trait named `Copy` is
+  `E0302`. An unmet bound is `E0363`.
 * **Send/Share rules:** `Send` and `Share` are built-in marker traits
   predeclared in the trait namespace (usable in generic bounds such as
   `T: Send` or `T: Share+Send`, with `Share` implying `Send`). Send types are
@@ -978,11 +999,14 @@ Exact positions and messages are normative in `spec/diagnostics.md`.
   `impl Share for T {}`; positive impls must be well-formed: no methods,
   declared struct/enum target, and the target's fields/payloads may not
   transitively contain references, slices, `buf`, or `Thread` (raw pointers are
-  permitted for lock-free node handles; nested explicit negative impls reject
+  permitted for lock-free node handles; so is an unmarked `buf` field of a
+  sealed struct when the impl is in the struct's own module, because no other
+  code can reach the handle; nested explicit negative impls reject
   the opt-in); generic positive impls require the matching Send/Share bound on
   their type parameters (`E0439`). Overlapping/duplicate or positive/negative
   conflicting marker impls are `E0440` at the second trait name. `Share`
-  implies `Send`; a type opted out of `Send` is not Share. `chan`/`chan[T]`,
+  implies `Send`; a type opted out of `Send` is not Share, and a type opted
+  into `Send` alone is not Share. `chan`/`chan[T]`,
   `mutex`/`mutex[T]`, and `atomic`/`atomic[T]` are Share; mutable module
   `global` cells (§06.14) are safe to
   access from any thread: scalar atoms (`bool`/integers/`f32`/`f64`) use
@@ -1172,26 +1196,46 @@ The M4 builtin functions added in §03.2 have the following typing:
 * `eprint_str(str)` / `eprint_nl()`: write bytes plus optional newline to
   standard error; deterministic relative to `print_*` ordering within one
   thread (both unbuffered).
-* `buf_new() -> buf`, `buf_reserve(buf, i64) -> void`, `buf_free(buf) -> void`,
+* `buf_new() -> buf`, `buf_reserve[T](buf, i64) -> void`,
+  `buf_free[T](buf, i64, i64) -> void`, `buf_free[T](buf) -> void`,
   `slot_load[T](buf, i64) -> T`, `slot_store[T](buf, i64, T) -> void`,
   `slot_get_opt[T](buf, i64, i64) -> Option[T]`, and
-  `slot_try_push[T](buf, i64, i64, T) -> i64`: runtime slot-buffer handle used
-  by the in-language collections. The `slot_get_opt` helper returns `None`
+  `slot_try_push[T](buf, i64, i64, T) -> i64`: the raw slot buffer that
+  in-language collections are built on. Slots are untyped storage, so every
+  one of these except `buf_new` is `E0368` at the callee outside a lexically
+  enclosing `unchecked` block; a lambda body does not inherit the block around
+  it. `buf_new` is safe because no safe operation can use the empty handle it
+  returns. None of them can be used as a function value (`E0316`). The author
+  of the block promises that a buffer is used with one element type, that a
+  value moved out of a slot is not used through that slot again, and that a
+  slot reference does not outlive the storage (§07.7, §07.11).
+  * `buf_reserve[T]` reserves slots of `sizeof(T)` bytes; without a type
+    argument a slot has 16 bytes, which fits every Copy scalar and `str`.
+  * `slot_store[T]` moves the value in without destroying what was there;
+    `slot_load[T]` moves it out (a copy when `T` is Copy).
+  * `slot_load[&T]` and `slot_load[&mut T]` yield a reference to the value in
+    the slot, whose origin is external (§07.2).
+  * `buf_free[T](b, lo, hi)` destroys the values in slots `lo..hi`, last
+    first, and keeps the storage; it does nothing when `T` is not
+    drop-managed. `buf_free(b)` releases the storage and leaves an empty handle
+    that can be reserved again. `buf_free[T](b)` releases the storage and the
+    handle itself, which must not be used afterwards.
+
+  `T` may be any value type that contains no reference, slice or `Thread`
+  (`E0343`; a reference written directly is `E0327` everywhere except in
+  `slot_load`); `slot_get_opt` and `slot_try_push` need a Copy `T` (`E0343`).
+  The `slot_get_opt` helper returns `None`
   when `index < 0`, `length <= 0`, `index >= length`, or `index` is beyond the
   runtime buffer capacity; otherwise it returns `Some(slot_load[T](buf, index))`.
   The `slot_try_push` helper stores `value` at `index` and returns `index + 1`
   only when `0 <= index < cap` and `0 <= index < buffer capacity`; otherwise it
-  changes nothing and returns `-1`. Both are memory-safe checked operations
-  with no unchecked access. All four MUST be called with exactly one explicit type argument `T`
-  and `T` must be a Copy scalar type or `str` (`E0342` wrong type-argument
-  count; `E0343` non-Copy-scalar type). A missing type argument is `E0342` at
-  the callee. `buf_reserve` accepts a non-negative capacity (negative capacity
+  changes nothing and returns `-1`. The four `slot_*` builtins and
+  the three-argument `buf_free` MUST be called with exactly one explicit type
+  argument (`E0342` at the callee). `buf_reserve` accepts a non-negative capacity (negative capacity
   traps `R0010`; integer overflow/OOM traps `R0013`); `slot_load`/`slot_store`
-  trap `R0010` when the slot index is out of range; `buf_free` releases
+  trap `R0010` when the slot index is out of range; `buf_free(b)` releases
   storage idempotently and leaves all Copy aliases observing an empty
-  (`cap == 0`) handle that may be reserved again; handles are Copy handles
-  (not Send), and the stdlib treats buffers as single-owner values by
-  convention.
+  (`cap == 0`) handle that may be reserved again.
 
 ## §03.18 Production safety typing (`?`, `drop`, attributes, exports)
 
@@ -1298,7 +1342,7 @@ typing and representation rules are:
   values; NaN payload/sign is not observable). They may be locals, parameters,
   returns, struct fields, enum payloads, fixed-array element types
   (`f32[N]`/`f64[N]`), reference bases (`&f32`, `&mut f64`), generic type
-  arguments, and `slot_load`/`slot_store` element types. They are never
+  arguments, and slot element types. They are never
   `void`, `Thread`, or drop-managed.
 * **Layout:** `f32` is 4 bytes with 4-byte alignment; `f64` is 8 bytes with
   8-byte alignment (LP64/C ABI, §12.4). `@repr(c)` structs and `extern "C"`
@@ -1391,7 +1435,7 @@ methods, explicit implementations, and bounds (§06.16):
   ordinary parameters), associated type declarations, and required methods
   (§06.16). Method declarations are signature-only (body or contract clauses
   are `E0362` at the method name), the first parameter MUST be exactly the
-  named type `Self` by value, method and parameter names are unique within the
+  named type `Self` by value or the shared reference `&Self`, method and parameter names are unique within the
   trait (`E0302`/`E0313`), and method type parameters use the explicit
   `[P: Bound + ...]` form. Trait type parameters and `Self` are in scope in
   method signatures and may appear as bare named types or nested in type
@@ -1520,11 +1564,12 @@ methods, explicit implementations, and bounds (§06.16):
   resolves inherent implementations first, then the unique applicable trait
   implementation for the receiver's concrete resolved type (§04.23); there are
   no trait objects, vtables, dynamic dispatch, or hidden runtime metadata.
-  The receiver is passed as the method's `Self` parameter by value: Copy
-  receivers copy, move-only receivers move under the ordinary
-  `E0401`/`E0402` rules, and no implicit borrow or dereference is inserted
-  (use a reference implementation target and an explicit `&`/`&mut` value or
-  pass the receiver normally). `&mut Self` as a method's first parameter is
+  The receiver is passed as the method's first parameter: a `Self` receiver
+  copies when it is Copy and moves otherwise under the ordinary
+  `E0401`/`E0402` rules; a method that takes `&Self` is called on an expression
+  of type `&T` (or a `&mut T` view, §07.2) and does not consume the value. No
+  implicit borrow or dereference is inserted, so `x.m()` on a value of type `T`
+  does not find a `&Self` method (`E0365`); write `(&x).m()`. `&mut Self` as a method's first parameter is
   not accepted (`E0362` in the trait declaration; `E0365`/`E0424` mismatch in
   an implementation). Method arguments follow ordinary call argument and
   reference-reborrow rules.
@@ -1741,8 +1786,9 @@ to or returned from functions and prelude combinators.
 * **Captures.** Free local variables referenced in a lambda body are captured
   by value when the lambda expression is evaluated. Capture types must be
   Copy value types: `bool`, integer, `f32`/`f64`, `str`, Copy handles
-  (`chan`/`mutex`/`atomic`/`buf`), or a nested function value; aggregates
-  (struct/enum), references, slices, raw pointers, fixed arrays, and
+  (`chan`/`mutex`/`atomic`), or a nested function value; aggregates
+  (struct/enum), references, slices, raw pointers, `buf` (a function value is
+  Send, a buffer is not), fixed arrays, and
   block-scoped constants cannot be captured (`E0411` at the captured
   identifier for the first two; block constants report `E0411`). Module
   constants and module globals referenced in the body are not captures; they

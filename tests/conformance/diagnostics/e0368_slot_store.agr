@@ -1,0 +1,8 @@
+// test: writing a raw slot needs an unchecked block
+// expect-error: E0368
+// expect-error-span: 6:5-6:6
+i32 main() {
+    buf b = buf_new();
+    slot_store[str](b, 0, "x");
+    return 0;
+}

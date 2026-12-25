@@ -1,7 +1,12 @@
-// test: e0327_slot_ref_type
+// test: a reference cannot be stored in a slot
 // expect-error: E0327
-// expect-error-span: 6:22-6:23
+// expect-error-span: 9:20-9:21
 i32 main() {
+    i32 x = 1;
     buf b = buf_new();
-    return slot_load[&i32](b, 0);
+    unchecked "proof: the buffer is local to this function" {
+        buf_reserve[i32](b, 1);
+        slot_store[&i32](b, 0, &x);
+    }
+    return 0;
 }

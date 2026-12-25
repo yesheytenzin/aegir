@@ -1,0 +1,10 @@
+// test: the key table of a Set cannot be reached
+// expect-error: E0371
+// expect-error-span: 8:28-8:29
+import collections::set;
+import collections::key;
+i32 main() {
+    Set[i64] s = set_new[i64]();
+    keys_clear[i64](&mut s.table);
+    return 0;
+}

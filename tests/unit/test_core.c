@@ -1056,7 +1056,9 @@ static void test_ffi_callbacks(void) {
         CHECK(rt_ffi_strlen((void *)"abc") == 3);
         CHECK(rt_ffi_strlen(NULL) == 0);
         rt_ffi_str_copy((void *)"xyz", &cp, &cl);
-        CHECK(cl == 3 && cp != NULL && memcmp(cp, "xyz", 3) == 0);
+        CHECK((cl & RT_STR_LEN_MASK) == 3u && cp != NULL &&
+              memcmp(cp, "xyz", 3) == 0);
+        rt_str_release(cp, cl);
         cs = (char *)rt_ffi_str_to_cstr((const uint8_t *)"ab", 2);
         CHECK(cs != NULL && strcmp(cs, "ab") == 0);
         rt_ffi_free(cs);
@@ -1592,9 +1594,9 @@ static void test_optimizer_proofs_and_inlining(void) {
             CHECK(optimize_module(m, 2, true, &stats, &err));
             CHECK(bc_verify(m, &err));
             CHECK(emit_c_module(m, &eo, &c, &n, &err));
-            CHECK(c != NULL && strstr(c, "->f0.d[ag_i]") != NULL);
-            CHECK(c != NULL &&
-                  strstr(c, "ag_t = ag_s[") == NULL);
+            CHECK(c != NULL && strstr(c, ".f0.d[") != NULL);
+            /* No array value is ever copied. */
+            CHECK(c != NULL && strstr(c, ".f0;") == NULL);
             vr = vm_run(m);
             CHECK(!vr.trapped && vr.exit_value == 10);
             free(c);
@@ -2801,9 +2803,13 @@ static void test_string_interpolation(void) {
     CHECK(rt_format_f64(0.0 / 0.0, buf, sizeof(buf)) == 3u &&
           memcmp(buf, "nan", 3) == 0);
     rt_str_from_i32(42, &sp, &sn);
-    CHECK(sn == 2u && sp != NULL && memcmp(sp, "42", 2) == 0);
+    CHECK((sn & RT_STR_LEN_MASK) == 2u && sp != NULL &&
+          memcmp(sp, "42", 2) == 0);
+    rt_str_release(sp, sn);
     rt_str_from_bool(false, &sp, &sn);
-    CHECK(sn == 5u && sp != NULL && memcmp(sp, "false", 5) == 0);
+    CHECK((sn & RT_STR_LEN_MASK) == 5u && sp != NULL &&
+          memcmp(sp, "false", 5) == 0);
+    rt_str_release(sp, sn);
 
     m = compile_text_module(
         "i32 side(i32 x) { return x * 2; }\n"
@@ -4573,15 +4579,15 @@ static void test_native_targets(void) {
 static void test_arm64_encoder(void) {
     X64Asm a;
     a64_init(&a);
-    a64_mov_rr(&a, true, 0, 19);
-    a64_neg(&a, true, 0);
-    a64_brk(&a);
+    a64_mov_ri64(&a, (XReg)0, UINT64_C(0xFFFFFFFFFFFF1234));
+    a64_mov_ri32(&a, (XReg)3, 0x12340000u);
+    a64_lea(&a, (XReg)A64_SP, (XReg)A64_SP, -4096);
     a64_ret(&a);
     CHECK(a.text_len == 16);
     if (a.text_len == 16) {
-        CHECK(le32_at(a.text) == 0xaa1303e0u);      /* mov x0, x19 */
-        CHECK(le32_at(a.text + 4) == 0xeb0003e0u);  /* negs x0, x0 */
-        CHECK(le32_at(a.text + 8) == 0xd4200000u);  /* brk #0 */
+        CHECK(le32_at(a.text) == 0x929db960u);      /* movn x0, #60875 */
+        CHECK(le32_at(a.text + 4) == 0x52a24683u);  /* movz w3, #4660, lsl 16 */
+        CHECK(le32_at(a.text + 8) == 0xd14007ffu);  /* sub sp, sp, #1, lsl 12 */
         CHECK(le32_at(a.text + 12) == 0xd65f03c0u); /* ret */
     }
     x64_free(&a);

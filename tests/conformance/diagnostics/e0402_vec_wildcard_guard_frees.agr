@@ -1,0 +1,18 @@
+// test: a guard runs before later arms read the borrowed payload
+// expect-error: E0402
+// expect-error-span: 13:20-13:21
+import collections::vec;
+bool clear(&mut Vec[str] v) {
+    vec_free[str](v);
+    return false;
+}
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    match (vec_ref[str](&v, 0)) {
+        _ if clear(&mut v) => { }
+        Option::Some(s) => { print_str(*s); }
+        Option::None => { }
+    }
+    return 0;
+}

@@ -89,9 +89,17 @@ static const char *keyword_for(const uint8_t *s, size_t len, TokenKind *out) {
         {"scope", 5, TK_KW_SCOPE},
         {"async", 5, TK_KW_ASYNC},
     };
+    static const uint8_t starts[(size_t)'z' + 1u] = {
+        ['a'] = 1, ['b'] = 1, ['c'] = 1, ['d'] = 1, ['e'] = 1, ['f'] = 1,
+        ['g'] = 1, ['i'] = 1, ['l'] = 1, ['m'] = 1, ['p'] = 1, ['r'] = 1,
+        ['s'] = 1, ['t'] = 1, ['u'] = 1, ['v'] = 1, ['w'] = 1};
     size_t i;
+    if (len < 2u || len > 9u || s[0] > (uint8_t)'z' || starts[s[0]] == 0u) {
+        return NULL;
+    }
     for (i = 0; i < sizeof(kws) / sizeof(kws[0]); i++) {
-        if (kws[i].len == len && memcmp(kws[i].text, s, len) == 0) {
+        if (kws[i].len == len && kws[i].text[0] == (char)s[0] &&
+            memcmp(kws[i].text, s, len) == 0) {
             *out = kws[i].kind;
             return kws[i].text;
         }
@@ -320,6 +328,7 @@ static bool lex_string(LexState *ls, size_t *pos) {
             switch (b) {
             case (uint8_t)'n': decoded = 0x0Au; break;
             case (uint8_t)'t': decoded = 0x09u; break;
+            case (uint8_t)'r': decoded = 0x0Du; break;
             case (uint8_t)'\\': decoded = 0x5Cu; break;
             case (uint8_t)'"': decoded = 0x22u; break;
             case (uint8_t)'0': decoded = 0x00u; break;
@@ -634,6 +643,7 @@ static bool lex_interp_string(LexState *ls, size_t *pos, size_t depth) {
             switch (b) {
             case (uint8_t)'n': decoded = 0x0Au; break;
             case (uint8_t)'t': decoded = 0x09u; break;
+            case (uint8_t)'r': decoded = 0x0Du; break;
             case (uint8_t)'\\': decoded = 0x5Cu; break;
             case (uint8_t)'"': decoded = 0x22u; break;
             case (uint8_t)'0': decoded = 0x00u; break;

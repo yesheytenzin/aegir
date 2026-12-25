@@ -1,0 +1,8 @@
+// test: reading an optional raw slot needs an unchecked block
+// expect-error: E0368
+// expect-error-span: 6:36-6:37
+i32 main() {
+    buf b = buf_new();
+    print_bool(option_is_none[i32](slot_get_opt[i32](b, 0, 1)));
+    return 0;
+}

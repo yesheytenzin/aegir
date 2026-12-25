@@ -4,7 +4,6 @@
 #include <string.h>
 
 #define X64_R_X86_64_64 1u
-#define X64_R_X86_64_PC32 2u
 #define X64_R_X86_64_PLT32 4u
 #define X64_R_X86_64_TPOFF32 23u
 #define X64_R_AARCH64_ABS64 257u
@@ -60,6 +59,7 @@ void x64_free(X64Asm *a) {
         free(a->syms[i].name);
     }
     free(a->syms);
+    free(a->undef_index);
     free(a->labels);
     free(a->fixups);
     free(a->relocs);
@@ -170,6 +170,18 @@ void x64_emit_u32(X64Asm *a, uint32_t v) {
 void x64_emit_u64(X64Asm *a, uint64_t v) {
     x64_emit_u32(a, (uint32_t)(v & UINT32_MAX));
     x64_emit_u32(a, (uint32_t)(v >> 32));
+}
+
+void x64_emit_bytes(X64Asm *a, const uint8_t *p, size_t n) {
+    if (a == NULL || a->failed) {
+        return;
+    }
+    if (!x_reserve_u8(&a->text, &a->text_cap, a->text_len + n)) {
+        x_fail(a);
+        return;
+    }
+    memcpy(a->text + a->text_len, p, n);
+    a->text_len += n;
 }
 
 size_t x64_text_len(const X64Asm *a) { return a->text_len; }
@@ -284,15 +296,57 @@ static uint32_t x_add_sym_raw(X64Asm *a, const char *name, uint8_t bind,
     return (uint32_t)a->nsyms++;
 }
 
-uint32_t x64_undef_sym(X64Asm *a, const char *name) {
+/* Slot of name in the open-addressed index of undefined symbols: the slot that
+ * holds it or the free one where it belongs. */
+static size_t x_undef_slot(const X64Asm *a, const char *name) {
+    size_t mask = a->undef_cap - 1u;
+    uint32_t h = 2166136261u;
     size_t i;
-    for (i = 0; i < a->nsyms; i++) {
-        if (a->syms[i].section == 0 && strcmp(a->syms[i].name, name) == 0) {
-            return (uint32_t)i;
-        }
+    for (i = 0; name[i] != '\0'; i++) {
+        h = (h ^ (uint8_t)name[i]) * 16777619u;
     }
-    return x_add_sym_raw(a, name, XSYM_GLOBAL, XSYM_TYPE_NOTYPE,
-                         XSYM_VIS_DEFAULT);
+    i = (size_t)h & mask;
+    while (a->undef_index[i] != 0 &&
+           strcmp(a->syms[a->undef_index[i] - 1u].name, name) != 0) {
+        i = (i + 1u) & mask;
+    }
+    return i;
+}
+
+uint32_t x64_undef_sym(X64Asm *a, const char *name) {
+    size_t slot;
+    uint32_t id;
+    if ((a->nundef + 1u) * 2u > a->undef_cap) {
+        uint32_t *old = a->undef_index;
+        size_t old_cap = a->undef_cap;
+        size_t cap = old_cap == 0 ? 64u : old_cap * 2u;
+        size_t i;
+        uint32_t *grown = (uint32_t *)calloc(cap, sizeof(uint32_t));
+        if (grown == NULL) {
+            x_fail(a);
+            return 0;
+        }
+        a->undef_index = grown;
+        a->undef_cap = cap;
+        for (i = 0; i < old_cap; i++) {
+            if (old[i] != 0) {
+                grown[x_undef_slot(a, a->syms[old[i] - 1u].name)] = old[i];
+            }
+        }
+        free(old);
+    }
+    slot = x_undef_slot(a, name);
+    if (a->undef_index[slot] != 0) {
+        return a->undef_index[slot] - 1u;
+    }
+    id = x_add_sym_raw(a, name, XSYM_GLOBAL, XSYM_TYPE_NOTYPE,
+                       XSYM_VIS_DEFAULT);
+    if (a->failed) {
+        return 0;
+    }
+    a->undef_index[slot] = id + 1u;
+    a->nundef++;
+    return id;
 }
 
 uint32_t x64_new_func_sym(X64Asm *a, const char *name, XSymBind bind) {
@@ -463,15 +517,6 @@ static void x_modrm_rr(X64Asm *a, uint32_t reg, uint32_t rm) {
     x_text_u8(a, (uint8_t)(0xC0u | ((reg & 7u) << 3) | (rm & 7u)));
 }
 
-static void x_modrm_mem(X64Asm *a, uint32_t reg, uint32_t base, int32_t disp) {
-    uint32_t rm = base & 7u;
-    x_text_u8(a, (uint8_t)(0x80u | ((reg & 7u) << 3) | rm));
-    if (rm == 4u) {
-        x_text_u8(a, 0x24u);
-    }
-    x64_emit_u32(a, (uint32_t)disp);
-}
-
 static void x_emit_disp_fixup(X64Asm *a, uint32_t label) {
     size_t off = a->text_len;
     x64_emit_u32(a, 0u);
@@ -520,13 +565,6 @@ void x64_lea_label(X64Asm *a, XReg dst, uint32_t label) {
     x_emit_disp_fixup(a, label);
 }
 
-void x64_lea_sym(X64Asm *a, XReg dst, uint32_t sym) {
-    x_rex(a, true, dst, 0);
-    x_text_u8(a, 0x8Du);
-    x_text_u8(a, (uint8_t)(((dst & 7) << 3) | 0x05));
-    x_emit_disp_reloc(a, sym, X64_R_X86_64_PC32);
-}
-
 void x64_tls_addr(X64Asm *a, XReg dst, uint32_t sym) {
     size_t off;
     if ((size_t)sym < a->nsyms && a->syms[sym].section == 0) {
@@ -562,20 +600,7 @@ void x64_pop(X64Asm *a, XReg reg) {
     x_text_u8(a, (uint8_t)(0x58u + ((unsigned)reg & 7u)));
 }
 
-void x64_enter_frame(X64Asm *a, uint32_t frame_size) {
-    x64_push(a, XRBP);
-    x64_mov_rr(a, true, XRBP, XRSP);
-    x64_alu_ri32(a, 5u, true, XRSP, (int32_t)frame_size);
-}
-
-void x64_leave(X64Asm *a) { x_text_u8(a, 0xC9u); }
 void x64_ret(X64Asm *a) { x_text_u8(a, 0xC3u); }
-
-void x64_mov_rr(X64Asm *a, bool is64, XReg dst, XReg src) {
-    x_rex(a, is64, src, dst);
-    x_text_u8(a, 0x89u);
-    x_modrm_rr(a, src, dst);
-}
 
 void x64_mov_ri64(X64Asm *a, XReg dst, uint64_t imm) {
     x_rex(a, true, 0, dst);
@@ -589,363 +614,11 @@ void x64_mov_ri32(X64Asm *a, XReg dst, uint32_t imm) {
     x64_emit_u32(a, imm);
 }
 
-void x64_mov_rm(X64Asm *a, bool is64, XReg dst, XReg base, int32_t disp) {
-    x_rex(a, is64, dst, base);
-    x_text_u8(a, 0x8Bu);
-    x_modrm_mem(a, dst, base, disp);
-}
-
-void x64_mov_mr(X64Asm *a, bool is64, XReg base, int32_t disp, XReg src) {
-    x_rex(a, is64, src, base);
-    x_text_u8(a, 0x89u);
-    x_modrm_mem(a, src, base, disp);
-}
-
-void x64_mov_m8_ri8(X64Asm *a, XReg base, int32_t disp, uint8_t imm) {
-    x_rex(a, false, 0, base);
-    x_text_u8(a, 0xC6u);
-    x_modrm_mem(a, 0, base, disp);
-    x_text_u8(a, imm);
-}
-
-void x64_mov_m32_ri32(X64Asm *a, XReg base, int32_t disp, uint32_t imm) {
-    x_rex(a, false, 0, base);
-    x_text_u8(a, 0xC7u);
-    x_modrm_mem(a, 0, base, disp);
-    x64_emit_u32(a, imm);
-}
-
-void x64_mov_m64_ri32(X64Asm *a, XReg base, int32_t disp, int32_t imm) {
-    x_rex(a, true, 0, base);
-    x_text_u8(a, 0xC7u);
-    x_modrm_mem(a, 0, base, disp);
-    x64_emit_u32(a, (uint32_t)imm);
-}
-
-void x64_movzx_r32_m8(X64Asm *a, XReg dst, XReg base, int32_t disp) {
-    x_rex(a, false, dst, base);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0xB6u);
-    x_modrm_mem(a, dst, base, disp);
-}
-
-void x64_movsxd_r64_m32(X64Asm *a, XReg dst, XReg base, int32_t disp) {
-    x_rex(a, true, dst, base);
-    x_text_u8(a, 0x63u);
-    x_modrm_mem(a, dst, base, disp);
-}
-
-void x64_mov_m8_r8(X64Asm *a, XReg base, int32_t disp, XReg src) {
-    /* Force a REX prefix when using spl/bpl/sil/dil or r8b..r15b. */
-    if (src >= 4 || base >= 8) {
-        uint8_t rex = 0x40u;
-        if (src >= 8) {
-            rex |= 0x04u;
-        }
-        if (base >= 8) {
-            rex |= 0x01u;
-        }
-        x_text_u8(a, rex);
-    }
-    x_text_u8(a, 0x88u);
-    x_modrm_mem(a, src, base, disp);
-}
-
-void x64_lea(X64Asm *a, XReg dst, XReg base, int32_t disp) {
-    x_rex(a, true, dst, base);
-    x_text_u8(a, 0x8Du);
-    x_modrm_mem(a, dst, base, disp);
-}
-
-void x64_alu_rr(X64Asm *a, uint8_t opcode, bool is64, XReg dst, XReg src) {
-    x_rex(a, is64, src, dst);
-    x_text_u8(a, opcode);
-    x_modrm_rr(a, src, dst);
-}
-
-void x64_alu_ri32(X64Asm *a, uint8_t ext, bool is64, XReg dst, int32_t imm) {
-    x_rex(a, is64, 0, dst);
-    x_text_u8(a, 0x81u);
-    x_modrm_rr(a, ext, dst);
-    x64_emit_u32(a, (uint32_t)imm);
-}
-
-void x64_test_rr(X64Asm *a, bool is64, XReg a_reg, XReg b_reg) {
-    x_rex(a, is64, b_reg, a_reg);
-    x_text_u8(a, 0x85u);
-    x_modrm_rr(a, b_reg, a_reg);
-}
-
-void x64_cmp_rr(X64Asm *a, bool is64, XReg lhs, XReg rhs) {
-    x_rex(a, is64, rhs, lhs);
-    x_text_u8(a, 0x39u);
-    x_modrm_rr(a, rhs, lhs);
-}
-
-void x64_cmp_ri32(X64Asm *a, bool is64, XReg lhs, int32_t imm) {
-    x_rex(a, is64, 0, lhs);
-    x_text_u8(a, 0x81u);
-    x_modrm_rr(a, 7, lhs);
-    x64_emit_u32(a, (uint32_t)imm);
-}
-
-void x64_cmp_m8_ri8(X64Asm *a, XReg base, int32_t disp, uint8_t imm) {
-    x_rex(a, false, 0, base);
-    x_text_u8(a, 0x80u);
-    x_modrm_mem(a, 7, base, disp);
-    x_text_u8(a, imm);
-}
-
-void x64_imul_rr(X64Asm *a, bool is64, XReg dst, XReg src) {
-    x_rex(a, is64, dst, src);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0xAFu);
-    x_modrm_rr(a, dst, src);
-}
-
-void x64_neg(X64Asm *a, bool is64, XReg reg) {
-    x_rex(a, is64, 0, reg);
-    x_text_u8(a, 0xF7u);
-    x_modrm_rr(a, 3, reg);
-}
-
-void x64_not(X64Asm *a, bool is64, XReg reg) {
-    x_rex(a, is64, 0, reg);
-    x_text_u8(a, 0xF7u);
-    x_modrm_rr(a, 2, reg);
-}
-
-void x64_shift_cl(X64Asm *a, uint8_t ext, bool is64, XReg dst) {
-    x_rex(a, is64, 0, dst);
-    x_text_u8(a, 0xD3u);
-    x_modrm_rr(a, ext, dst);
-}
-
-void x64_shift_imm8(X64Asm *a, uint8_t ext, bool is64, XReg dst, uint8_t imm) {
-    x_rex(a, is64, 0, dst);
-    x_text_u8(a, 0xC1u);
-    x_modrm_rr(a, ext, dst);
-    x_text_u8(a, imm);
-}
-
 void x64_cdq(X64Asm *a) { x_text_u8(a, 0x99u); }
 
 void x64_cqo(X64Asm *a) {
     x_text_u8(a, 0x48u);
     x_text_u8(a, 0x99u);
-}
-
-void x64_idiv(X64Asm *a, bool is64, XReg src) {
-    x_rex(a, is64, 0, src);
-    x_text_u8(a, 0xF7u);
-    x_modrm_rr(a, 7, src);
-}
-
-void x64_div(X64Asm *a, bool is64, XReg src) {
-    x_rex(a, is64, 0, src);
-    x_text_u8(a, 0xF7u);
-    x_modrm_rr(a, 6, src);
-}
-
-void x64_setcc(X64Asm *a, XCond cond, XReg dst8) {
-    if (dst8 >= 4) {
-        uint8_t rex = 0x40u;
-        if (dst8 >= 8) {
-            rex |= 0x01u;
-        }
-        x_text_u8(a, rex);
-    }
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, (uint8_t)(0x90u + (uint8_t)cond));
-    x_modrm_rr(a, 0, dst8);
-}
-
-void x64_mfence(X64Asm *a) {
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0xAEu);
-    x_text_u8(a, 0xF0u);
-}
-
-void x64_ud2(X64Asm *a) {
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x0Bu);
-}
-
-void x64_rep_movsb(X64Asm *a) {
-    x_text_u8(a, 0xF3u);
-    x_text_u8(a, 0xA4u);
-}
-
-void x64_rep_stosb(X64Asm *a) {
-    x_text_u8(a, 0xF3u);
-    x_text_u8(a, 0xAAu);
-}
-
-void x64_cld(X64Asm *a) { x_text_u8(a, 0xFCu); }
-void x64_std(X64Asm *a) { x_text_u8(a, 0xFDu); }
-
-static void x_sse_prefix_rex(X64Asm *a, uint8_t prefix, bool w, uint32_t reg,
-                             uint32_t base) {
-    if (prefix != 0u) {
-        x_text_u8(a, prefix);
-    }
-    if (w || reg >= 8u || base >= 8u) {
-        uint8_t rex = 0x40u;
-        if (w) {
-            rex |= 0x08u;
-        }
-        if (reg >= 8u) {
-            rex |= 0x04u;
-        }
-        if (base >= 8u) {
-            rex |= 0x01u;
-        }
-        x_text_u8(a, rex);
-    }
-}
-
-void x64_movss_load(X64Asm *a, uint8_t xmm, XReg base, int32_t disp) {
-    x_sse_prefix_rex(a, 0xF3u, false, xmm, base);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x10u);
-    x_modrm_mem(a, xmm, base, disp);
-}
-
-void x64_movss_store(X64Asm *a, XReg base, int32_t disp, uint8_t xmm) {
-    x_sse_prefix_rex(a, 0xF3u, false, xmm, base);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x11u);
-    x_modrm_mem(a, xmm, base, disp);
-}
-
-void x64_movsd_load(X64Asm *a, uint8_t xmm, XReg base, int32_t disp) {
-    x_sse_prefix_rex(a, 0xF2u, false, xmm, base);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x10u);
-    x_modrm_mem(a, xmm, base, disp);
-}
-
-void x64_movsd_store(X64Asm *a, XReg base, int32_t disp, uint8_t xmm) {
-    x_sse_prefix_rex(a, 0xF2u, false, xmm, base);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x11u);
-    x_modrm_mem(a, xmm, base, disp);
-}
-
-void x64_movq_load(X64Asm *a, uint8_t xmm, XReg base, int32_t disp) {
-    x_sse_prefix_rex(a, 0xF3u, false, xmm, base);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x7Eu);
-    x_modrm_mem(a, xmm, base, disp);
-}
-
-void x64_movq_store(X64Asm *a, XReg base, int32_t disp, uint8_t xmm) {
-    x_sse_prefix_rex(a, 0x66u, false, xmm, base);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0xD6u);
-    x_modrm_mem(a, xmm, base, disp);
-}
-
-void x64_movd_xmm_gpr(X64Asm *a, uint8_t xmm, XReg src) {
-    x_sse_prefix_rex(a, 0x66u, false, xmm, src);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x6Eu);
-    x_modrm_rr(a, xmm, src);
-}
-
-void x64_movd_gpr_xmm(X64Asm *a, XReg dst, uint8_t xmm) {
-    x_sse_prefix_rex(a, 0x66u, false, xmm, dst);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x7Eu);
-    x_modrm_rr(a, xmm, dst);
-}
-
-void x64_movq_xmm_gpr(X64Asm *a, uint8_t xmm, XReg src) {
-    x_sse_prefix_rex(a, 0x66u, true, xmm, src);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x6Eu);
-    x_modrm_rr(a, xmm, src);
-}
-
-void x64_movq_gpr_xmm(X64Asm *a, XReg dst, uint8_t xmm) {
-    x_sse_prefix_rex(a, 0x66u, true, xmm, dst);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x7Eu);
-    x_modrm_rr(a, xmm, dst);
-}
-
-void x64_sse_arith(X64Asm *a, uint8_t prefix, uint8_t opcode, uint8_t dst,
-                   uint8_t src) {
-    x_sse_prefix_rex(a, prefix, false, dst, src);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, opcode);
-    x_modrm_rr(a, dst, src);
-}
-
-void x64_ucomiss(X64Asm *a, uint8_t lhs, uint8_t rhs) {
-    x_sse_prefix_rex(a, 0x00u, false, lhs, rhs);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x2Eu);
-    x_modrm_rr(a, lhs, rhs);
-}
-
-void x64_ucomisd(X64Asm *a, uint8_t lhs, uint8_t rhs) {
-    x_text_u8(a, 0x66u);
-    if (lhs >= 8 || rhs >= 8) {
-        uint8_t rex = 0x40u;
-        if (lhs >= 8) {
-            rex |= 0x04u;
-        }
-        if (rhs >= 8) {
-            rex |= 0x01u;
-        }
-        x_text_u8(a, rex);
-    }
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x2Eu);
-    x_modrm_rr(a, lhs, rhs);
-}
-
-void x64_cvtsi2ss(X64Asm *a, bool is64, uint8_t xmm, XReg src) {
-    x_sse_prefix_rex(a, 0xF3u, is64, xmm, src);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x2Au);
-    x_modrm_rr(a, xmm, src);
-}
-
-void x64_cvtsi2sd(X64Asm *a, bool is64, uint8_t xmm, XReg src) {
-    x_sse_prefix_rex(a, 0xF2u, is64, xmm, src);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x2Au);
-    x_modrm_rr(a, xmm, src);
-}
-
-void x64_cvttss2si(X64Asm *a, bool is64, XReg dst, uint8_t xmm) {
-    x_sse_prefix_rex(a, 0xF3u, is64, dst, xmm);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x2Cu);
-    x_modrm_rr(a, dst, xmm);
-}
-
-void x64_cvttsd2si(X64Asm *a, bool is64, XReg dst, uint8_t xmm) {
-    x_sse_prefix_rex(a, 0xF2u, is64, dst, xmm);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x2Cu);
-    x_modrm_rr(a, dst, xmm);
-}
-
-void x64_cvtss2sd(X64Asm *a, uint8_t dst, uint8_t src) {
-    x_sse_prefix_rex(a, 0xF3u, false, dst, src);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x5Au);
-    x_modrm_rr(a, dst, src);
-}
-
-void x64_cvtsd2ss(X64Asm *a, uint8_t dst, uint8_t src) {
-    x_sse_prefix_rex(a, 0xF2u, false, dst, src);
-    x_text_u8(a, 0x0Fu);
-    x_text_u8(a, 0x5Au);
-    x_modrm_rr(a, dst, src);
 }
 
 /* ------------------------------------------------------------------ */

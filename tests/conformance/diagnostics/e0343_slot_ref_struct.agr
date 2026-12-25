@@ -1,0 +1,15 @@
+// test: a struct holding a reference cannot be stored in a slot
+// expect-error: E0343
+// expect-error-span: 12:9-12:10
+struct Loan {
+    &i32 r;
+}
+i32 main() {
+    i32 x = 1;
+    buf b = buf_new();
+    unchecked "proof: the buffer is local to this function" {
+        buf_reserve[i32](b, 1);
+        slot_store[Loan](b, 0, Loan { r: &x });
+    }
+    return 0;
+}

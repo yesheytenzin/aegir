@@ -1,0 +1,42 @@
+// test: a sealed generic collection from another module
+// expect: 5 5 ~5 10
+// expect: 5 ~4 ~3 ~2 ~1 ~0 
+// A sealed struct from another module: marked fields can be read, the rest is
+// reached through its functions, and it may move to another thread.
+import support::counter_stack;
+
+struct Res {
+    i64 id;
+}
+
+drop Res {
+    print_str("~"); print_i64(self.id); print_str(" ");
+}
+
+void consume(Stack[Res] s) {
+    print_i64(s.len); print_str(" ");
+}
+
+i64 depth(&Stack[Res] s) {
+    return s.len;
+}
+
+i32 main() {
+    Stack[Res] s = stack_new[Res]();
+    for (i64 i = 0; i < 6; i = i + 1) {
+        stack_push[Res](&mut s, Res { id: i });
+    }
+    match (stack_top[Res](&s)) {
+        Option::Some(r) => { print_i64(r.id); print_str(" "); }
+        Option::None => { assert(false); }
+    }
+    match (stack_pop[Res](&mut s)) {
+        Option::Some(r) => { print_i64(r.id); print_str(" "); }
+        Option::None => { assert(false); }
+    }
+    print_i64(depth(&s) + s.len); print_nl();
+    Thread t = spawn consume(s);
+    join(t);
+    print_nl();
+    return 0;
+}

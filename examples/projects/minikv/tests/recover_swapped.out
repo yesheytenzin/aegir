@@ -1,0 +1,4 @@
+recovered 2 transactions, 4 records
+dropped 2 records: record 5: wrong sequence number
+"city" = "Paro"
+"session" = "abc"

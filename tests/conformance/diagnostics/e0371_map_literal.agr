@@ -1,0 +1,9 @@
+// test: a Map cannot be built field by field
+// expect-error: E0371
+// expect-error-span: 7:23-7:24
+import collections::map;
+import collections::key;
+i32 main() {
+    Map[i64, str] m = Map[i64, str] { keys: keys_new[i64](), vals: buf_new(), len: 3, cap: 3 };
+    return 0;
+}

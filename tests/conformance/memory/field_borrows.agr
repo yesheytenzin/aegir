@@ -1,0 +1,77 @@
+// test: fields can be borrowed through locals, references and calls
+// expect: 6 24 8
+// expect: b4
+// expect: c1.5
+// Borrows of fields: of locals, through references, nested, and returned.
+import collections::vec;
+
+struct Name {
+    str text;
+    i64 uses;
+}
+
+struct Entry {
+    Name name;
+    Vec[i64] marks;
+    f64 weight;
+}
+
+struct Table {
+    Entry first;
+    Entry second;
+    i64 total;
+}
+
+&Name name_of(&Entry e) {
+    return &e.name;
+}
+
+&mut Vec[i64] marks_of(&mut Entry e) {
+    return &mut e.marks;
+}
+
+void use_name(&mut Name n) {
+    n.uses = n.uses + 1;
+}
+
+void retitle(&mut Name n, str text) {
+    n.text = text;
+}
+
+void scale(&mut f64 w, f64 by) {
+    *w = *w * by;
+}
+
+void visit(&mut Table t) {
+    use_name(&mut t.first.name);
+    use_name(&mut t.second.name);
+    use_name(&mut t.second.name);
+    vec_push[i64](marks_of(&mut t.first), 5);
+    vec_push[i64](&mut t.second.marks, 6);
+    scale(&mut t.second.weight, 4.0);
+    t.total = t.total + vec_len[i64](&t.first.marks) + vec_len[i64](&t.second.marks);
+}
+
+i64 uses(&Name n) {
+    return n.uses;
+}
+
+Entry entry(str text) {
+    return Entry { name: Name { text: text, uses: 0 }, marks: vec_new[i64](), weight: 0.5 };
+}
+
+i32 main() {
+    Table t = Table { first: entry("a"), second: entry("b"), total: 0 };
+    visit(&mut t);
+    visit(&mut t);
+    print_i64(t.total); print_str(" ");
+    print_i64(uses(name_of(&t.first)) * 10 + uses(&t.second.name)); print_str(" ");
+    print_f64(t.second.weight); print_nl();
+    &Name n = &t.second.name;
+    print_str(n.text); print_i64(n.uses); print_nl();
+    &mut Entry e = &mut t.first;
+    retitle(&mut e.name, "c");
+    scale(&mut e.weight, 3.0);
+    print_str(name_of(&t.first).text); print_f64(t.first.weight); print_nl();
+    return 0;
+}

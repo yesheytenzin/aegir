@@ -966,6 +966,7 @@ bool pkg_interface_describe(const char *dir, const char *pkg_name,
             ab_puts(&b, " { ");
             for (fi = 0; fi < sd->nfields; fi++) {
                 if (fi > 0) ab_puts(&b, "; ");
+                if (sd->fields[fi].is_pub) ab_puts(&b, "pub ");
                 canon_typeref(&sd->fields[fi].type, &b);
                 ab_puts(&b, " ");
                 ab_add(&b, sd->fields[fi].name.data,
@@ -1703,6 +1704,13 @@ static void normalize_bc_function(const BcModule *mod, const BcFunction *fn,
         case BC_ARRAY_SET_LOCAL:
         case BC_SLOT_LOAD:
         case BC_SLOT_STORE:
+        case BC_SLOT_REF:
+        case BC_SLOT_RESERVE:
+        case BC_BOX_FREE:
+        case BC_BOX_NONNULL:
+        case BC_STR_RETAIN:
+        case BC_STR_RELEASE:
+        case BC_FIELD_REF:
         case BC_FIELD_SET_LOCAL:
         case BC_FIELD_SET_REF:
             bc_type_key(mod, in->operand, b, 0);
@@ -2304,7 +2312,8 @@ bool pkg_compile_package_artifact(const char *pkg_dir, const char *pkg_name,
             free(path);
             goto fail;
         }
-        if (!bc_verify_library(mod, &lerr)) {
+        /* Above -O0 the optimizer verifies its input and its result. */
+        if (opt_level <= 0 && !bc_verify_library(mod, &lerr)) {
             aset_err(err, err_cap, "package verification failed: %s",
                      lerr != NULL ? lerr : "invalid IR");
             bc_module_destroy(mod);
@@ -2314,8 +2323,7 @@ bool pkg_compile_package_artifact(const char *pkg_dir, const char *pkg_name,
             goto fail;
         }
         if (!optimize_module_library(mod, opt_level, check_elision, &stats,
-                                     &lerr) ||
-            !bc_verify_library(mod, &lerr)) {
+                                     &lerr)) {
             aset_err(err, err_cap, "package optimization failed: %s",
                      lerr != NULL ? lerr : "invalid IR");
             bc_module_destroy(mod);

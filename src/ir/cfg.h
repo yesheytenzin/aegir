@@ -63,6 +63,10 @@ typedef struct IrCfg {
     uint32_t nrpo;
     IrCfgLoop *loops; /* owned; sorted by header */
     uint32_t nloops;
+    /* Interval of each block in a preorder walk of the dominator tree, owned,
+     * length nblocks: a dominates b when a's interval contains b's. */
+    uint32_t *dom_first; /* IR_CFG_NO_BLOCK when unreachable */
+    uint32_t *dom_last;
 } IrCfg;
 
 typedef struct IrSsaPhi {

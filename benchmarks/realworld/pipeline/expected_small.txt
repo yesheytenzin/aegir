@@ -1,0 +1,2 @@
+payments 3000 rejected 88 fees 735433
+entries 5824 total -735433 balanced true mix 6723624644723539517

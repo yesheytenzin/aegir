@@ -1,0 +1,14 @@
+// test: a match guard cannot free the Vec its payload borrows
+// expect-error: E0402
+// expect-error-span: 10:32-10:33
+import collections::vec;
+bool clr(&mut Vec[str] v) { vec_free[str](v); return true; }
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    match (vec_ref[str](&v, 0)) {
+        Option::Some(s) if clr(&mut v) => { print_str(*s); }
+        _ => { }
+    }
+    return 0;
+}

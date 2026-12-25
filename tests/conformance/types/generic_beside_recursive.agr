@@ -1,0 +1,18 @@
+// test: a generic struct holding its own type parameter is not mistaken for a cycle inside a recursive type
+// expect: 7
+// expect: 3
+struct Box[T] { T v; }
+struct List { Option[List] next; Box[i32] b; }
+
+i32 total(List l) {
+    return l.b.v;
+}
+
+i32 main() {
+    List tail = List { next: Option[List]::None, b: Box[i32] { v: 3 } };
+    print_i32(4 + tail.b.v);
+    print_nl();
+    print_i32(total(tail));
+    print_nl();
+    return 0;
+}

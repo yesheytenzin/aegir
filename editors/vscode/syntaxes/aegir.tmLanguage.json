@@ -10,7 +10,7 @@
       "begin": "\"",
       "end": "\"",
       "patterns": [
-        { "name": "constant.character.escape.aegir", "match": "\\\\[nt\\\\\"0]" }
+        { "name": "constant.character.escape.aegir", "match": "\\\\[ntr\\\\\"0]" }
       ]
     },
     {

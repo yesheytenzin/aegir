@@ -1,0 +1,22 @@
+// test: a match argument cannot change what an earlier argument borrows
+// expect-error: E0402
+// expect-error-span: 20:54-20:55
+struct P {
+    i64 x;
+}
+&P same(&P p) {
+    return p;
+}
+i64 bump(&mut P p) {
+    p.x = p.x + 7;
+    return p.x;
+}
+i64 two(&P p, i64 n) {
+    return p.x + n;
+}
+i32 main() {
+    P h = P { x: 1 };
+    bool b = true;
+    print_i64(two(same(&h), match (b) { true => bump(&mut h), false => 0 }));
+    return 0;
+}

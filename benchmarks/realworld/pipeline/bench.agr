@@ -1,0 +1,230 @@
+// Payment pipeline: threads connected by bounded channels.
+//
+// Usage: bench <payments>. A reader sends raw records, three checkers verify
+// and score them, a router sends each payment to one of four ledger shards,
+// and every shard reports its balances. Small messages, so it measures channels.
+import collections::vec;
+import math;
+import text::string;
+
+const ACCOUNTS: i64 = 4096;
+const SHARDS: i64 = 4;
+const QUEUE: i32 = 256;
+const ROUNDS: i32 = 24;
+
+struct Record {
+    i64 sequence;
+    i64 from;
+    i64 to;
+    i64 cents;
+    u64 seal;
+}
+
+struct Payment {
+    bool accepted;
+    i64 from;
+    i64 to;
+    i64 cents;
+    i64 fee;
+}
+
+struct Entry {
+    i64 account;
+    i64 cents;
+}
+
+// A channel cannot be an array element, so the four shards are fields.
+struct Shards {
+    chan[Entry] first;
+    chan[Entry] second;
+    chan[Entry] third;
+    chan[Entry] fourth;
+}
+
+struct Summary {
+    i64 shard;
+    i64 entries;
+    i64 total;
+    i64 richest;
+    u64 hash;
+}
+
+i64 next_below(&mut Rng rng, i64 n) {
+    return (rng_next(rng) >> 33) as i64 % n;
+}
+
+// Seal of a record; also the source of its risk score.
+u64 seal_of(i64 sequence, i64 from, i64 to, i64 cents) {
+    u64 h = 14695981039346656037 ^ sequence as u64;
+    for (i32 i = 0; i < ROUNDS; i += 1) {
+        h = (h ^ from as u64) * 1099511628211;
+        h = (h ^ to as u64) * 1099511628211;
+        h = (h ^ cents as u64) * 1099511628211;
+        h = h ^ (h >> 29);
+    }
+    return h;
+}
+
+void read_records(i64 payments, chan[Record] raw) {
+    Rng rng = rng_new(314);
+    for (i64 i = 0; i < payments; i += 1) {
+        i64 from = next_below(&mut rng, ACCOUNTS);
+        i64 to = next_below(&mut rng, ACCOUNTS);
+        i64 cents = 1 + next_below(&mut rng, 100000);
+        u64 seal = seal_of(i, from, to, cents);
+        if (next_below(&mut rng, 50) == 0) {
+            seal = seal ^ 1;
+        }
+        chan_send(raw, Record {
+            sequence: i, from: from, to: to, cents: cents, seal: seal
+        });
+    }
+    chan_close(raw);
+}
+
+void check_records(chan[Record] raw, chan[Payment] checked) {
+    Record r = Record {
+        sequence: 0,
+        from: 0,
+        to: 0,
+        cents: 0,
+        seal: 0
+    };
+    while (chan_recv(raw, &mut r)) {
+        u64 seal = seal_of(r.sequence, r.from, r.to, r.cents);
+        bool risky = r.cents > 90000 && seal % 16 == 0;
+        i64 fee = r.cents / 200 + (seal % 5) as i64;
+        chan_send(checked, Payment {
+            accepted: seal == r.seal && r.from != r.to && !risky, from: r.from, to: r.to, cents:
+                r.cents, fee: fee
+        });
+    }
+}
+
+// Apply entries for the accounts of one shard until its channel closes.
+void keep_ledger(i64 shard, chan[Entry] entries, chan[Summary] reports) {
+    Vec[i64] balances = vec_new[i64]();
+    for (i64 i = 0; i < ACCOUNTS / SHARDS; i += 1) {
+        vec_push[i64](&mut balances, 0);
+    }
+    Entry e = Entry {
+        account: 0,
+        cents: 0
+    };
+    i64 count = 0;
+    while (chan_recv(entries, &mut e)) {
+        i64 slot = e.account / SHARDS;
+        i64 old = option_unwrap_or[i64](vec_get[i64](&balances, slot), 0);
+        vec_set[i64](&mut balances, slot, old + e.cents);
+        count += 1;
+    }
+    i64 total = 0;
+    i64 best = 0;
+    i64 richest = 0;
+    u64 h = 14695981039346656037;
+    for (i64 i = 0; i < vec_len[i64](&balances); i += 1) {
+        i64 b = option_unwrap_or[i64](vec_get[i64](&balances, i), 0);
+        total += b;
+        h = (h ^ b as u64) * 1099511628211;
+        if (i == 0 || b > best) {
+            best = b;
+            richest = i * SHARDS + shard;
+        }
+    }
+    vec_free[i64](&mut balances);
+    chan_send(reports, Summary {
+        shard: shard, entries: count, total: total, richest: richest, hash: h
+    });
+}
+
+void post(&Shards s, i64 account, i64 cents) {
+    Entry e = Entry {
+        account: account,
+        cents: cents
+    };
+    i64 shard = account % SHARDS;
+    if (shard == 0) {
+        chan_send(s.first, e);
+    } else if (shard == 1) {
+        chan_send(s.second, e);
+    } else if (shard == 2) {
+        chan_send(s.third, e);
+    } else {
+        chan_send(s.fourth, e);
+    }
+}
+
+i32 main() {
+    i64 payments = 3000;
+    if (arg_count() > 0) {
+        payments = option_unwrap_or[i64](str_parse_i64(arg_at(0)), payments);
+    }
+    chan[Record] raw = chan_create[Record](QUEUE);
+    chan[Payment] checked = chan_create[Payment](QUEUE);
+    chan[Entry] shard0 = chan_create[Entry](QUEUE);
+    chan[Entry] shard1 = chan_create[Entry](QUEUE);
+    chan[Entry] shard2 = chan_create[Entry](QUEUE);
+    chan[Entry] shard3 = chan_create[Entry](QUEUE);
+    chan[Summary] reports = chan_create[Summary](QUEUE);
+    i64 rejected = 0;
+    i64 fees = 0;
+    scope {
+        Thread _reader = spawn read_records(payments, raw);
+        Thread _check0 = spawn check_records(raw, checked);
+        Thread _check1 = spawn check_records(raw, checked);
+        Thread _check2 = spawn check_records(raw, checked);
+        Thread _ledger0 = spawn keep_ledger(0, shard0, reports);
+        Thread _ledger1 = spawn keep_ledger(1, shard1, reports);
+        Thread _ledger2 = spawn keep_ledger(2, shard2, reports);
+        Thread _ledger3 = spawn keep_ledger(3, shard3, reports);
+        Shards shards = Shards {
+            first: shard0,
+            second: shard1,
+            third: shard2,
+            fourth: shard3
+        };
+        Payment p = Payment {
+            accepted: false,
+            from: 0,
+            to: 0,
+            cents: 0,
+            fee: 0
+        };
+        for (i64 i = 0; i < payments; i += 1) {
+            assert(chan_recv(checked, &mut p));
+            if (!p.accepted) {
+                rejected += 1;
+                continue;
+            }
+            fees += p.fee;
+            post(&shards, p.from, -p.cents - p.fee);
+            post(&shards, p.to, p.cents);
+        }
+        chan_close(shard0);
+        chan_close(shard1);
+        chan_close(shard2);
+        chan_close(shard3);
+    }
+    print_str($"payments {payments} rejected {rejected} fees {fees}");
+    print_nl();
+    // Shards finish in any order, so combine their reports without one.
+    i64 total = 0;
+    i64 entries = 0;
+    u64 mix = 0;
+    for (i64 s = 0; s < SHARDS; s += 1) {
+        Summary r = Summary {
+            shard: 0,
+            entries: 0,
+            total: 0,
+            richest: 0,
+            hash: 0
+        };
+        assert(chan_recv(reports, &mut r));
+        entries += r.entries;
+        total += r.total;
+        mix += (r.hash ^ r.richest as u64) * (r.shard as u64 * 2 + 1);
+    }
+    print_str($"entries {entries} total {total} balanced {total == -fees} mix {mix}");
+    print_nl();
+    return 0;
+}

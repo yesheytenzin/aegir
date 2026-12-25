@@ -1,0 +1,15 @@
+// test: a shared reference is not accepted where &mut is expected
+// expect-error: E0306
+// expect-error-span: 9:10-9:11
+void bump(&mut i32 p) {
+    *p = *p + 1;
+}
+
+void f(&i32 p) {
+    bump(p);
+}
+i32 main() {
+    i32 x = 1;
+    f(&x);
+    return 0;
+}

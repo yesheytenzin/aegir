@@ -1,0 +1,16 @@
+// test: a &mut parameter cannot be passed as &mut and as shared in one call
+// expect-error: E0402
+// expect-error-span: 9:12-9:13
+i32 add(&mut i32 a, &i32 b) {
+    *a = *a + 1;
+    return *a + *b;
+}
+i32 twice(&mut i32 p) {
+    add(p, p);
+    return *p;
+}
+i32 main() {
+    i32 x = 1;
+    print_i32(twice(&mut x));
+    return 0;
+}

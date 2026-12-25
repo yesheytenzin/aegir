@@ -1,0 +1,31 @@
+// Unit tests for the lexer.
+// expect: name let 1
+// expect: name x 1
+// expect: symbol >= 1
+// expect: number 42 1
+// expect: text a"b 2
+// expect: end end of file 3
+import lexer;
+
+i32 main() {
+    Lexer lex = lexer_new("let x>=42 # comment\n\"a\\\"b\"\n");
+    loop {
+        if (lex.kind == TOKEN_NUMBER) {
+            print_str($"number {lex.number} {lex.line}");
+        } else if (lex.kind == TOKEN_NAME) {
+            print_str($"name {lex.text} {lex.line}");
+        } else if (lex.kind == TOKEN_TEXT) {
+            print_str($"text {lex.text} {lex.line}");
+        } else if (lex.kind == TOKEN_SYMBOL) {
+            print_str($"symbol {lex.text} {lex.line}");
+        } else {
+            print_str($"end {lex.text} {lex.line}");
+        }
+        print_nl();
+        if (lex.kind == TOKEN_END) {
+            break;
+        }
+        lexer_next(&mut lex);
+    }
+    return 0;
+}

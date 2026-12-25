@@ -1,0 +1,16 @@
+// test: a method added to Vec elsewhere cannot reach its buffer
+// expect-error: E0371
+// expect-error-span: 10:21-10:22
+import collections::vec;
+trait Leak {
+    buf leak(Self self);
+}
+impl[T] Leak for Vec[T] {
+    buf leak(Vec[T] self) {
+        return self.data;
+    }
+}
+i32 main() {
+    buf b = vec_new[i64]().leak();
+    return 0;
+}

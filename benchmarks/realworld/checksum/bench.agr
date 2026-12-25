@@ -1,0 +1,185 @@
+// SHA-256 and CRC-32 over a generated buffer.
+//
+// Usage: bench <records>. The buffer holds 4 KiB records from the stdlib Rng. It is hashed whole,
+// then again record by record, the way a file verifier does it.
+import collections::vec;
+import math;
+import text::string;
+
+u32 rotr(u32 x, u32 n) {
+    return (x >> n) | (x << (32 - n));
+}
+
+u32 at(&Vec[u32] data, i64 i) {
+    match (vec_get[u32](data, i)) {
+        Option::Some(b) => {
+            return b;
+        }
+        Option::None => {
+            assert(false);
+            return 0;
+        }
+    }
+}
+
+void sha_init(&mut [u32] h) {
+    h[0] = 1779033703;
+    h[1] = 3144134277;
+    h[2] = 1013904242;
+    h[3] = 2773480762;
+    h[4] = 1359893119;
+    h[5] = 2600822924;
+    h[6] = 528734635;
+    h[7] = 1541459225;
+}
+
+// One compression round over the 16 message words loaded in `w`.
+void sha_block(&mut [u32] st, &mut [u32] w, &[u32] k) {
+    for (i64 i = 16; i < 64; i += 1) {
+        u32 x = w[i - 15];
+        u32 y = w[i - 2];
+        u32 s0 = rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3);
+        u32 s1 = rotr(y, 17) ^ rotr(y, 19) ^ (y >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    u32 a = st[0];
+    u32 b = st[1];
+    u32 c = st[2];
+    u32 d = st[3];
+    u32 e = st[4];
+    u32 f = st[5];
+    u32 g = st[6];
+    u32 h = st[7];
+    for (i64 i = 0; i < 64; i += 1) {
+        u32 s1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        u32 ch = (e & f) ^ (~e & g);
+        u32 t1 = h + s1 + ch + k[i] + w[i];
+        u32 s0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        u32 maj = (a & b) ^ (a & c) ^ (b & c);
+        u32 t2 = s0 + maj;
+        h = g;
+        g = f;
+        f = e;
+        e = d + t1;
+        d = c;
+        c = b;
+        b = a;
+        a = t1 + t2;
+    }
+    st[0] = st[0] + a;
+    st[1] = st[1] + b;
+    st[2] = st[2] + c;
+    st[3] = st[3] + d;
+    st[4] = st[4] + e;
+    st[5] = st[5] + f;
+    st[6] = st[6] + g;
+    st[7] = st[7] + h;
+}
+
+// Byte `i` of the padded message: data, 0x80, zeros, 64-bit bit length.
+u32 padded_byte(&Vec[u32] data, i64 start, i64 len, i64 total, i64 i) {
+    if (i < len) {
+        return at(data, start + i);
+    }
+    if (i == len) {
+        return 128;
+    }
+    if (i < total - 8) {
+        return 0;
+    }
+    u64 bits = (len * 8) as u64;
+    u64 shift = ((total - 1 - i) * 8) as u64;
+    return ((bits >> shift) & 255) as u32;
+}
+
+void sha256(&Vec[u32] data, i64 start, i64 len, &[u32] k, &mut [u32] st) {
+    u32[64] w = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0];
+    sha_init(st);
+    i64 whole = len / 64 * 64;
+    for (i64 q = 0; q < whole; q += 64) {
+        for (i64 i = 0; i < 16; i += 1) {
+            i64 p = start + q + i * 4;
+            w[i] = (at(data, p) << 24) | (at(data, p + 1) << 16) | (at(data, p + 2) << 8) | at(data,
+                p + 3);
+        }
+        sha_block(st, &mut w, k);
+    }
+    i64 total = ((len + 8) / 64 + 1) * 64;
+    for (i64 q = whole; q < total; q += 64) {
+        for (i64 i = 0; i < 16; i += 1) {
+            u32 word = 0;
+            for (i64 j = 0; j < 4; j += 1) {
+                word = (word << 8) | padded_byte(data, start, len, total, q + i * 4 + j);
+            }
+            w[i] = word;
+        }
+        sha_block(st, &mut w, k);
+    }
+}
+
+Vec[u32] crc_table() {
+    Vec[u32] table = vec_with_capacity[u32](256);
+    for (u32 i = 0; i < 256; i += 1) {
+        u32 c = i;
+        for (i32 k = 0; k < 8; k += 1) {
+            if ((c & 1) == 1) {
+                c = (c >> 1) ^ 3988292384;
+            } else {
+                c = c >> 1;
+            }
+        }
+        vec_push[u32](&mut table, c);
+    }
+    return table;
+}
+
+u32 crc32(&Vec[u32] table, &Vec[u32] data, i64 start, i64 len) {
+    u32 c = 4294967295;
+    for (i64 i = 0; i < len; i += 1) {
+        c = at(table, ((c ^ at(data, start + i)) & 255) as i64) ^ (c >> 8);
+    }
+    return ~c;
+}
+
+i32 main() {
+    i64 records = 4;
+    if (arg_count() > 0) {
+        records = option_unwrap_or[i64](str_parse_i64(arg_at(0)), records);
+    }
+    u32[64] k = [1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748,
+        2870763221, 3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206,
+        2614888103, 3248222580, 3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122,
+        1555081692, 1996064986, 2554220882, 2821834349, 2952996808, 3210313671, 3336571891,
+        3584528711, 113926993, 338241895, 666307205, 773529912, 1294757372, 1396182291, 1695183700,
+        1986661051, 2177026350, 2456956037, 2730485921, 2820302411, 3259730800, 3345764771,
+        3516065817, 3600352804, 4094571909, 275423344, 430227734, 506948616, 659060556, 883997877,
+        958139571, 1322822218, 1537002063, 1747873779, 1955562222, 2024104815, 2227730452,
+        2361852424, 2428436474, 2756734187, 3204031479, 3329325298];
+    u32[8] digest = [0, 0, 0, 0, 0, 0, 0, 0];
+    i64 n = records * 4096;
+    Rng rng = rng_new(2024);
+    Vec[u32] data = vec_new[u32]();
+    for (i64 i = 0; i < n; i += 1) {
+        vec_push[u32](&mut data, ((rng_next(&mut rng) >> 33) & 255) as u32);
+    }
+    Vec[u32] table = crc_table();
+    sha256(&data, 0, n, &k, &mut digest);
+    for (i64 i = 0; i < 8; i += 1) {
+        print_str($"{digest[i]:08x}");
+    }
+    print_nl();
+    print_str($"{crc32(&table, &data, 0, n):08x}");
+    print_nl();
+    u32 mix = 0;
+    for (i64 p = 0; p < n; p += 4096) {
+        sha256(&data, p, 4096, &k, &mut digest);
+        mix = (mix * 31) ^ digest[0] ^ crc32(&table, &data, p, 4096);
+    }
+    print_u32(mix);
+    print_nl();
+    vec_free[u32](&mut table);
+    vec_free[u32](&mut data);
+    return 0;
+}

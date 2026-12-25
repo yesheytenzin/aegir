@@ -166,71 +166,71 @@ pub i64 tok_kind_at(&TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
-    return slot_load[i64](tt.kind, idx);
+    return tab_get(tt.kind, idx);
 }
 
 pub i64 tok_sval_at(&TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
-    return slot_load[i64](tt.sval, idx);
+    return tab_get(tt.sval, idx);
 }
 
 pub i64 tok_start_at(&TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
-    return slot_load[i64](tt.start, idx);
+    return tab_get(tt.start, idx);
 }
 
 pub i64 tok_ival_at(&TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
-    return slot_load[i64](tt.ival, idx);
+    return tab_get(tt.ival, idx);
 }
 
 pub i64 tok_kind_m(&mut TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
-    return slot_load[i64](tt.kind, idx);
+    return tab_get(tt.kind, idx);
 }
 
 pub i64 tok_sval_m(&mut TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
-    return slot_load[i64](tt.sval, idx);
+    return tab_get(tt.sval, idx);
 }
 
 pub i64 tok_ival_at_m(&mut TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
-    return slot_load[i64](tt.ival, idx);
+    return tab_get(tt.ival, idx);
 }
 
 pub i64 tok_start_m(&mut TokTab tt, i64 idx) {
     if (idx < 0 || idx >= tt.n) {
         return 0;
     }
-    return slot_load[i64](tt.start, idx);
+    return tab_get(tt.start, idx);
 }
 
 pub void tok_push(&mut TokTab tt, i64 k, i64 sval, i64 start, i64 len, i64 ival) {
     i64 n = tt.n;
     i64 slot = n + 1;
-    buf_reserve(tt.kind, slot);
-    buf_reserve(tt.sval, slot);
-    buf_reserve(tt.start, slot);
-    buf_reserve(tt.len, slot);
-    buf_reserve(tt.ival, slot);
-    slot_store[i64](tt.kind, n, k);
-    slot_store[i64](tt.sval, n, sval);
-    slot_store[i64](tt.start, n, start);
-    slot_store[i64](tt.len, n, len);
-    slot_store[i64](tt.ival, n, ival);
+    tab_reserve(tt.kind, slot);
+    tab_reserve(tt.sval, slot);
+    tab_reserve(tt.start, slot);
+    tab_reserve(tt.len, slot);
+    tab_reserve(tt.ival, slot);
+    tab_set(tt.kind, n, k);
+    tab_set(tt.sval, n, sval);
+    tab_set(tt.start, n, start);
+    tab_set(tt.len, n, len);
+    tab_set(tt.ival, n, ival);
     tt.n = n + 1;
 }
 
@@ -348,6 +348,8 @@ pub i64 lex_module(&mut StrTab ss, &mut TokTab tt, str src, str path) {
                         acc = str_concat(acc, "\n");
                     } else if (e == 116) {
                         acc = str_concat(acc, "\t");
+                    } else if (e == 114) {
+                        acc = str_concat(acc, "\r");
                     } else if (e == 92) {
                         acc = str_concat(acc, "\\");
                     } else if (e == 34) {

@@ -53,8 +53,8 @@ pub str resolve_module(str entry_dir, str stdlib_root, str rel) {
 pub i64 path_state(&mut ModTab mt, str path) {
     i64 i = 0;
     while (i < mt.n) {
-        if (str_eq(slot_load[str](mt.paths, i), path)) {
-            return slot_load[i64](mt.state, i);
+        if (str_eq(tab_get_str(mt.paths, i), path)) {
+            return tab_get(mt.state, i);
         }
         i = i + 1;
     }
@@ -63,18 +63,18 @@ pub i64 path_state(&mut ModTab mt, str path) {
 
 pub void path_add(&mut ModTab mt, str path) {
     i64 n = mt.n;
-    buf_reserve(mt.paths, n + 1);
-    buf_reserve(mt.state, n + 1);
-    slot_store[str](mt.paths, n, path);
-    slot_store[i64](mt.state, n, 1);
+    tab_reserve(mt.paths, n + 1);
+    tab_reserve(mt.state, n + 1);
+    tab_set_str(mt.paths, n, path);
+    tab_set(mt.state, n, 1);
     mt.n = n + 1;
 }
 
 pub void path_set_done(&mut ModTab mt, str path) {
     i64 i = 0;
     while (i < mt.n) {
-        if (str_eq(slot_load[str](mt.paths, i), path)) {
-            slot_store[i64](mt.state, i, 2);
+        if (str_eq(tab_get_str(mt.paths, i), path)) {
+            tab_set(mt.state, i, 2);
             return;
         }
         i = i + 1;
@@ -116,9 +116,9 @@ pub i64 load_module(str path, str entry_dir, str stdlib_root, i64 depth, &mut Mo
         if (tok_kind_m(tt, p) != 1) {
             i64 off = tok_start_m(tt, p);
             report_diag(tt.path, tt.src, off, "E0202", "expected token: expected module name");
-            buf_free(pending);
-            buf_free(poffs);
-            buf_free(pnames);
+            tab_free(pending);
+            tab_free(poffs);
+            tab_free(pnames);
             return 0 - 1;
         }
         str rel = str_get(ss, tok_sval_m(tt, p));
@@ -130,9 +130,9 @@ pub i64 load_module(str path, str entry_dir, str stdlib_root, i64 depth, &mut Mo
                 i64 off = tok_start_m(tt, p);
                 report_diag(tt.path, tt.src, off, "E0202",
                     "expected token: expected module path segment");
-                buf_free(pending);
-                buf_free(poffs);
-                buf_free(pnames);
+                tab_free(pending);
+                tab_free(poffs);
+                tab_free(pnames);
                 return 0 - 1;
             }
             str seg = str_get(ss, tok_sval_m(tt, p));
@@ -143,9 +143,9 @@ pub i64 load_module(str path, str entry_dir, str stdlib_root, i64 depth, &mut Mo
         if (tok_kind_m(tt, p) != 16) {
             i64 off = tok_start_m(tt, p);
             report_diag(tt.path, tt.src, off, "E0202", "expected token: expected ';' after import");
-            buf_free(pending);
-            buf_free(poffs);
-            buf_free(pnames);
+            tab_free(pending);
+            tab_free(poffs);
+            tab_free(pnames);
             return 0 - 1;
         }
         p = p + 1;
@@ -153,48 +153,48 @@ pub i64 load_module(str path, str entry_dir, str stdlib_root, i64 depth, &mut Mo
         if (str_eq(resolved, "")) {
             i64 off = tok_start_m(tt, scan);
             report_diag(tt.path, tt.src, off, "E0341", str_concat("module not found: ", disp));
-            buf_free(pending);
-            buf_free(poffs);
-            buf_free(pnames);
+            tab_free(pending);
+            tab_free(poffs);
+            tab_free(pnames);
             return 0 - 1;
         }
-        buf_reserve(pending, nimp + 1);
-        buf_reserve(poffs, nimp + 1);
-        buf_reserve(pnames, nimp + 1);
-        slot_store[str](pending, nimp, resolved);
-        slot_store[i64](poffs, nimp, imp_kw_off);
-        slot_store[str](pnames, nimp, disp);
+        tab_reserve(pending, nimp + 1);
+        tab_reserve(poffs, nimp + 1);
+        tab_reserve(pnames, nimp + 1);
+        tab_set_str(pending, nimp, resolved);
+        tab_set(poffs, nimp, imp_kw_off);
+        tab_set_str(pnames, nimp, disp);
         nimp = nimp + 1;
         scan = p;
     }
     i64 k = 0;
     while (k < nimp) {
-        str imp = slot_load[str](pending, k);
+        str imp = tab_get_str(pending, k);
         i64 pst = path_state(mt, imp);
         if (pst == 1) {
-            i64 ioff = slot_load[i64](poffs, k);
-            str inm = slot_load[str](pnames, k);
+            i64 ioff = tab_get(poffs, k);
+            str inm = tab_get_str(pnames, k);
             report_diag(path, src, ioff, "E0340", str_concat("cyclic import: ", inm));
-            buf_free(pending);
-            buf_free(poffs);
-            buf_free(pnames);
+            tab_free(pending);
+            tab_free(poffs);
+            tab_free(pnames);
             return 0 - 1;
         }
         if (pst < 0) {
             i64 rc = load_module(imp, entry_dir, stdlib_root, depth + 1, mt, ss, tt, tyt, st, ft,
                 lt, at);
             if (rc < 0 || at.err != 0) {
-                buf_free(pending);
-                buf_free(poffs);
-                buf_free(pnames);
+                tab_free(pending);
+                tab_free(poffs);
+                tab_free(pnames);
                 return 0 - 1;
             }
         }
         k = k + 1;
     }
-    buf_free(pending);
-    buf_free(poffs);
-    buf_free(pnames);
+    tab_free(pending);
+    tab_free(poffs);
+    tab_free(pnames);
     if (lex_module(ss, tt, src, path) < 0) {
         return 0 - 1;
     }

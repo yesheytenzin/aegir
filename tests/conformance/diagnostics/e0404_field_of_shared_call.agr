@@ -1,0 +1,12 @@
+// test: a shared returned reference gives no &mut to its fields
+// expect-error: E0404
+// expect-error-span: 10:19-10:20
+import collections::vec;
+struct Item {
+    Vec[str] tags;
+}
+i32 main() {
+    Vec[Item] v = vec_new[Item]();
+    vec_push[str](&mut vec_at[Item](&v, 0).tags, "a");
+    return 0;
+}

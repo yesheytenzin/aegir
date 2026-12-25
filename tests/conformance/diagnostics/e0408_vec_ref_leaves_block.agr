@@ -1,0 +1,17 @@
+// test: an element reference cannot leave the block that owns the Vec
+// expect-error: E0408
+// expect-error-span: 10:16-10:17
+import collections::vec;
+i32 main() {
+    Option[&str] keep = Option[&str]::None;
+    {
+        Vec[str] v = vec_new[str]();
+        vec_push[str](&mut v, "a");
+        keep = vec_ref[str](&v, 0);
+    }
+    match (keep) {
+        Option::Some(s) => { print_str(*s); }
+        Option::None => { }
+    }
+    return 0;
+}

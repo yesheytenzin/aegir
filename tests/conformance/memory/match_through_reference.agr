@@ -1,0 +1,30 @@
+// test: match reads an enum through a reference when no arm takes a payload that is not Copy
+// expect: 4 5 -1 9 -1 9 0 9 end
+// expect: ~3
+import collections::vec;
+struct Res { i64 id; }
+drop Res { print_str("~"); print_i64(self.id); print_nl(); }
+enum Shape { Circle(i64), Owner(Res), Many(Vec[i64], i64), Dot }
+i64 size(&Shape s) {
+    match (*s) {
+        Shape::Circle(r) => { return r; }
+        Shape::Dot => { return 0; }
+        _ => { return -1; }
+    }
+}
+i64 name(&Vec[Shape] v, i64 i) {
+    return match ((*vec_at[Shape](v, i))) { Shape::Circle(r) => r + 1, _ => 9 };
+}
+i32 main() {
+    Vec[Shape] v = vec_new[Shape]();
+    vec_push[Shape](&mut v, Shape::Circle(4));
+    vec_push[Shape](&mut v, Shape::Owner(Res { id: 3 }));
+    vec_push[Shape](&mut v, Shape::Many(vec_new[i64](), 2));
+    vec_push[Shape](&mut v, Shape::Dot);
+    for (i64 i = 0; i < vec_len[Shape](&v); i = i + 1) {
+        print_i64(size(vec_at[Shape](&v, i))); print_str(" ");
+        print_i64(name(&v, i)); print_str(" ");
+    }
+    print_str("end"); print_nl();
+    return 0;
+}

@@ -1,0 +1,303 @@
+// Order matching engine: price-time priority limit order book.
+//
+// Usage: bench <messages>. Feeds a generated stream of limit, market,
+// immediate-or-cancel, cancel and amend messages through the book, prints
+// trade statistics and a snapshot, and audits the book's invariants.
+import collections::vec;
+import core;
+import math;
+import text::string;
+
+const LEVELS: i64 = 4096;
+const NONE: i32 = -1;
+
+// Order o is slot o of `orders`; a level is a doubly linked queue.
+struct Order {
+    i32 price;
+    i32 left;
+    bool is_buy;
+    i32 next;
+    i32 prev;
+}
+
+struct Level {
+    i32 head;
+    i32 tail;
+    i64 depth;
+}
+
+struct Book {
+    i64 best_bid;
+    i64 best_ask;
+    i64 open;
+    i64 trades;
+    i64 volume;
+    i64 notional;
+    u64 tape;
+    &mut Vec[Order] orders;
+    &mut Vec[Level] levels;
+}
+
+struct Stats {
+    i64 limits;
+    i64 markets;
+    i64 cancels;
+    i64 amends;
+    i64 stale;
+}
+
+void set_order_next(&mut Order o, i32 next) {
+    o.next = next;
+}
+
+void set_order_prev(&mut Order o, i32 prev) {
+    o.prev = prev;
+}
+
+void set_order_left(&mut Order o, i32 left) {
+    o.left = left;
+}
+
+void set_level_head(&mut Level l, i32 head) {
+    l.head = head;
+}
+
+void set_level_tail(&mut Level l, i32 tail) {
+    l.tail = tail;
+}
+
+void add_level_depth(&mut Level l, i64 delta) {
+    l.depth += delta;
+}
+
+i64 next_below(&mut Rng rng, i64 n) {
+    return (rng_next(rng) >> 33) as i64 % n;
+}
+
+// Append a new order to its price level.
+void rest(&mut Book b, bool buy, i64 price, i32 quantity) {
+    i32 id = vec_len[Order](b.orders) as i32;
+    i32 last = vec_at[Level](b.levels, price).tail;
+    vec_push[Order](b.orders, Order {
+        price: price as i32, left: quantity, is_buy: buy, next: NONE, prev: last
+    });
+    if (last == NONE) {
+        set_level_head(vec_at_mut[Level](b.levels, price), id);
+    } else {
+        set_order_next(vec_at_mut[Order](b.orders, last as i64), id);
+    }
+    set_level_tail(vec_at_mut[Level](b.levels, price), id);
+    add_level_depth(vec_at_mut[Level](b.levels, price), quantity as i64);
+    b.open += 1;
+    if (buy) {
+        b.best_bid = core_max_i64(b.best_bid, price);
+    } else {
+        b.best_ask = core_min_i64(b.best_ask, price);
+    }
+}
+
+// Unlink an order from its level and move the best price if needed.
+void remove_order(&mut Book b, i64 id) {
+    i64 price = vec_at[Order](b.orders, id).price as i64;
+    i32 before = vec_at[Order](b.orders, id).prev;
+    i32 after = vec_at[Order](b.orders, id).next;
+    bool buy = vec_at[Order](b.orders, id).is_buy;
+    if (before == NONE) {
+        set_level_head(vec_at_mut[Level](b.levels, price), after);
+    } else {
+        set_order_next(vec_at_mut[Order](b.orders, before as i64), after);
+    }
+    if (after == NONE) {
+        set_level_tail(vec_at_mut[Level](b.levels, price), before);
+    } else {
+        set_order_prev(vec_at_mut[Order](b.orders, after as i64), before);
+    }
+    i64 remaining = vec_at[Order](b.orders, id).left as i64;
+    add_level_depth(vec_at_mut[Level](b.levels, price), -remaining);
+    set_order_left(vec_at_mut[Order](b.orders, id), 0);
+    b.open -= 1;
+    while (b.best_bid >= 0 && vec_at[Level](b.levels, b.best_bid).head == NONE && buy) {
+        b.best_bid -= 1;
+    }
+    while (b.best_ask < LEVELS && vec_at[Level](b.levels, b.best_ask).head == NONE && !buy) {
+        b.best_ask += 1;
+    }
+}
+
+bool crosses(&mut Book b, bool buy, i64 limit) {
+    if (buy) {
+        return b.best_ask < LEVELS && b.best_ask <= limit;
+    }
+    return b.best_bid >= 0 && b.best_bid >= limit;
+}
+
+// Trade against the other side up to `limit`; returns the unfilled quantity.
+i32 match_order(&mut Book b, bool buy, i64 limit, i32 quantity) {
+    while (quantity > 0 && crosses(b, buy, limit)) {
+        i64 price = b.best_bid;
+        if (buy) {
+            price = b.best_ask;
+        }
+        i64 maker = vec_at[Level](b.levels, price).head as i64;
+        i32 available = vec_at[Order](b.orders, maker).left;
+        i32 fill = core_min_i64(available as i64, quantity as i64) as i32;
+        quantity -= fill;
+        b.trades += 1;
+        b.volume += fill as i64;
+        b.notional += fill as i64 * price;
+        b.tape = (b.tape ^ ((maker as u64) << 24 ^ (price as u64) << 10 ^ fill as u64)) *
+            1099511628211;
+        if (fill == available) {
+            remove_order(b, maker);
+        } else {
+            set_order_left(vec_at_mut[Order](b.orders, maker), available - fill);
+            add_level_depth(vec_at_mut[Level](b.levels, price), -(fill as i64));
+        }
+    }
+    return quantity;
+}
+
+void submit(&mut Book b, bool buy, i64 price, i32 quantity) {
+    i32 unfilled = match_order(b, buy, price, quantity);
+    if (unfilled > 0) {
+        rest(b, buy, price, unfilled);
+    }
+}
+
+Stats replay(&mut Book b, i64 messages) {
+    Rng rng = rng_new(2024);
+    Stats s = Stats {
+        limits: 0,
+        markets: 0,
+        cancels: 0,
+        amends: 0,
+        stale: 0
+    };
+    i64 middle = LEVELS / 2;
+    for (i64 m = 0; m < messages; m += 1) {
+        // The market drifts as a bounded random walk.
+        middle += next_below(&mut rng, 3) - 1;
+        middle = core_max_i64(200, core_min_i64(LEVELS - 200, middle));
+        i64 roll = next_below(&mut rng, 100);
+        bool buy = next_below(&mut rng, 2) == 0;
+        i32 quantity = 1 + next_below(&mut rng, 100) as i32;
+        i64 offset = next_below(&mut rng, 12) * next_below(&mut rng, 12);
+        i64 price = middle + offset - 6;
+        if (buy) {
+            price = middle - offset + 6;
+        }
+        if (roll < 50) {
+            s.limits += 1;
+            submit(b, buy, price, quantity);
+        } else if (roll < 56) {
+            s.markets += 1;
+            i64 limit = 0;
+            if (buy) {
+                limit = LEVELS - 1;
+            }
+            match_order(b, buy, limit, quantity * 3);
+        } else if (roll < 60) {
+            s.markets += 1;
+            match_order(b, buy, price, quantity);
+        } else {
+            i64 known = vec_len[Order](b.orders);
+            i64 id = known - 1 - next_below(&mut rng, 2000);
+            if (id < 0 || vec_at[Order](b.orders, id).left == 0) {
+                s.stale += 1;
+            } else if (roll < 90) {
+                s.cancels += 1;
+                remove_order(b, id);
+            } else {
+                // Amend: cancel and submit again, losing time priority.
+                s.amends += 1;
+                bool side = vec_at[Order](b.orders, id).is_buy;
+                i64 moved = vec_at[Order](b.orders, id).price as i64 + next_below(&mut rng, 5) - 2;
+                remove_order(b, id);
+                submit(b, side, moved, quantity);
+            }
+        }
+    }
+    return s;
+}
+
+// Every level's queue must be linked both ways and add up to its depth.
+bool audit(&mut Book b) {
+    i64 seen = 0;
+    for (i64 level = 0; level < LEVELS; level += 1) {
+        i64 total = 0;
+        i32 before = NONE;
+        i32 id = vec_at[Level](b.levels, level).head;
+        while (id != NONE) {
+            i64 slot = id as i64;
+            i32 prev = vec_at[Order](b.orders, slot).prev;
+            i64 price = vec_at[Order](b.orders, slot).price as i64;
+            i32 left = vec_at[Order](b.orders, slot).left;
+            if (prev != before || price != level || left <= 0) {
+                return false;
+            }
+            total += left as i64;
+            seen += 1;
+            before = id;
+            id = vec_at[Order](b.orders, slot).next;
+        }
+        if (vec_at[Level](b.levels, level).tail != before || vec_at[Level](b.levels, level).depth !=
+            total) {
+            return false;
+        }
+    }
+    return seen == b.open && b.best_bid < b.best_ask;
+}
+
+void print_side(&mut Book b, str name, i64 level, i64 step) {
+    i64 shown = 0;
+    while (level >= 0 && level < LEVELS && shown < 5) {
+        i64 depth = vec_at[Level](b.levels, level).depth;
+        if (depth > 0) {
+            print_str($"  {name} {level:>5} {depth:>8}");
+            print_nl();
+            shown += 1;
+        }
+        level += step;
+    }
+}
+
+i32 main() {
+    i64 messages = 5000;
+    if (arg_count() > 0) {
+        messages = option_unwrap_or[i64](str_parse_i64(arg_at(0)), messages);
+    }
+    Vec[Order] orders = vec_new[Order]();
+    Vec[Level] levels = vec_new[Level]();
+    for (i64 i = 0; i < LEVELS; i += 1) {
+        vec_push[Level](&mut levels, Level {
+            head: NONE, tail: NONE, depth: 0
+        });
+    }
+    {
+        Book b = Book {
+            best_bid: -1,
+            best_ask: LEVELS,
+            open: 0,
+            trades: 0,
+            volume: 0,
+            notional: 0,
+            tape: 14695981039346656037,
+            orders: &mut orders,
+            levels: &mut levels
+        };
+        Stats s = replay(&mut b, messages);
+        print_str($"limits {s.limits} markets {s.markets} cancels {s.cancels} amends {s.amends} stale {s.stale}");
+        print_nl();
+        print_str($"trades {b.trades} volume {b.volume} notional {b.notional} tape {b.tape}");
+        print_nl();
+        print_str($"open {b.open} audit {audit(&mut b)}");
+        print_nl();
+        i64 ask = b.best_ask;
+        i64 bid = b.best_bid;
+        print_side(&mut b, "ask", ask, 1);
+        print_side(&mut b, "bid", bid, -1);
+    }
+    vec_free[Order](&mut orders);
+    vec_free[Level](&mut levels);
+    return 0;
+}

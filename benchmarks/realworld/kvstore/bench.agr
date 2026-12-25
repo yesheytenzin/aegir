@@ -1,0 +1,434 @@
+// Ordered key-value store: a B-tree index with a checksummed write-ahead log.
+//
+// Usage: bench <operations>. Runs a mixed workload (point reads, writes,
+// deletes, range scans), then recovers the store from its log, compares both
+// trees, and checks that recovery stops at a damaged record.
+import collections::vec;
+import math;
+import text::string;
+
+const MAX_KEYS: i64 = 31;
+const FANOUT: i64 = 32;
+const RECORD: i64 = 21;
+const OP_PUT: u32 = 1;
+const OP_DELETE: u32 = 2;
+
+// Node owns `slots` of length FANOUT. A leaf has -1 as its first child's `kid`.
+// Deleted keys stay in the tree, not live.
+struct Slot {
+    u64 key;
+    i64 value;
+    bool present;
+    i64 kid;
+}
+
+struct Node {
+    i64 count;
+    Vec[Slot] slots;
+}
+
+struct Tree {
+    i64 root;
+    i64 live;
+    &mut Vec[Node] nodes;
+}
+
+struct Scan {
+    i64 left;
+    i64 seen;
+    u64 sum;
+}
+
+u32 byte_at(&Vec[u32] v, i64 i) {
+    match (vec_get[u32](v, i)) {
+        Option::Some(x) => {
+            return x;
+        }
+        Option::None => {
+            assert(false);
+            return 0;
+        }
+    }
+}
+
+void set_node_count(&mut Node n, i64 count) {
+    n.count = count;
+}
+
+void set_slot_kid(&mut Slot s, i64 kid) {
+    s.kid = kid;
+}
+
+void set_slot_present(&mut Slot s, bool live) {
+    s.present = live;
+}
+
+void set_slot_kvp(&mut Slot s, u64 key, i64 value, bool live) {
+    s.key = key;
+    s.value = value;
+    s.present = live;
+}
+
+i64 node_count(&Tree t, i64 node) {
+    return vec_at[Node](t.nodes, node).count;
+}
+
+u64 node_key(&Tree t, i64 node, i64 i) {
+    return vec_at[Slot](&vec_at[Node](t.nodes, node).slots, i).key;
+}
+
+i64 node_value(&Tree t, i64 node, i64 i) {
+    return vec_at[Slot](&vec_at[Node](t.nodes, node).slots, i).value;
+}
+
+bool node_present(&Tree t, i64 node, i64 i) {
+    return vec_at[Slot](&vec_at[Node](t.nodes, node).slots, i).present;
+}
+
+i64 node_kid(&Tree t, i64 node, i64 i) {
+    return vec_at[Slot](&vec_at[Node](t.nodes, node).slots, i).kid;
+}
+
+i64 new_node(&mut Tree t) {
+    i64 id = vec_len[Node](t.nodes);
+    Vec[Slot] slots = vec_with_capacity[Slot](FANOUT);
+    for (i64 i = 0; i < FANOUT; i += 1) {
+        vec_push[Slot](&mut slots, Slot {
+            key: 0, value: 0, present: false, kid: -1
+        });
+    }
+    vec_push[Node](t.nodes, Node {
+        count: 0, slots: slots
+    });
+    return id;
+}
+
+void copy_slot(&mut Tree t, i64 from_node, i64 from_i, i64 to_node, i64 to_i) {
+    u64 key = node_key(t, from_node, from_i);
+    i64 value = node_value(t, from_node, from_i);
+    bool live = node_present(t, from_node, from_i);
+    set_slot_kvp(vec_at_mut[Slot](&mut vec_at_mut[Node](t.nodes, to_node).slots, to_i), key, value,
+        live);
+}
+
+void set_slot(&mut Tree t, i64 node, i64 i, u64 key, i64 value, bool live) {
+    set_slot_kvp(vec_at_mut[Slot](&mut vec_at_mut[Node](t.nodes, node).slots, i), key, value, live);
+}
+
+void set_kid(&mut Tree t, i64 node, i64 i, i64 kid) {
+    set_slot_kid(vec_at_mut[Slot](&mut vec_at_mut[Node](t.nodes, node).slots, i), kid);
+}
+
+// Index of the first key in `node` that is not below `key`.
+i64 lower_bound(&mut Tree t, i64 node, u64 key) {
+    i64 lo = 0;
+    i64 hi = node_count(t, node);
+    while (lo < hi) {
+        i64 mid = (lo + hi) / 2;
+        if (node_key(t, node, mid) < key) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+// Node/index of `key`, or (-1) stored in out_i when missing.
+i64 find_node(&mut Tree t, u64 key, &mut i64 out_i) {
+    i64 node = t.root;
+    while (node >= 0) {
+        i64 i = lower_bound(t, node, key);
+        if (i < node_count(t, node) && node_key(t, node, i) == key) {
+            *out_i = i;
+            return node;
+        }
+        node = node_kid(t, node, i);
+    }
+    *out_i = -1;
+    return -1;
+}
+
+Option[i64] tree_get(&mut Tree t, u64 key) {
+    i64 idx = -1;
+    i64 node = find_node(t, key, &mut idx);
+    if (node < 0 || !node_present(t, node, idx)) {
+        return Option[i64]::None;
+    }
+    return Option[i64]::Some(node_value(t, node, idx));
+}
+
+// Split the full child `i` of `parent`; its middle key moves up.
+void split_child(&mut Tree t, i64 parent, i64 i) {
+    i64 left = node_kid(t, parent, i);
+    i64 right = new_node(t);
+    i64 half = MAX_KEYS / 2;
+    i64 moved = MAX_KEYS - half - 1;
+    for (i64 k = 0; k < moved; k += 1) {
+        copy_slot(t, left, half + 1 + k, right, k);
+    }
+    for (i64 k = 0; k <= moved; k += 1) {
+        i64 kid = node_kid(t, left, half + 1 + k);
+        set_kid(t, right, k, kid);
+    }
+    set_node_count(vec_at_mut[Node](t.nodes, left), half);
+    set_node_count(vec_at_mut[Node](t.nodes, right), moved);
+    i64 n = node_count(t, parent);
+    for (i64 k = n; k > i; k -= 1) {
+        copy_slot(t, parent, k - 1, parent, k);
+        i64 kid = node_kid(t, parent, k);
+        set_kid(t, parent, k + 1, kid);
+    }
+    copy_slot(t, left, half, parent, i);
+    set_kid(t, parent, i + 1, right);
+    set_node_count(vec_at_mut[Node](t.nodes, parent), n + 1);
+}
+
+void tree_put(&mut Tree t, u64 key, i64 value) {
+    if (node_count(t, t.root) == MAX_KEYS) {
+        i64 top = new_node(t);
+        i64 old = t.root;
+        set_kid(t, top, 0, old);
+        t.root = top;
+        split_child(t, top, 0);
+    }
+    i64 node = t.root;
+    loop {
+        i64 n = node_count(t, node);
+        i64 i = lower_bound(t, node, key);
+        if (i < n && node_key(t, node, i) == key) {
+            if (!node_present(t, node, i)) {
+                t.live += 1;
+            }
+            set_slot(t, node, i, key, value, true);
+            return;
+        }
+        i64 kid = node_kid(t, node, i);
+        if (kid < 0) {
+            for (i64 k = n; k > i; k -= 1) {
+                copy_slot(t, node, k - 1, node, k);
+            }
+            set_slot(t, node, i, key, value, true);
+            set_node_count(vec_at_mut[Node](t.nodes, node), n + 1);
+            t.live += 1;
+            return;
+        }
+        if (node_count(t, kid) == MAX_KEYS) {
+            split_child(t, node, i);
+        } else {
+            node = kid;
+        }
+    }
+}
+
+bool tree_delete(&mut Tree t, u64 key) {
+    i64 idx = -1;
+    i64 node = find_node(t, key, &mut idx);
+    if (node < 0 || !node_present(t, node, idx)) {
+        return false;
+    }
+    set_slot_present(vec_at_mut[Slot](&mut vec_at_mut[Node](t.nodes, node).slots, idx), false);
+    t.live -= 1;
+    return true;
+}
+
+// Visit live entries with keys from `low` upwards until `s.left` runs out.
+void tree_scan(&mut Tree t, i64 node, u64 low, &mut Scan s) {
+    i64 n = node_count(t, node);
+    for (i64 i = lower_bound(t, node, low); i <= n && s.left > 0; i += 1) {
+        i64 kid = node_kid(t, node, i);
+        if (kid >= 0) {
+            tree_scan(t, kid, low, s);
+        }
+        if (i < n && s.left > 0 && node_present(t, node, i)) {
+            u64 pair = node_key(t, node, i) * 31 + node_value(t, node, i) as u64;
+            s.sum = (s.sum ^ pair) * 1099511628211;
+            s.seen += 1;
+            s.left -= 1;
+        }
+    }
+}
+
+void tree_range(&mut Tree t, u64 low, &mut Scan s) {
+    i64 root = t.root;
+    tree_scan(t, root, low, s);
+}
+
+i64 tree_height(&mut Tree t) {
+    i64 height = 0;
+    i64 node = t.root;
+    while (node >= 0) {
+        height += 1;
+        node = node_kid(t, node, 0);
+    }
+    return height;
+}
+
+Vec[u32] crc_table() {
+    Vec[u32] table = vec_with_capacity[u32](256);
+    for (u32 i = 0; i < 256; i += 1) {
+        u32 c = i;
+        for (i32 k = 0; k < 8; k += 1) {
+            if ((c & 1) == 1) {
+                c = (c >> 1) ^ 3988292384;
+            } else {
+                c = c >> 1;
+            }
+        }
+        vec_push[u32](&mut table, c);
+    }
+    return table;
+}
+
+u32 crc32(&Vec[u32] table, &Vec[u32] data, i64 begin, i64 end) {
+    u32 c = 4294967295;
+    for (i64 i = begin; i < end; i += 1) {
+        c = byte_at(table, ((c ^ byte_at(data, i)) & 255) as i64) ^ (c >> 8);
+    }
+    return ~c;
+}
+
+void log_word(&mut Vec[u32] log, u64 word, i64 bytes) {
+    for (i64 i = 0; i < bytes; i += 1) {
+        vec_push[u32](log, ((word >> ((i * 8) as u64)) & 255) as u32);
+    }
+}
+
+u64 read_word(&Vec[u32] log, i64 at, i64 bytes) {
+    u64 word = 0;
+    for (i64 i = bytes - 1; i >= 0; i -= 1) {
+        word = (word << 8) | byte_at(log, at + i) as u64;
+    }
+    return word;
+}
+
+// Record: op byte, key, value, CRC-32 of the first 17 bytes.
+void log_append(&mut Vec[u32] log, &Vec[u32] table, u32 op, u64 key, i64 value) {
+    i64 begin = vec_len[u32](log);
+    vec_push[u32](log, op);
+    log_word(log, key, 8);
+    log_word(log, value as u64, 8);
+    u32 crc = crc32(table, log, begin, begin + RECORD - 4);
+    log_word(log, crc as u64, 4);
+}
+
+// Apply records until the end or the first damaged one; returns their number.
+i64 recover(&Vec[u32] log, &Vec[u32] table, &mut Tree t) {
+    i64 applied = 0;
+    i64 at = 0;
+    while (at + RECORD <= vec_len[u32](log)) {
+        u32 crc = read_word(log, at + RECORD - 4, 4) as u32;
+        if (crc32(table, log, at, at + RECORD - 4) != crc) {
+            break;
+        }
+        u64 key = read_word(log, at + 1, 8);
+        if (byte_at(log, at) == OP_PUT) {
+            tree_put(t, key, read_word(log, at + 9, 8) as i64);
+        } else {
+            tree_delete(t, key);
+        }
+        applied += 1;
+        at += RECORD;
+    }
+    return applied;
+}
+
+void report(str name, &mut Tree t) {
+    Scan all = Scan {
+        left: 1000000000,
+        seen: 0,
+        sum: 14695981039346656037
+    };
+    tree_range(t, 0, &mut all);
+    print_str($"{name}: live {t.live} scanned {all.seen} nodes {vec_len[Node](t.nodes)} height {tree_height(t)} sum {all.sum}");
+    print_nl();
+}
+
+void workload(i64 operations, &mut Tree t, &mut Vec[u32] log, &Vec[u32] table) {
+    Rng rng = rng_new(1234);
+    u64 range = (operations / 2 + 16) as u64;
+    i64 hits = 0;
+    i64 misses = 0;
+    i64 deleted = 0;
+    u64 sum = 0;
+    for (i64 i = 0; i < operations; i += 1) {
+        u64 roll = (rng_next(&mut rng) >> 33) % 100;
+        // Multiplying spreads consecutive ids over the key space.
+        u64 key = ((rng_next(&mut rng) >> 33) % range) * 11400714819323198485;
+        if (roll < 50) {
+            match (tree_get(t, key)) {
+                Option::Some(v) => {
+                    hits += 1;
+                    sum = sum * 31 + v as u64;
+                }
+                Option::None => {
+                    misses += 1;
+                }
+            }
+        } else if (roll < 85) {
+            log_append(log, table, OP_PUT, key, i * 7);
+            tree_put(t, key, i * 7);
+        } else if (roll < 95) {
+            log_append(log, table, OP_DELETE, key, 0);
+            if (tree_delete(t, key)) {
+                deleted += 1;
+            }
+        } else {
+            Scan s = Scan {
+                left: 50,
+                seen: 0,
+                sum: sum
+            };
+            tree_range(t, key, &mut s);
+            sum = s.sum + s.seen as u64;
+        }
+    }
+    print_str($"hits {hits} misses {misses} deleted {deleted} sum {sum} log {vec_len[u32](log)}");
+    print_nl();
+}
+
+// Build an empty store, fill it from `log`, and report it.
+void recover_store(str name, &Vec[u32] log, &Vec[u32] table) {
+    Vec[Node] nodes = vec_new[Node]();
+    {
+        Tree t = Tree {
+            root: 0,
+            live: 0,
+            nodes: &mut nodes
+        };
+        new_node(&mut t);
+        print_str($"applied {recover(log, table, &mut t)} ");
+        report(name, &mut t);
+    }
+    vec_free[Node](&mut nodes);
+}
+
+i32 main() {
+    i64 operations = 4000;
+    if (arg_count() > 0) {
+        operations = option_unwrap_or[i64](str_parse_i64(arg_at(0)), operations);
+    }
+    Vec[u32] table = crc_table();
+    Vec[u32] log = vec_new[u32]();
+    Vec[Node] nodes = vec_new[Node]();
+    {
+        Tree t = Tree {
+            root: 0,
+            live: 0,
+            nodes: &mut nodes
+        };
+        new_node(&mut t);
+        workload(operations, &mut t, &mut log, &table);
+        report("store", &mut t);
+    }
+    recover_store("recovered", &log, &table);
+    // Damage one byte in the middle: recovery must stop just before it.
+    i64 bad = vec_len[u32](&log) / RECORD / 2 * RECORD + 5;
+    u32 damaged = byte_at(&log, bad) ^ 1;
+    vec_set[u32](&mut log, bad, damaged);
+    recover_store("damaged", &log, &table);
+    vec_free[u32](&mut table);
+    vec_free[u32](&mut log);
+    vec_free[Node](&mut nodes);
+    return 0;
+}

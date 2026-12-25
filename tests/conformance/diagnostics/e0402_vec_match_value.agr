@@ -1,0 +1,12 @@
+// test: the value of a match expression keeps the Vec borrowed
+// expect-error: E0402
+// expect-error-span: 9:19-9:20
+import collections::vec;
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    Option[&str] k = match (vec_ref[str](&v, 0)) { Option::Some(s) => Option[&str]::Some(s), Option::None => Option[&str]::None };
+    vec_free[str](&mut v);
+    match (k) { Option::Some(s) => { print_str(*s); } Option::None => { } }
+    return 0;
+}

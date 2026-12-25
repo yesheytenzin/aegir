@@ -1,0 +1,82 @@
+--- bad.html
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Bad - Broken</title>
+</head>
+<body>
+<ul class="menu">
+<li><strong>Bad</strong></li>
+<li><a href="gone.html">Untitled</a></li>
+<li><a href="worse.html">Worse</a></li>
+</ul>
+<h1 id="section"></h1>
+<p>A <a href="nowhere.html">missing page</a>, a <a href="bad.html#none">missing heading</a> and
+an [open link](https://example.org</p>
+<p><a href="#">run me</a> <a href="#">nothing</a> <img src="picture.png" alt=""></p>
+<table>
+<thead>
+<tr><th>a</th><th>b</th></tr>
+</thead>
+<tbody>
+<tr><td>1</td><td></td></tr>
+<tr><td>1</td><td>2</td></tr>
+</tbody>
+</table>
+<p>**not closed and *also not closed</p>
+<blockquote>
+<pre><code>code in a quote
+</code></pre>
+</blockquote>
+</body>
+</html>
+--- gone.html
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>gone.html - Broken</title>
+</head>
+<body>
+<ul class="menu">
+<li><a href="bad.html">Bad</a></li>
+<li><strong>Untitled</strong></li>
+<li><a href="worse.html">Worse</a></li>
+</ul>
+</body>
+</html>
+--- worse.html
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Worse - Broken</title>
+</head>
+<body>
+<ul class="menu">
+<li><a href="bad.html">Bad</a></li>
+<li><a href="gone.html">Untitled</a></li>
+<li><strong>Worse</strong></li>
+</ul>
+<hr>
+<p>title: Worse</p>
+<p>No end of the settings.</p>
+</body>
+</html>
+problem: gone.md:1: cannot read the file
+problem: bad.md:3: unknown setting `colour: blue`
+problem: bad.md:5: heading has no text
+problem: bad.md:8: link address is not closed
+problem: bad.md:10: only http, https and mailto links are allowed
+problem: bad.md:10: link has no address
+problem: bad.md:10: image has no description
+problem: bad.md:14: table row has 1 cells, expected 2
+problem: bad.md:15: table row has 3 cells, expected 2
+problem: bad.md:19: code block is not closed
+problem: gone.md:1: page has no title
+problem: worse.md:4: unknown setting `No end of the settings.`
+problem: worse.md:1: page settings are not closed
+problem: bad.md:7: no page for link `nowhere.html`
+problem: bad.md:7: no heading for link `bad.html#none`
+problem: bad.md:10: no page for link `picture.png`

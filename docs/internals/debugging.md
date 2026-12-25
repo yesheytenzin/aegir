@@ -38,18 +38,20 @@ thread-local frame array.
 * **Release vs debug**: native builds default to fast trap reports (first line
   only) at `-O1` and above; pass `--trap-frames` to keep source-located frames,
   or build at `-O0` where frames are on by default. Debug and frame-enabled
-  builds include full DWARF from `cc -g`; release binaries also pass `-g` and
-  include line tables by default. Stripped binaries lose DWARF but retain the
+  builds include full DWARF from `cc -g`; optimized builds without frames pass
+  `-g1`, which keeps line tables and functions (backtraces, breakpoints) but
+  not variables. Stripped binaries lose DWARF but retain the
   exact trap first line, and frame-enabled builds retain frame data in
   `librt` structures and string literals rather than reading symbols.
 
 ## Line information and gdb/lldb workflow
 
 `aegir build` always emits `#line <line> "<file>"` before C statements
-corresponding to Aegir expressions/statements, and compiles with `cc -g`.
+corresponding to Aegir expressions/statements, and compiles with `cc -g`
+(`-g1` for optimized builds without `--trap-frames`).
 Primary IR locals are named `ag_l<slot>`, parameters `ag_p<slot>` (or `ag_l`
 slots), generated functions `ag_fn_<index>`. C backend temporary variables are
-`ag_t<N>`.
+`ag_t<N>`; values that stay live across a jump target are `ag_s<pos>_<type>`.
 
 GDB example (`gdb` is installed in the development environment):
 
@@ -71,7 +73,7 @@ Limitations:
   `@line:col` per instruction) or trap reports. There is no separate DWARF
   emitter for bytecode in M5.
 * The C backend prefixes function names for safety; break on `.agr` lines or
-  `ag_fn_N`. Compiler-produced temporaries and `ag_val` unions are visible but
+  `ag_fn_N`. Compiler-produced temporaries are visible but
   not language-level names.
 * Stripped binaries (`strip`) cannot be stepped in gdb with `.agr` lines;
   trap reports still contain `file:line:col`.
@@ -113,7 +115,7 @@ differences and temp path prefix mapping).
 The build system compiles the compiler with `-Wall -Wextra -Werror`; temporary
 profiling can use `perf record build/release/aegir ...` with the compiler
 symbols in `build/release/aegir` (debug builds include `-g3`). Generated native
-programs are ordinary C11 binaries built with `-g`; `perf`, `valgrind`, and
+programs are ordinary C11 binaries built with `-g` or `-g1`; `perf`, `valgrind`, and
 gdb work on them with the Aegir line table.
 
 ## Internal compiler errors

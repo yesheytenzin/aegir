@@ -1,0 +1,39 @@
+// Converts Markdown pages to a static HTML site.
+//
+// Usage: main <site description>
+// Exit codes: 0 success, 1 the pages have problems, 2 wrong usage.
+import collections::vec;
+import site;
+
+i32 main() {
+    if (arg_count() != 1) {
+        eprint_str("usage: main <site description>\n");
+        return 2;
+    }
+    str description = "";
+    if (!fs_read_file(arg_at(0), &mut description)) {
+        eprint_str($"cannot read {arg_at(0)}\n");
+        return 2;
+    }
+    Vec[str] files = vec_new[str]();
+    Vec[str] titles = vec_new[str]();
+    Vec[str] addresses = vec_new[str]();
+    Vec[str] links = vec_new[str]();
+    Vec[str] link_files = vec_new[str]();
+    Vec[i64] link_lines = vec_new[i64]();
+    Vec[str] problems = vec_new[str]();
+    Site site = Site {
+        name: "Site",
+        files: &mut files,
+        titles: &mut titles,
+        addresses: &mut addresses,
+        links: &mut links,
+        link_files: &mut link_files,
+        link_lines: &mut link_lines,
+        problems: &mut problems
+    };
+    if (build_site(&mut site, arg_at(0), description) > 0) {
+        return 1;
+    }
+    return 0;
+}

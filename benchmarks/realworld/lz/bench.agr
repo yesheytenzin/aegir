@@ -1,0 +1,271 @@
+// LZ77 compressor with hash chains and an LZ4-style byte format.
+//
+// Usage: bench <kib>. Compresses generated text mixed with repeated blocks and
+// noise, decompresses it, and checks the round trip byte for byte.
+import collections::vec;
+import math;
+import text::string;
+
+const HASH_SIZE: i64 = 32768;
+const WINDOW: i64 = 65535;
+const WINDOW_MASK: i64 = 65535;
+const MIN_MATCH: i64 = 4;
+const MAX_CHAIN: i32 = 32;
+
+i32 at(&Vec[i32] v, i64 i) {
+    match (vec_get[i32](v, i)) {
+        Option::Some(x) => {
+            return x;
+        }
+        Option::None => {
+            assert(false);
+            return 0;
+        }
+    }
+}
+
+void put(&mut Vec[i32] v, i64 i, i32 value) {
+    assert(vec_set[i32](v, i, value));
+}
+
+Vec[i32] filled(i64 n, i32 value) {
+    Vec[i32] v = vec_with_capacity[i32](n);
+    for (i64 i = 0; i < n; i += 1) {
+        vec_push[i32](&mut v, value);
+    }
+    return v;
+}
+
+i64 next_below(&mut Rng rng, i64 n) {
+    return (rng_next(rng) >> 33) as i64 % n;
+}
+
+// Words from a skewed vocabulary, copies of earlier text, and random bytes.
+Vec[i32] generate(i64 size) {
+    Rng rng = rng_new(31);
+    Vec[i32] letters = vec_new[i32]();
+    Vec[i32] starts = vec_new[i32]();
+    for (i64 w = 0; w < 1024; w += 1) {
+        vec_push[i32](&mut starts, vec_len[i32](&letters) as i32);
+        i64 n = 3 + next_below(&mut rng, 8);
+        for (i64 i = 0; i < n; i += 1) {
+            vec_push[i32](&mut letters, 97 + next_below(&mut rng, 26) as i32);
+        }
+        vec_push[i32](&mut letters, 32);
+    }
+    vec_push[i32](&mut starts, vec_len[i32](&letters) as i32);
+    Vec[i32] out = vec_new[i32]();
+    while (vec_len[i32](&out) < size) {
+        i64 kind = next_below(&mut rng, 100);
+        i64 have = vec_len[i32](&out);
+        if (kind < 2 && have > 1000) {
+            i64 from = have - 1 - next_below(&mut rng, 900);
+            i64 n = 20 + next_below(&mut rng, 200);
+            for (i64 i = 0; i < n; i += 1) {
+                i32 b = at(&out, from + i);
+                vec_push[i32](&mut out, b);
+            }
+        } else if (kind < 4) {
+            for (i64 i = 0; i < 24; i += 1) {
+                vec_push[i32](&mut out, next_below(&mut rng, 256) as i32);
+            }
+        } else {
+            i64 a = next_below(&mut rng, 32);
+            i64 word = a * next_below(&mut rng, 32);
+            i64 end = at(&starts, word + 1) as i64;
+            for (i64 i = at(&starts, word) as i64; i < end; i += 1) {
+                vec_push[i32](&mut out, at(&letters, i));
+            }
+        }
+    }
+    vec_free[i32](&mut letters);
+    vec_free[i32](&mut starts);
+    return out;
+}
+
+i64 hash4(&Vec[i32] src, i64 i) {
+    u32 word = (at(src, i) | at(src, i + 1) << 8 | at(src, i + 2) << 16) as u32 | (at(src, i + 3) as
+        u32) << 24;
+    return ((word * 2654435761) >> 17) as i64;
+}
+
+void put_length(&mut Vec[i32] out, i64 extra) {
+    while (extra >= 255) {
+        vec_push[i32](out, 255);
+        extra -= 255;
+    }
+    vec_push[i32](out, extra as i32);
+}
+
+// One sequence: token, literals, then the match (absent when length is 0).
+void put_sequence(&mut Vec[i32] out, &Vec[i32] src, i64 begin, i64 end, i64 offset, i64 length) {
+    i64 literals = end - begin;
+    i64 extra = 0;
+    if (length > 0) {
+        extra = length - MIN_MATCH;
+    }
+    i64 high = 15;
+    if (literals < 15) {
+        high = literals;
+    }
+    i64 low = 15;
+    if (extra < 15) {
+        low = extra;
+    }
+    vec_push[i32](out, (high * 16 + low) as i32);
+    if (high == 15) {
+        put_length(out, literals - 15);
+    }
+    for (i64 i = begin; i < end; i += 1) {
+        vec_push[i32](out, at(src, i));
+    }
+    if (length > 0) {
+        vec_push[i32](out, (offset & 255) as i32);
+        vec_push[i32](out, (offset >> 8) as i32);
+        if (low == 15) {
+            put_length(out, extra - 15);
+        }
+    }
+}
+
+Vec[i32] compress(&Vec[i32] src) {
+    Vec[i32] out = vec_new[i32]();
+    Vec[i32] head = filled(HASH_SIZE, -1);
+    Vec[i32] prev = filled(WINDOW_MASK + 1, -1);
+    i64 n = vec_len[i32](src);
+    i64 limit = n - MIN_MATCH;
+    i64 anchor = 0;
+    i64 pos = 0;
+    while (pos <= limit) {
+        i64 h = hash4(src, pos);
+        i64 candidate = at(&head, h) as i64;
+        i64 best = 0;
+        i64 best_at = 0;
+        i32 tries = MAX_CHAIN;
+        while (candidate >= 0 && pos - candidate <= WINDOW && tries > 0) {
+            if (pos + best < n && at(src, candidate + best) == at(src, pos + best)) {
+                i64 len = 0;
+                while (pos + len < n && at(src, candidate + len) == at(src, pos + len)) {
+                    len += 1;
+                }
+                if (len > best) {
+                    best = len;
+                    best_at = candidate;
+                }
+            }
+            candidate = at(&prev, candidate & WINDOW_MASK) as i64;
+            tries -= 1;
+        }
+        i64 step = 1;
+        if (best >= MIN_MATCH) {
+            put_sequence(&mut out, src, anchor, pos, pos - best_at, best);
+            step = best;
+            anchor = pos + best;
+        }
+        i64 stop = pos + step;
+        while (pos < stop) {
+            if (pos <= limit) {
+                i64 slot = hash4(src, pos);
+                put(&mut prev, pos & WINDOW_MASK, at(&head, slot));
+                put(&mut head, slot, pos as i32);
+            }
+            pos += 1;
+        }
+    }
+    put_sequence(&mut out, src, anchor, n, 0, 0);
+    vec_free[i32](&mut head);
+    vec_free[i32](&mut prev);
+    return out;
+}
+
+struct Reader {
+    &Vec[i32] src;
+    i64 pos;
+}
+
+i32 read_byte(&mut Reader r) {
+    i32 b = at(r.src, r.pos);
+    r.pos += 1;
+    return b;
+}
+
+i64 read_length(&mut Reader r, i64 base) {
+    if (base < 15) {
+        return base;
+    }
+    i64 total = base;
+    loop {
+        i32 b = read_byte(r);
+        total += b as i64;
+        if (b != 255) {
+            break;
+        }
+    }
+    return total;
+}
+
+Vec[i32] decompress(&Vec[i32] src) {
+    Vec[i32] out = vec_new[i32]();
+    Reader r = Reader {
+        src: src,
+        pos: 0
+    };
+    i64 n = vec_len[i32](src);
+    while (r.pos < n) {
+        i64 token = read_byte(&mut r) as i64;
+        i64 literals = read_length(&mut r, token >> 4);
+        for (i64 i = 0; i < literals; i += 1) {
+            vec_push[i32](&mut out, read_byte(&mut r));
+        }
+        if (r.pos >= n) {
+            break;
+        }
+        i64 offset = read_byte(&mut r) as i64;
+        offset += (read_byte(&mut r) as i64) << 8;
+        i64 length = read_length(&mut r, token & 15) + MIN_MATCH;
+        i64 from = vec_len[i32](&out) - offset;
+        for (i64 i = 0; i < length; i += 1) {
+            i32 b = at(&out, from + i);
+            vec_push[i32](&mut out, b);
+        }
+    }
+    return out;
+}
+
+u64 fnv(&Vec[i32] data) {
+    u64 h = 14695981039346656037;
+    for (i64 i = 0; i < vec_len[i32](data); i += 1) {
+        h = (h ^ (at(data, i) as u64)) * 1099511628211;
+    }
+    return h;
+}
+
+bool same(&Vec[i32] a, &Vec[i32] b) {
+    if (vec_len[i32](a) != vec_len[i32](b)) {
+        return false;
+    }
+    for (i64 i = 0; i < vec_len[i32](a); i += 1) {
+        if (at(a, i) != at(b, i)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+i32 main() {
+    i64 kib = 32;
+    if (arg_count() > 0) {
+        kib = option_unwrap_or[i64](str_parse_i64(arg_at(0)), kib);
+    }
+    Vec[i32] src = generate(kib * 1024);
+    Vec[i32] packed = compress(&src);
+    Vec[i32] back = decompress(&packed);
+    print_str($"input {vec_len[i32](&src)} packed {vec_len[i32](&packed)} hash {fnv(&packed)}");
+    print_nl();
+    print_str($"round trip {same(&src, &back)}");
+    print_nl();
+    vec_free[i32](&mut src);
+    vec_free[i32](&mut packed);
+    vec_free[i32](&mut back);
+    return 0;
+}

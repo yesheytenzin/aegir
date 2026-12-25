@@ -1,0 +1,9 @@
+// test: a lambda cannot hand out the buffer of a Vec
+// expect-error: E0371
+// expect-error-span: 6:65-6:66
+import collections::vec;
+i32 main() {
+    fn(Vec[i64]) -> buf leak = fn(Vec[i64] v) -> buf { return v.data; };
+    buf b = leak(vec_new[i64]());
+    return 0;
+}

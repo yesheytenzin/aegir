@@ -1,0 +1,7 @@
+// test: reading a raw slot needs an unchecked block
+// expect-error: E0368
+// expect-error-span: 6:12-6:13
+i32 main() {
+    buf b = buf_new();
+    return slot_load[i32](b, 0);
+}

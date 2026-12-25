@@ -1,0 +1,307 @@
+// test: an order book over nested collections of structs
+// expect: traded 294500 cancelled 310
+// expect: bids 2745 in 7 levels
+// expect: asks 2308 in 9 levels
+// expect: open 1007 live 1007
+// expect: dee 524 525
+// expect: cyd 533 525
+// expect: ann 457 545
+// expect: bob 476 546
+// expect: 0
+// A limit order book: price levels in Vec, orders found by id through a Map,
+// fills recorded per trader. Orders own a ticket that reports leaks.
+import collections::map;
+import collections::vec;
+import math;
+
+global LIVE: i64 = 0;
+
+struct Ticket {
+    i64 id;
+}
+
+drop Ticket {
+    LIVE = LIVE - 1;
+}
+
+struct Order {
+    i64 id;
+    i64 qty;
+    str trader;
+    Ticket ticket;
+}
+
+struct Level {
+    i64 price;
+    Vec[Order] orders;
+}
+
+struct Fill {
+    i64 maker;
+    i64 taker;
+    i64 price;
+    i64 qty;
+}
+
+struct Book {
+    Vec[Level] bids; // best price last
+    Vec[Level] asks; // best price last
+    Map[i64, i64] where; // order id -> price, negative for asks
+    Map[str, Vec[Fill]] fills;
+    i64 traded;
+}
+
+Book book_new() {
+    return Book {
+        bids: vec_new[Level](),
+        asks: vec_new[Level](),
+        where: map_new[i64, i64](),
+        fills: map_new[str, Vec[Fill]](),
+        traded: 0
+    };
+}
+
+// Position of `price`, or of the level it belongs before. `sign` orders asks
+// from high to low, so the best level is last on both sides.
+i64 level_index(&Vec[Level] side, i64 price, i64 sign) {
+    i64 lo = 0;
+    i64 hi = vec_len[Level](side);
+    while (lo < hi) {
+        i64 mid = (lo + hi) / 2;
+        if (vec_at[Level](side, mid).price * sign < price * sign) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+bool level_exists(&Vec[Level] side, i64 at, i64 price) {
+    return at < vec_len[Level](side) && vec_at[Level](side, at).price == price;
+}
+
+void level_push(&mut Level level, Order o) {
+    vec_push[Order](&mut level.orders, o);
+}
+
+void rest(&mut Vec[Level] side, i64 price, i64 sign, Order o) {
+    i64 at = level_index(side, price, sign);
+    if (!level_exists(side, at, price)) {
+        vec_insert[Level](side, at, Level { price: price, orders: vec_new[Order]() });
+    }
+    level_push(vec_at_mut[Level](side, at), o);
+}
+
+void record(&mut Map[str, Vec[Fill]] fills, str trader, Fill f) {
+    i64 at = map_find[str, Vec[Fill]](fills, &trader);
+    if (at < 0) {
+        map_insert[str, Vec[Fill]](fills, trader, vec_new[Fill]());
+        at = map_len[str, Vec[Fill]](fills) - 1;
+    }
+    vec_push[Fill](map_value_mut[str, Vec[Fill]](fills, at), f);
+}
+
+struct Hit {
+    i64 maker;
+    i64 qty;
+    str trader;
+    bool done;
+}
+
+// Take up to `want` from the oldest order of a level.
+Hit level_hit(&mut Level level, i64 want) {
+    i64 qty = 0;
+    i64 maker = 0;
+    bool done = false;
+    str trader = "";
+    match (vec_ref_mut[Order](&mut level.orders, 0)) {
+        Option::Some(o) => {
+            qty = o.qty;
+            if (qty > want) {
+                qty = want;
+            }
+            o.qty = o.qty - qty;
+            maker = o.id;
+            trader = o.trader;
+            done = o.qty == 0;
+        }
+        Option::None => {
+            assert(false);
+        }
+    }
+    if (done) {
+        vec_remove[Order](&mut level.orders, 0);
+    }
+    return Hit { maker: maker, qty: qty, trader: trader, done: done };
+}
+
+// Match against the other side while prices cross; returns what is left.
+i64 cross(&mut Book b, bool buy, i64 id, str trader, i64 price, i64 qty) {
+    while (qty > 0) {
+        i64 best = 0;
+        i64 last = 0;
+        if (buy) {
+            last = vec_len[Level](&b.asks) - 1;
+        } else {
+            last = vec_len[Level](&b.bids) - 1;
+        }
+        if (last < 0) {
+            break;
+        }
+        if (buy) {
+            best = vec_at[Level](&b.asks, last).price;
+            if (best > price) {
+                break;
+            }
+        } else {
+            best = vec_at[Level](&b.bids, last).price;
+            if (best < price) {
+                break;
+            }
+        }
+        Hit h = Hit { maker: 0, qty: 0, trader: "", done: false };
+        if (buy) {
+            h = level_hit(vec_at_mut[Level](&mut b.asks, last), qty);
+        } else {
+            h = level_hit(vec_at_mut[Level](&mut b.bids, last), qty);
+        }
+        qty = qty - h.qty;
+        b.traded = b.traded + h.qty * best;
+        record(&mut b.fills, trader, Fill { maker: h.maker, taker: id, price: best, qty: h.qty });
+        record(&mut b.fills, h.trader, Fill { maker: h.maker, taker: id, price: best, qty: h.qty });
+        if (h.done) {
+            map_remove[i64, i64](&mut b.where, h.maker);
+        }
+        if (buy) {
+            if (vec_is_empty[Order](&vec_at[Level](&b.asks, last).orders)) {
+                Option[Level] _empty = vec_pop[Level](&mut b.asks);
+            }
+        } else if (vec_is_empty[Order](&vec_at[Level](&b.bids, last).orders)) {
+            Option[Level] _empty = vec_pop[Level](&mut b.bids);
+        }
+    }
+    return qty;
+}
+
+void submit(&mut Book b, bool buy, i64 id, str trader, i64 price, i64 qty) {
+    LIVE = LIVE + 1;
+    Order o = Order { id: id, qty: 0, trader: trader, ticket: Ticket { id: id } };
+    o.qty = cross(b, buy, id, trader, price, qty);
+    if (o.qty == 0) {
+        return;
+    }
+    if (buy) {
+        map_insert[i64, i64](&mut b.where, id, price);
+        rest(&mut b.bids, price, 1, o);
+    } else {
+        map_insert[i64, i64](&mut b.where, id, -price);
+        rest(&mut b.asks, price, -1, o);
+    }
+}
+
+i64 find_order(&Level level, i64 id) {
+    for (i64 i = 0; i < vec_len[Order](&level.orders); i = i + 1) {
+        if (vec_at[Order](&level.orders, i).id == id) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void take_order(&mut Vec[Level] side, i64 price, i64 sign, i64 id) {
+    i64 at = level_index(side, price, sign);
+    i64 pos = find_order(vec_at[Level](side, at), id);
+    bool empty = false;
+    match (vec_ref_mut[Level](side, at)) {
+        Option::Some(level) => {
+            Order gone = vec_remove[Order](&mut level.orders, pos);
+            assert(gone.ticket.id == id);
+            empty = vec_is_empty[Order](&level.orders);
+        }
+        Option::None => {
+            assert(false);
+        }
+    }
+    if (empty) {
+        vec_remove[Level](side, at);
+    }
+}
+
+bool cancel(&mut Book b, i64 id) {
+    match (map_take[i64, i64](&mut b.where, id)) {
+        Option::Some(price) => {
+            if (price > 0) {
+                take_order(&mut b.bids, price, 1, id);
+            } else {
+                take_order(&mut b.asks, -price, -1, id);
+            }
+            return true;
+        }
+        Option::None => { return false; }
+    }
+}
+
+i64 side_qty(&Vec[Level] side) {
+    i64 sum = 0;
+    for (i64 i = 0; i < vec_len[Level](side); i = i + 1) {
+        match (vec_ref[Level](side, i)) {
+            Option::Some(level) => {
+                for (i64 j = 0; j < vec_len[Order](&level.orders); j = j + 1) {
+                    sum = sum + vec_at[Order](&level.orders, j).qty;
+                }
+            }
+            Option::None => { assert(false); }
+        }
+    }
+    return sum;
+}
+
+str trader_name(i64 n) {
+    if (n == 0) { return "ann"; }
+    if (n == 1) { return "bob"; }
+    if (n == 2) { return "cyd"; }
+    return "dee";
+}
+
+void run(i64 rounds) {
+    Book b = book_new();
+    i64 x = 12345;
+    i64 cancelled = 0;
+    for (i64 id = 1; id <= rounds; id = id + 1) {
+        x = (x * 1103515245 + 12345) % 2147483648;
+        i64 r = x / 65536;
+        if (r % 5 == 0 && id > 20) {
+            if (cancel(&mut b, id - 1 - r % 19)) {
+                cancelled = cancelled + 1;
+            }
+        } else {
+            i64 off = r / 10 % 12;
+            bool buy = r % 2 == 0;
+            i64 price = 100 + off;
+            if (buy) {
+                price = 106 - off;
+            }
+            submit(&mut b, buy, id, trader_name(r / 7 % 4), price, 1 + r % 9);
+        }
+    }
+    print_str($"traded {b.traded} cancelled {cancelled}"); print_nl();
+    print_str($"bids {side_qty(&b.bids)} in {vec_len[Level](&b.bids)} levels"); print_nl();
+    print_str($"asks {side_qty(&b.asks)} in {vec_len[Level](&b.asks)} levels"); print_nl();
+    print_str($"open {map_len[i64, i64](&b.where)} live {LIVE}"); print_nl();
+    for (i64 i = 0; i < map_len[str, Vec[Fill]](&b.fills); i = i + 1) {
+        i64 qty = 0;
+        match (vec_ref[Fill](map_value_ref[str, Vec[Fill]](&b.fills, i), 0)) {
+            Option::Some(f) => { qty = f.qty * f.price + f.maker + f.taker; }
+            Option::None => { assert(false); }
+        }
+        i64 n = vec_len[Fill](map_value_ref[str, Vec[Fill]](&b.fills, i));
+        print_str($"{*map_key_ref[str, Vec[Fill]](&b.fills, i)} {n} {qty}"); print_nl();
+    }
+}
+
+i32 main() {
+    run(3000);
+    print_i64(LIVE); print_nl();
+    return 0;
+}

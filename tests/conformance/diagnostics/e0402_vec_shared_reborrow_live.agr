@@ -1,0 +1,18 @@
+// test: a &mut Vec cannot grow while a shared reborrow of it is live
+// expect-error: E0402
+// expect-error-span: 7:19-7:20
+import collections::vec;
+void grow(&mut Vec[str] v) {
+    Option[&str] first = vec_ref[str](v, 0);
+    vec_push[str](v, "b");
+    match (first) {
+        Option::Some(s) => { print_str(*s); }
+        Option::None => { }
+    }
+}
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    grow(&mut v);
+    return 0;
+}

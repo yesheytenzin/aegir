@@ -8,6 +8,17 @@
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC optimize ("no-if-conversion", "no-unroll-loops")
 #endif
+#if defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wtype-limits"
+#pragma GCC diagnostic ignored "-Wtautological-compare"
+#endif
+#if defined(__clang__)
+#pragma GCC diagnostic ignored "-Wself-assign"
+#pragma GCC diagnostic ignored "-Wparentheses-equality"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#pragma GCC diagnostic ignored "-Wuninitialized"
+#endif
 
 typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;
 _Static_assert(sizeof(ag_str) == 16u, "ag_str layout");
@@ -39,26 +50,6 @@ typedef struct ag_ty_14 {
 _Static_assert(sizeof(ag_ty_14) == 24u, "enum layout");
 _Static_assert(offsetof(ag_ty_14, tag) == 0u, "enum tag");
 
-typedef union ag_val {
-    bool b;
-    int32_t i32;
-    int64_t i64;
-    uint32_t u32;
-    uint64_t u64;
-    float f32;
-    double f64;
-    ag_str str;
-    ag_slice slice;
-    void *ptr;
-    RtChan *chan;
-    RtMutex *mutex;
-    RtAtomic *atomic;
-    RtThread *thread;
-    RtBuf *buf;
-    ag_fn c_fn;
-    ag_ty_14 a14;
-} ag_val;
-
 
 static int32_t ag_fn_0(void);
 static void ag_fn_1(void);
@@ -80,246 +71,187 @@ static void ag_fn_16(void);
 static void ag_fn_17(void);
 static void ag_fn_18(void);
 static void ag_fn_19(void);
+static void ag_fn_20(ag_ty_14 ag_l0);
 
 static int32_t ag_fn_0(void) {
     rt_frame_enter("main", "examples/tour/arithmetic.agr");
-    ag_val ag_s[3] = {0};
-    (void)ag_s;
-    int32_t ag_l0 = {0};
-    (void)ag_l0;
-    int32_t ag_l1 = {0};
-    (void)ag_l1;
-    uint32_t ag_l2 = {0};
-    (void)ag_l2;
+    int32_t ag_l0 = 0;
+    int32_t ag_l1 = 0;
+    uint32_t ag_l2 = 0u;
 #line 7 "examples/tour/arithmetic.agr"
-    ag_s[0].i32 = rt_bits_i32(0x00000001U);
-    ag_s[1].i32 = rt_bits_i32(0x00000002U);
-    ag_s[2].i32 = rt_bits_i32(0x00000003U);
     rt_set_loc(7, 21);
-    ag_s[1].i32 = rt_mul_i32(ag_s[1].i32, ag_s[2].i32);
+    {
+    int32_t ag_t0 = rt_mul_i32(2, 3);
     rt_set_loc(7, 17);
-    ag_s[0].i32 = rt_add_i32(ag_s[0].i32, ag_s[1].i32);
+    int32_t ag_t1 = rt_add_i32(1, ag_t0);
     rt_set_loc(7, 5);
-    rt_print_i32(ag_s[0].i32);
+    rt_print_i32(ag_t1);
+    }
 #line 8 "examples/tour/arithmetic.agr"
     rt_set_loc(8, 5);
     rt_print_nl();
 #line 9 "examples/tour/arithmetic.agr"
-    ag_s[0].i32 = rt_bits_i32(0x00000007U);
-    ag_l0 = ag_s[0].i32;
+    ag_l0 = 7;
 #line 10 "examples/tour/arithmetic.agr"
-    ag_s[0].i32 = rt_bits_i32(0x00000002U);
-    ag_l1 = ag_s[0].i32;
+    ag_l1 = 2;
 #line 11 "examples/tour/arithmetic.agr"
-    ag_s[0].i32 = ag_l0;
-    ag_s[1].i32 = ag_l1;
     rt_set_loc(11, 17);
-    ag_s[0].i32 = rt_div_i32(ag_s[0].i32, ag_s[1].i32);
+    {
+    int32_t ag_t2 = rt_div_i32(ag_l0, ag_l1);
     rt_set_loc(11, 5);
-    rt_print_i32(ag_s[0].i32);
+    rt_print_i32(ag_t2);
+    }
 #line 12 "examples/tour/arithmetic.agr"
     rt_set_loc(12, 5);
     rt_print_nl();
 #line 13 "examples/tour/arithmetic.agr"
-    ag_s[0].i32 = rt_bits_i32(0xFFFFFFF9U);
-    ag_s[1].i32 = ag_l1;
     rt_set_loc(13, 18);
-    ag_s[0].i32 = rt_div_i32(ag_s[0].i32, ag_s[1].i32);
+    {
+    int32_t ag_t3 = rt_div_i32((-7), ag_l1);
     rt_set_loc(13, 5);
-    rt_print_i32(ag_s[0].i32);
+    rt_print_i32(ag_t3);
+    }
 #line 14 "examples/tour/arithmetic.agr"
     rt_set_loc(14, 5);
     rt_print_nl();
 #line 15 "examples/tour/arithmetic.agr"
-    ag_s[0].u32 = UINT32_C(0x00000000);
-    ag_l2 = ag_s[0].u32;
+    ag_l2 = UINT32_C(0);
 #line 16 "examples/tour/arithmetic.agr"
-    ag_s[0].u32 = ag_l2;
-    ag_s[1].u32 = UINT32_C(0x00000001);
-    ag_s[0].u32 = (uint32_t)(ag_s[0].u32 - ag_s[1].u32);
-    ag_l2 = ag_s[0].u32;
+    ag_l2 = (ag_l2 - UINT32_C(1));
 #line 17 "examples/tour/arithmetic.agr"
-    ag_s[0].u32 = ag_l2;
     rt_set_loc(17, 5);
-    rt_print_u32(ag_s[0].u32);
+    rt_print_u32(ag_l2);
 #line 18 "examples/tour/arithmetic.agr"
     rt_set_loc(18, 5);
     rt_print_nl();
 #line 19 "examples/tour/arithmetic.agr"
-    ag_s[0].i32 = rt_bits_i32(0x00000000U);
-    { rt_frame_leave(); return ag_s[0].i32; }
-    rt_trap(RT_TRAP_R0000);
+    { rt_frame_leave(); return 0; }
 }
 
 static void ag_fn_1(void) {
     rt_frame_enter("option_is_some", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_2(void) {
     rt_frame_enter("option_is_none", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_3(void) {
     rt_frame_enter("option_unwrap_or", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_4(void) {
     rt_frame_enter("result_is_ok", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_5(void) {
     rt_frame_enter("result_is_err", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_6(void) {
     rt_frame_enter("result_unwrap_or", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_7(void) {
     rt_frame_enter("option_map", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_8(void) {
     rt_frame_enter("option_and_then", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_9(void) {
     rt_frame_enter("option_or_else", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_10(void) {
     rt_frame_enter("option_unwrap_or_else", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_11(void) {
     rt_frame_enter("option_ok_or", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_12(void) {
     rt_frame_enter("option_ok_or_else", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_13(void) {
     rt_frame_enter("result_map", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_14(void) {
     rt_frame_enter("result_map_err", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_15(void) {
     rt_frame_enter("result_and_then", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_16(void) {
     rt_frame_enter("result_or_else", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_17(void) {
     rt_frame_enter("result_unwrap_or_else", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_18(void) {
     rt_frame_enter("result_ok", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_19(void) {
     rt_frame_enter("result_err", "examples/tour/arithmetic.agr");
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     rt_frame_leave();
     return;
-    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_20(ag_ty_14 ag_l0) {
+    rt_frame_enter("__ag_drop", "examples/tour/arithmetic.agr");
+#line 53 "examples/tour/arithmetic.agr"
+    if (!(ag_l0.tag == UINT32_C(0))) goto L9;
+    rt_str_release_fast(ag_l0.u.v0.f0.ptr, ag_l0.u.v0.f0.len);
+    rt_frame_leave();
+    return;
+L9: ;
+    rt_frame_leave();
+    return;
 }
 
 int main(int argc, char **argv) {
@@ -345,6 +277,7 @@ int main(int argc, char **argv) {
     (void)&ag_fn_17;
     (void)&ag_fn_18;
     (void)&ag_fn_19;
+    (void)&ag_fn_20;
     int32_t ag_rc = ag_fn_0();
     if (rt_exc_pending()) rt_exc_trap_uncaught();
     return (int)((uint32_t)ag_rc & 0xFFu);

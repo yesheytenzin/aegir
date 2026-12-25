@@ -1,0 +1,13 @@
+limits 2498556 markets 500666 cancels 526795 amends 175133 stale 1298850
+trades 2272064 volume 73086371 notional 121965659220 tape 18068498647835198228
+open 21794 audit true
+  ask  1487      737
+  ask  1488      796
+  ask  1489      690
+  ask  1490      793
+  ask  1491     1173
+  bid  1477       43
+  bid  1462        2
+  bid  1458       22
+  bid  1441       79
+  bid  1437       44

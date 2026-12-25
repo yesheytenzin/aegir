@@ -39,7 +39,7 @@ type-inference binding syntax.
   to `f32`/`f64` with round-to-nearest-even; overflow to infinity or nonzero
   underflow to zero is `E0353`; `-0.0` is negative zero (`spec/01.11`).
 * Boolean literals are `true`/`false`. String literals use double quotes with
-  escapes `\n \t \\ \" \0`; max decoded length 65,535 bytes (`E0107`), raw
+  escapes `\n \t \r \\ \" \0`; max decoded length 65,535 bytes (`E0107`), raw
   newlines/controls or bad escapes are `E0102`/`E0104`/`E0101`. Interpolated
   string literals `$"..."` add literal chunks with the same escapes plus
   `{{`/`}}` brace escapes and `{expression}` placeholders (§01.12, §04.22);
@@ -527,7 +527,8 @@ support; single-file programs need no manifest. See
   arguments. Borrow rules enforce no aliasing mutable borrows or mutation of
   borrowed/immutable values (`E0402`–`E0407`); reference locals hold their
   lexical borrow until the enclosing scope ends, mutable references cannot be
-  copied (`E0402`) but can be consumed/reborrowed, and escaping requests
+  copied (`E0402`) but can be consumed/reborrowed (a `&mut T` argument is
+  accepted where a `&T` parameter is expected), and escaping requests
   (local-origin returns/stores, storing through a reference, unprovable
   reference initializers) are `E0408`. Stored references promote lexical
   borrows or consume mutable holder capabilities; `&mut` fields cannot be

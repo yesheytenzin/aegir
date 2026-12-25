@@ -1,0 +1,23 @@
+// test: a &mut field cannot be passed as &mut through a shared holder
+// expect-error: E0404
+// expect-error-span: 13:13-13:14
+struct Holder {
+    &mut i64 a;
+}
+
+void write(&mut i64 x) {
+    *x = 1;
+}
+
+void misuse(&Holder h) {
+    write(h.a);
+}
+
+i32 main() {
+    i64 n = 0;
+    Holder h = Holder {
+        a: &mut n
+    };
+    misuse(&h);
+    return 0;
+}

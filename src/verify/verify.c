@@ -4291,6 +4291,10 @@ static void weval_expr(ExtractCtx *x, FunctionDecl *caller, EntryEnv *ent,
         memset(out, 0, sizeof(*out));
         return;
     case EX_BORROW:
+        if (e->u.borrow.operand != NULL &&
+            e->u.borrow.operand->kind != EX_VAR) {
+            weval_expr(x, caller, ent, st, e->u.borrow.operand, out);
+        }
         memset(out, 0, sizeof(*out));
         return;
     case EX_CAST:

@@ -140,6 +140,9 @@ bool bc_builtin_imm_valid(const BcModule *mod, uint32_t bid, uint64_t imm) {
     if (bid >= (uint32_t)BI_COUNT) {
         return false;
     }
+    if (b == BI_BUF_FREE) {
+        return imm <= 1u; /* 1: release the handle too */
+    }
     if (!bc_builtin_is_generic_shape(bid)) {
         return imm == 0u;
     }

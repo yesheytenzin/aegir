@@ -1,0 +1,60 @@
+> SELECT c_region, COUNT(*), SUM(o_qty * o_price) FROM orders JOIN customers ON o_customer = c_id GROUP BY c_region ORDER BY 3 DESC
+west | 102182 | 2797793324
+east | 100160 | 2739806555
+south | 98920 | 2703847890
+north | 98738 | 2686974898
+(4 rows)
+> SELECT p_category, AVG(o_price), MAX(o_qty), SUM(o_qty * (o_price - p_cost)) FROM orders JOIN products ON o_product = p_id WHERE o_day >= 90 AND o_day < 180 GROUP BY p_category ORDER BY 4 DESC LIMIT 5
+category-10 | 2627 | 20 | 185469966
+category-4 | 2606 | 20 | 166961211
+category-11 | 2596 | 20 | 150650494
+category-0 | 2617 | 20 | 148680214
+category-7 | 2584 | 20 | 147157737
+(12 rows)
+> SELECT o_id, o_qty * o_price, c_region FROM orders JOIN customers ON o_customer = c_id WHERE c_segment = 'retail' AND o_qty * o_price > 40000 ORDER BY 2 DESC LIMIT 6
+152970 | 101980 | south
+278725 | 101980 | south
+244380 | 101960 | south
+811 | 101940 | north
+84593 | 101940 | south
+195039 | 101940 | west
+(34327 rows)
+> SELECT o_customer, COUNT(*), SUM(o_qty) FROM orders WHERE NOT o_day = 13 GROUP BY o_customer ORDER BY 3 DESC LIMIT 5
+39106 | 35 | 456
+35719 | 38 | 443
+19516 | 34 | 435
+1564 | 33 | 423
+37621 | 40 | 421
+(20010 rows)
+> SELECT o_day / 30, MIN(o_price), MAX(o_price), COUNT(*) FROM orders JOIN products ON o_product = p_id JOIN customers ON o_customer = c_id WHERE p_category = 'category-3' OR c_region = 'north' AND c_credit > 5000 GROUP BY o_day / 30 ORDER BY 1
+0 | 100 | 5098 | 6415
+1 | 100 | 5099 | 6450
+2 | 100 | 5097 | 6428
+3 | 101 | 5099 | 6419
+4 | 102 | 5099 | 6430
+5 | 100 | 5098 | 6429
+6 | 100 | 5099 | 6444
+7 | 101 | 5096 | 6478
+8 | 100 | 5099 | 6478
+9 | 100 | 5099 | 6461
+10 | 101 | 5099 | 6437
+11 | 102 | 5095 | 6599
+12 | 105 | 5089 | 1073
+(13 rows)
+> SELECT o_id, o_price FROM orders WHERE o_qty + 1 > 15 ORDER BY 2 LIMIT 3
+13429 | 100
+21028 | 100
+27588 | 100
+(120137 rows)
+> SELECT o_nope FROM orders
+error: unknown column 'o_nope'
+> SELECT o_id FROM orders WHERE
+error: unknown column ''
+> SELECT o_id FROM archive
+error: unknown table archive
+> SELECT c_region FROM orders
+error: table of c_region is not joined
+> SELECT o_id FROM orders ORDER 2
+error: expected BY but found '2'
+> SELECT o_id FROM orders WHERE c_region = 'north
+error: unterminated text

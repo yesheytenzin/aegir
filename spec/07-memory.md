@@ -107,7 +107,8 @@ only in mutable reference types `&mut T` and mutable borrow expressions
   array element types** (`&T[N]`/`&mut T[N]` denotes a fixed array of `N`
   references to `T`; §03.15), and **generic type arguments** (§03.16). A
   reference to `void` is `E0319`; a reference type in a cast target, constant
-  or global type, or explicit slot builtin type argument is rejected with
+  or global type, or explicit slot builtin type argument other than that of
+  `slot_load` (§03.17) is rejected with
   `E0327` at the reference type start (`&`/type token). `extern "C"` and
   exported functions reject reference parameter/return types, including
   reference-containing aggregates, with `E0330` (§11). Arrays containing
@@ -126,7 +127,8 @@ only in mutable reference types `&mut T` and mutable borrow expressions
 * **Reference locals:** a local declaration of type `&T`/`&mut T` MUST be
   initialized by either:
   * a borrow expression `&x`/`&mut x` whose operand is a non-reference local
-    variable of type `T` (the reference aliases that local variable; its
+    variable of type `T`, or a field path `x.f.g` of type `T` (the reference
+    aliases that place; its
     borrow is a **lexical borrow** released after the binding's last use in
     the enclosing block under the non-lexical lifetime rules below, or at
     block exit when unused or pinned), or
@@ -173,8 +175,11 @@ only in mutable reference types `&mut T` and mutable borrow expressions
     directly constructed aggregate.
   * **Access rules:** reading a field/element whose type contains `&mut`
     through a shared reference (`&S`/`&T`) is `E0404`; reading it while the
-    owning holder has any active borrow is `E0402`. Reading or reborrowing a
-    shared reference field is allowed under shared borrows. Field assignment
+    owning holder has any active borrow is `E0402`. A `&mut T` field passed
+    directly for a `&T` parameter is only a shared view: it may be read
+    through a shared holder and conflicts only with active mutable borrows, so
+    `g(s.a, g(s.b, 0))` is valid for `&S s` when both parameters are shared.
+    Reading or reborrowing a shared reference field is allowed under shared borrows. Field assignment
     and compound assignment accept reference-typed base paths (`p.a.x = ...`,
     `b.p.x += ...`, `*s.r = ...`) as mutable-reference places, but storing a
     reference-containing value through any reference-typed base or pointee
@@ -184,7 +189,8 @@ only in mutable reference types `&mut T` and mutable borrow expressions
     individually (§07.10) while still rejecting whole-binding use/borrow while
     any field is moved (`E0401`); moving out of a reference is `E0407`.
   * **Match:** matching a local enum containing references borrows it shared
-    for the arm duration. Payload bindings of reference/aggregate type inherit
+    for the arm duration; a temporary scrutinee keeps the borrows it was built
+    from for the whole match (§05.12). Payload bindings of reference/aggregate type inherit
     the scrutinee origin and lifetime bounds; binding a payload whose type
     contains a mutable reference is `E0402` because the scrutinee is
     shared-borrowed.
@@ -202,8 +208,11 @@ only in mutable reference types `&mut T` and mutable borrow expressions
   such a function MUST be a reference place expression with **external
   origin**: a reference parameter, a reference local copied from an external
   reference parameter, or a field/element/deref place whose contained origin
-  is external. Returning a borrow expression `&x`, a local-origin reference
-  local, or any other reference-valued expression (including a call result) is
+  is external. It may also be a borrow `&r.f`/`&mut r.f` of a field path rooted
+  at an external reference, or a call or method call whose reference arguments
+  all have external origin, because the result can only come from them.
+  Returning a borrow expression `&x`, a local-origin reference
+  local, or any other reference-valued expression is
   rejected with `E0408` at the return expression start, because its target is
   callee-local and would dangle after return. Returning a reference to a
   by-value parameter's local binding is likewise local origin and rejected.
@@ -218,7 +227,8 @@ only in mutable reference types `&mut T` and mutable borrow expressions
   dereferenced (`*f(&x)`), field-accessed (`f(&s).x`), or passed directly as an
   argument to another call in the same statement/expression, and nested
   reference-returning calls are allowed. It cannot be bound to a reference
-  local or returned (both `E0408`). After the enclosing statement completes,
+  local (`E0408`); returning it follows the rule above, and a `match` can bind
+  a payload of a returned `Option[&T]` (§05.12). After the enclosing statement completes,
   the temporary reference is no longer live and the borrow records end.
   Assignment through a returned reference (`*f(&mut x) = v` or
   `f(&mut s).x = v`) is not a valid lvalue form in this subset.
@@ -227,12 +237,20 @@ only in mutable reference types `&mut T` and mutable borrow expressions
 
 * `&x` creates a shared borrow of local variable `x`; `&mut x` creates a unique
   mutable borrow. The operand of `&`/`&mut` MUST be exactly a local variable
-  identifier (not a parenthesized expression, literal, field, call, or
-  reference variable). Otherwise report `E0405` at the `&` token. The target
+  identifier or a field path (not a parenthesized expression, literal, element,
+  call, or reference variable). Otherwise report `E0405` at the `&` token. The target
   variable must be in scope (`E0301`/`E0316`), must have a non-reference
   non-void type (`E0405` for a reference variable), and must not be moved
   (`E0401` at the target identifier). Constants and mutable module globals are
   not borrowable (`E0405` at the `&` token); copy them into a local first.
+* **Field paths.** `&x.f.g` and `&mut x.f.g` borrow a field in place. The path
+  starts at a local variable, a reference variable, or a call that returns a
+  reference, and goes through struct fields only. The whole root is borrowed:
+  `&mut x.a` and `&mut x.b` conflict (`E0402`), and `x` cannot be assigned or
+  moved while either lives. `&mut` through a shared reference is `E0404`, a
+  moved field is `E0401`, and a field that is itself a reference, slice, or
+  array, a value returned by a call, and a global are `E0405`. The reference
+  inherits the root's origin.
 * The result type is the interned reference type `&T` or `&mut T` for the
   target's declared type `T`. A borrow expression is well-typed as a call
   argument expecting the exact reference type or as the initializer of a
@@ -305,7 +323,11 @@ temporary lifetimes:
 * Passing or reborrowing a reference parameter variable `r` in a call
   argument creates a temporary borrow record on `r`'s binding for the call:
   reborrowing `&mut` requires no active borrow on `r`, and a shared reborrow
-  conflicts with an active mutable borrow. Therefore `f(r, r)` where `r` is
+  conflicts with an active mutable borrow. When `r` has type `&mut T` (or
+  `&mut [T]`) and the parameter type is `&T` (`&[T]`), the reborrow is shared:
+  the callee gets a read-only view and `r` is only shared-borrowed for the
+  call, so `g(r, r)` with two `&T` parameters is valid while mixing `&mut T`
+  and `&T` views of the same `r` is `E0402`. Therefore `f(r, r)` where `r` is
   `&mut T` and `f` takes two `&mut T` parameters is `E0402` at the second
   argument. Passing a borrow expression `&mut x` twice in the same call
   (`f(&mut x, &mut x)`) is likewise `E0402` at the second `&`.
@@ -318,6 +340,13 @@ temporary lifetimes:
   for borrow expressions (or at the variable identifier for a direct read of a
   mutably borrowed variable / reborrow conflict / match scrutinee conflict);
   `E0403` is reported at the assignment target start.
+* **Loops.** A reference stored in a variable that outlives a loop iteration,
+  or a backward `goto`, is `E0408` when its target is borrowed inside that
+  iteration: the borrow would have to stay active while the next iteration
+  runs the statements before it. Copying a reference whose origin is external
+  or whose borrow was made before the loop is allowed.
+* A variable assigned an external reference on only some paths keeps the
+  shortest lifetime of all values it may hold (`E0408` when it escapes).
 * Because reference locals are lexically scoped, mutable reference values are
   not copyable into locals, returned references must originate from reference
   parameters (or external reference-containing parameters), stored references
@@ -456,20 +485,30 @@ allocation exists only through these documented runtime operations:
   non-`str` placeholder converts into one exact-length fresh buffer, and each
   left-to-right append allocates one fresh combined buffer; exceeding 65,535
   bytes or allocation failure traps `R0013`.
-* `buf_new`/`buf_reserve`/`buf_free` and `slot_load`/`slot_store` expose a
-  Copy handle to runtime-owned slot storage (each slot reserves 16 bytes;
-  scalar accesses use the scalar width as stride and `str` uses a 16-byte
-  descriptor), used by `collections::vec`, `collections::map`, and
-  `collections::set`. All accesses to a buffer must use one element type
-  `T` (and width); mixing element types or widths is outside the supported
-  contract.
-  The buffer
-  is not a reference-counted object: `buf_free` releases its backing storage
-  idempotently and clears capacity while keeping the tracked handle valid, so
-  Copy aliases will observe an empty (`cap == 0`) buffer and may reserve again;
-  users must not access slots afterward without re-reserving (the stdlib
-  provides `*_free` ownership conventions). Negative capacity/index bounds trap
-  `R0010`; allocation/overflow traps `R0013`.
+* **Slot buffers.** `buf_new`/`buf_reserve`/`buf_free` and the `slot_*` builtins
+  expose a Copy handle to runtime-owned slot storage. A slot is untyped memory
+  with the stride `sizeof(T)` of the type it is accessed with, so safe code
+  cannot use it: every operation except `buf_new` needs `unchecked` (§03.17).
+  Inside, bounds stay checked (`R0010`), allocation failure traps `R0013`, and
+  the author of the block is responsible for the rest:
+  * a buffer is used with one element type from `buf_reserve` to `buf_free`;
+  * a slot is read only after it was written, and a value that was moved out
+    with `slot_load` is not read, borrowed, or destroyed through that slot
+    again;
+  * a slot that holds a value with a destructor is emptied before it is
+    overwritten, and `buf_free[T](b, lo, hi)` destroys what is left;
+  * a slot reference is not used after its buffer grew or was freed. The
+    checker treats it as external, so a function that hands one out must tie it
+    to the owner: a parameter `&Vec[T]` makes the caller's borrow of the vector
+    last as long as the returned `&T`;
+  * a handle is not used after `buf_free[T](b)`.
+
+  The buffer is not a reference-counted object: `buf_free(b)` releases the
+  storage and keeps the handle valid and empty, so Copy aliases observe
+  `cap == 0` and may reserve again. A type that owns a buffer keeps the handle
+  in an unmarked field of a sealed struct (§03.9) and releases it in its
+  `drop`; that is what makes its operations safe to call. `Vec`, `Map`, `Set`,
+  and `Arena` are written this way (§18.3).
 * FFI ownership/allocator transfer is explicit and additive: generated C
   headers expose `ag_alloc(uint64_t)` (zeroed, `NULL` on overflow/OOM) and
   `ag_free(void *)` (idempotent `NULL`), backed by `rt_ffi_alloc`/
@@ -481,7 +520,7 @@ allocation exists only through these documented runtime operations:
   (§11.3).
 * `spawn` allocates a thread handle and argument record; runtime handles
   (`chan`, `mutex`, `atomic`, `buf`) and thread records are process-lifetime or
-  explicitly freed (`buf_free`, channel close) as documented in
+  explicitly freed (`buf_free`, a collection's `drop`, channel close) as documented in
   `spec/concurrency.md` and `spec/stdlib.md`.
 * All allocation sizes and indices are checked with overflow-safe arithmetic;
   no `size_t` overflow can produce an undersized allocation in well-typed
@@ -607,7 +646,8 @@ arrays of Copy scalars (§03.1, §03.15). Move semantics extend structurally:
   enum, that owns drop-managed values, the compiler appends one hidden function
   that destroys them; programs without `drop` declarations contain none.
   Handle fields without a destructor (`buf`, `mutex`, ...) are still released
-  explicitly in a destructor body (`buf_free`, `mutex_unlock`, etc.). `stdlib/sync`'s `MutexGuard` demonstrates RAII for a Copy
+  explicitly in a destructor body (`buf_free`, `mutex_unlock`, etc.); values
+  stored in slots are destroyed there with `buf_free[T](b, lo, hi)`. `stdlib/sync`'s `MutexGuard` demonstrates RAII for a Copy
   mutex handle.
 
 ## §07.10 Move-out of aggregate fields
@@ -660,9 +700,13 @@ The reference interpreter applies the same compile-time checks in lockstep.
   when any site has an empty/invalid annotation or a `waiver:` id missing
   from the registry or whose registered path does not match the file
   (`§17.9`). The repository registry is checked in gate/CI tests and records
-  the stdlib single-owner buffer release boundaries: `stdlib-vec-free-001`
-  for `stdlib/collections/vec.agr`, plus inline `unchecked` invariant sites
-  in `stdlib/collections/map.agr` and `stdlib/collections/set.agr`.
+  `stdlib-vec-free-001` for the early release in `stdlib/collections/vec.agr`;
+  every other slot access in `stdlib/collections/{vec,key,map,arena}.agr`
+  carries an inline `invariant:` annotation. `collections::set` has none: it is
+  written in safe code over `collections::key`.
+* Raw slot operations (`buf_reserve`, `buf_free`, `slot_load`, `slot_store`,
+  `slot_get_opt`, `slot_try_push`) require a lexically enclosing `unchecked`
+  block (`E0368` outside).
 * New/special code must not bypass this boundary with a second mechanism:
   raw pointer creation, dereference, stores, and arithmetic require a
   lexically enclosing `unchecked` block (`E0368` outside) with an annotation
@@ -748,6 +792,17 @@ The reference interpreter applies the same compile-time checks in lockstep.
   assignment copies one element; raw pointer cast/arithmetic/dereference/store
   is O(1) plus explicit null/offset checks (no allocation, borrow-count, or
   hidden copy); all pointer operations remain confined to audited `unchecked`
-  blocks (`aegir audit` reports every site; the checked-in stdlib has the 3
-  `buf_free` boundary sites plus the annotated `collections::lockfree`
+  blocks (`aegir audit` reports every site; the checked-in stdlib has the slot
+  accesses of its collections and the `collections::lockfree`
   raw-node sites, all with inline invariant annotations/waivers).
+* **Heap-allocated `str` ownership.** String literals and slices of static
+  literals carry no heap header (bit 31 of `len` is `0`) and are never freed.
+  Heap-allocated strings produced by `str_concat`, interpolation, `str_slice`
+  on owned strings, `fs_read_file`, and FFI C-string copies prepend a 16-byte
+  `RtStrHeader` carrying an atomic reference count and set bit 31
+  (`RT_STR_OWNED_BIT`) of `len`; consumers mask `len & RT_STR_LEN_MASK`.
+  Copies of `str` (and `Copy` composites containing `str`) retain atomically
+  (`memory_order_relaxed`); scope exits, overwrites, discards, container frees,
+  and cleared exceptions release atomically (`memory_order_acq_rel` with an
+  acquire fence before `rt_free`). Read-only string builtins borrow literal and
+  local `str` arguments without retaining or releasing.

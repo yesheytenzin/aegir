@@ -1,0 +1,891 @@
+// SQL-like query engine over an in-memory shop database.
+//
+// Usage: bench <orders>. Parses each query into a postfix program and runs it:
+// hash joins, filter, hash grouping with aggregates, sort and limit. Broken
+// queries must report the right error.
+import collections::vec;
+import math;
+import text::string;
+
+// Aggregates of a select item.
+const PLAIN: i32 = 0;
+const COUNT: i32 = 1;
+const SUM: i32 = 2;
+const MIN: i32 = 3;
+const MAX: i32 = 4;
+const AVG: i32 = 5;
+
+// Tables are row-major in `cells`. Text cells hold an index into `words`.
+struct Table {
+    str name;
+    i64 base;
+    i64 rows;
+    i64 width;
+}
+
+struct Column {
+    str name;
+    i64 table;
+    i64 offset;
+    bool is_text;
+}
+
+struct Database {
+    &mut Vec[i64] cells;
+    &mut Vec[str] words;
+    &mut Vec[Table] tables;
+    &mut Vec[Column] columns;
+}
+
+// Expressions are postfix code.
+struct Instruction {
+    i64 operation;
+    i64 operand;
+}
+
+struct Item {
+    i32 kind;
+    i64 begin;
+    i64 end;
+}
+
+struct Join {
+    i64 table;
+    i64 left;
+    i64 right;
+}
+
+struct Query {
+    str text;
+    i64 pos;
+    i64 where_begin;
+    i64 where_end;
+    i64 group_begin;
+    i64 group_end;
+    i64 order;
+    bool descending;
+    i64 limit;
+    &mut Vec[Instruction] code;
+    &mut Vec[Item] items;
+    &mut Vec[Join] joins;
+}
+
+i64 at(&Vec[i64] v, i64 i) {
+    match (vec_get[i64](v, i)) {
+        Option::Some(x) => {
+            return x;
+        }
+        Option::None => {
+            assert(false);
+            return 0;
+        }
+    }
+}
+
+void put(&mut Vec[i64] v, i64 i, i64 x) {
+    assert(vec_set[i64](v, i, x));
+}
+
+str word_at(&Vec[str] v, i64 i) {
+    return option_unwrap_or[str](vec_get[str](v, i), "");
+}
+
+i64 find_word(&Vec[str] v, str word) {
+    for (i64 i = 0; i < vec_len[str](v); i += 1) {
+        if (word_at(v, i) == word) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+i64 intern(&mut Database db, str word) {
+    i64 i = find_word(db.words, word);
+    if (i < 0) {
+        i = vec_len[str](db.words);
+        vec_push[str](db.words, word);
+    }
+    return i;
+}
+
+i64 next_below(&mut Rng rng, i64 n) {
+    return (rng_next(rng) >> 33) as i64 % n;
+}
+
+// Start a table; `columns` is a list such as "id,qty,name*" with * for text.
+void add_table(&mut Database db, str name, str columns, i64 rows) {
+    i64 table = vec_len[Table](db.tables);
+    i64 base = vec_len[i64](db.cells);
+    i64 width = 0;
+    i64 begin = 0;
+    for (i64 i = 0; i <= str_len(columns); i += 1) {
+        if (i == str_len(columns) || columns[i] == 44) {
+            bool is_text = columns[i - 1] == 42;
+            i64 end = i;
+            if (is_text) {
+                end -= 1;
+            }
+            vec_push[Column](db.columns, Column {
+                name: str_slice(columns, begin, end - begin), table: table, offset: width, is_text:
+                    is_text
+            });
+            width += 1;
+            begin = i + 1;
+        }
+    }
+    vec_push[Table](db.tables, Table {
+        name: name, base: base, rows: rows, width: width
+    });
+}
+
+void fill(&mut Database db, i64 orders) {
+    Rng rng = rng_new(606);
+    i64 customers = orders / 20 + 10;
+    i64 products = 500;
+    i64 first_region = intern(db, "north");
+    intern(db, "south");
+    intern(db, "east");
+    intern(db, "west");
+    i64 first_segment = intern(db, "retail");
+    intern(db, "wholesale");
+    intern(db, "online");
+    i64 first_category = vec_len[str](db.words);
+    for (i64 i = 0; i < 12; i += 1) {
+        intern(db, $"category-{i}");
+    }
+    add_table(db, "orders", "o_id,o_customer,o_product,o_qty,o_price,o_day", orders);
+    for (i64 i = 0; i < orders; i += 1) {
+        vec_push[i64](db.cells, i);
+        vec_push[i64](db.cells, next_below(&mut rng, customers) * 3 + 1);
+        vec_push[i64](db.cells, next_below(&mut rng, products) * 7 + 5);
+        vec_push[i64](db.cells, 1 + next_below(&mut rng, 20));
+        vec_push[i64](db.cells, 100 + next_below(&mut rng, 5000));
+        vec_push[i64](db.cells, next_below(&mut rng, 365));
+    }
+    add_table(db, "customers", "c_id,c_region*,c_segment*,c_credit", customers);
+    for (i64 i = 0; i < customers; i += 1) {
+        vec_push[i64](db.cells, i * 3 + 1);
+        vec_push[i64](db.cells, first_region + next_below(&mut rng, 4));
+        vec_push[i64](db.cells, first_segment + next_below(&mut rng, 3));
+        vec_push[i64](db.cells, next_below(&mut rng, 10000));
+    }
+    add_table(db, "products", "p_id,p_category*,p_cost", products);
+    for (i64 i = 0; i < products; i += 1) {
+        vec_push[i64](db.cells, i * 7 + 5);
+        vec_push[i64](db.cells, first_category + next_below(&mut rng, 12));
+        vec_push[i64](db.cells, 50 + next_below(&mut rng, 2000));
+    }
+}
+
+bool is_word(i32 c) {
+    return c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 95;
+}
+
+// Next token without consuming it; "" at the end.
+str peek(&mut Query q) {
+    i64 n = str_len(q.text);
+    while (q.pos < n && q.text[q.pos] == 32) {
+        q.pos += 1;
+    }
+    if (q.pos >= n) {
+        return "";
+    }
+    i64 end = q.pos + 1;
+    i32 c = q.text[q.pos];
+    if (is_word(c)) {
+        while (end < n && is_word(q.text[end])) {
+            end += 1;
+        }
+    } else if (c == 39) {
+        while (end < n && q.text[end] != 39) {
+            end += 1;
+        }
+        if (end == n) {
+            throw Error::Message("unterminated text");
+        }
+        end += 1;
+    } else if ((c == 60 || c == 62) && end < n && (q.text[end] == 61 || q.text[end] == 62)) {
+        end += 1;
+    }
+    return str_slice(q.text, q.pos, end - q.pos);
+}
+
+str take(&mut Query q) {
+    str token = peek(q);
+    q.pos += str_len(token);
+    return token;
+}
+
+bool accept(&mut Query q, str token) {
+    if (peek(q) != token) {
+        return false;
+    }
+    q.pos += str_len(token);
+    return true;
+}
+
+void expect(&mut Query q, str token) {
+    if (!accept(q, token)) {
+        throw Error::Message($"expected {token} but found '{peek(q)}'");
+    }
+}
+
+i64 find_table(&mut Database db, str name) {
+    for (i64 i = 0; i < vec_len[Table](db.tables); i += 1) {
+        if (vec_at[Table](db.tables, i).name == name) {
+            return i;
+        }
+    }
+    throw Error::Message($"unknown table {name}");
+}
+
+i64 find_column(&mut Database db, str name) {
+    for (i64 i = 0; i < vec_len[Column](db.columns); i += 1) {
+        if (vec_at[Column](db.columns, i).name == name) {
+            return i;
+        }
+    }
+    throw Error::Message($"unknown column '{name}'");
+}
+
+void emit(&mut Query q, i64 operation, i64 operand) {
+    vec_push[Instruction](q.code, Instruction {
+        operation: operation, operand: operand
+    });
+}
+
+// Binary operators as operation * 10 + precedence; 0 for anything else.
+i64 operator_code(str token) {
+    if (token == "OR") {
+        return 21;
+    }
+    if (token == "AND") {
+        return 32;
+    }
+    if (token == "=") {
+        return 44;
+    }
+    if (token == "<>") {
+        return 54;
+    }
+    if (token == "<") {
+        return 64;
+    }
+    if (token == "<=") {
+        return 74;
+    }
+    if (token == ">") {
+        return 84;
+    }
+    if (token == ">=") {
+        return 94;
+    }
+    if (token == "+") {
+        return 105;
+    }
+    if (token == "-") {
+        return 115;
+    }
+    if (token == "*") {
+        return 126;
+    }
+    if (token == "/") {
+        return 136;
+    }
+    return 0;
+}
+
+void parse_operand(&mut Query q, &mut Database db) {
+    str token = take(q);
+    if (token == "(") {
+        parse_expression(q, db, 1);
+        expect(q, ")");
+        return;
+    }
+    if (token == "NOT") {
+        parse_expression(q, db, 4);
+        emit(q, 14, 0);
+        return;
+    }
+    if (str_starts_with(token, "'")) {
+        emit(q, 0, find_word(db.words, str_slice(token, 1, str_len(token) - 2)));
+        return;
+    }
+    match (str_parse_i64(token)) {
+        Option::Some(v) => {
+            emit(q, 0, v);
+        }
+        Option::None => {
+            emit(q, 1, find_column(db, token));
+        }
+    }
+}
+
+void parse_expression(&mut Query q, &mut Database db, i64 lowest) {
+    parse_operand(q, db);
+    loop {
+        i64 operation = operator_code(peek(q));
+        if (operation == 0 || operation % 10 < lowest) {
+            break;
+        }
+        take(q);
+        parse_expression(q, db, operation % 10 + 1);
+        emit(q, operation / 10, 0);
+    }
+}
+
+i32 aggregate_kind(str token) {
+    if (token == "COUNT") {
+        return COUNT;
+    }
+    if (token == "SUM") {
+        return SUM;
+    }
+    if (token == "MIN") {
+        return MIN;
+    }
+    if (token == "MAX") {
+        return MAX;
+    }
+    if (token == "AVG") {
+        return AVG;
+    }
+    return PLAIN;
+}
+
+void parse_item(&mut Query q, &mut Database db) {
+    i32 kind = aggregate_kind(peek(q));
+    i64 begin = vec_len[Instruction](q.code);
+    if (kind != PLAIN) {
+        take(q);
+        expect(q, "(");
+    }
+    if (kind != COUNT || !accept(q, "*")) {
+        parse_expression(q, db, 1);
+    }
+    if (kind != PLAIN) {
+        expect(q, ")");
+    }
+    i64 end = vec_len[Instruction](q.code);
+    vec_push[Item](q.items, Item {
+        kind: kind, begin: begin, end: end
+    });
+}
+
+i64 parse_count(&mut Query q) {
+    match (str_parse_i64(take(q))) {
+        Option::Some(v) => {
+            return v;
+        }
+        Option::None => {
+            throw Error::Message("expected a number");
+        }
+    }
+}
+
+// Every column in the program must come from `orders` or a joined table.
+void check_columns(&mut Query q, &mut Database db) {
+    for (i64 i = 0; i < vec_len[Instruction](q.code); i += 1) {
+        if (vec_at[Instruction](q.code, i).operation == 1) {
+            i64 column = vec_at[Instruction](q.code, i).operand;
+            i64 table = vec_at[Column](db.columns, column).table;
+            bool found = table == 0;
+            for (i64 j = 0; j < vec_len[Join](q.joins); j += 1) {
+                if (vec_at[Join](q.joins, j).table == table) {
+                    found = true;
+                }
+            }
+            if (!found) {
+                throw
+                    Error::Message($"table of {vec_at[Column](db.columns, column).name} is not joined");
+            }
+        }
+    }
+}
+
+void parse_query(&mut Query q, &mut Database db) {
+    expect(q, "SELECT");
+    parse_item(q, db);
+    while (accept(q, ",")) {
+        parse_item(q, db);
+    }
+    expect(q, "FROM");
+    if (find_table(db, take(q)) != 0) {
+        throw Error::Message("queries must start from orders");
+    }
+    while (accept(q, "JOIN")) {
+        i64 table = find_table(db, take(q));
+        expect(q, "ON");
+        i64 left = find_column(db, take(q));
+        expect(q, "=");
+        i64 right = find_column(db, take(q));
+        if (vec_at[Column](db.columns, left).table != 0 || vec_at[Column](db.columns, right).table
+            != table) {
+            throw Error::Message("a join must compare an orders column with the new table");
+        }
+        vec_push[Join](q.joins, Join {
+            table: table, left: left, right: right
+        });
+    }
+    q.where_begin = vec_len[Instruction](q.code);
+    if (accept(q, "WHERE")) {
+        parse_expression(q, db, 1);
+    }
+    q.where_end = vec_len[Instruction](q.code);
+    if (accept(q, "GROUP")) {
+        expect(q, "BY");
+        parse_expression(q, db, 1);
+    }
+    q.group_begin = q.where_end;
+    q.group_end = vec_len[Instruction](q.code);
+    if (accept(q, "ORDER")) {
+        expect(q, "BY");
+        q.order = parse_count(q) - 1;
+        if (q.order < 0 || q.order >= vec_len[Item](q.items)) {
+            throw Error::Message("ORDER BY position out of range");
+        }
+        q.descending = accept(q, "DESC");
+    }
+    if (accept(q, "LIMIT")) {
+        q.limit = parse_count(q);
+    }
+    if (peek(q) != "") {
+        throw Error::Message($"unexpected '{peek(q)}'");
+    }
+    check_columns(q, db);
+}
+
+i64 as_number(bool b) {
+    if (b) {
+        return 1;
+    }
+    return 0;
+}
+
+i64 pop(&mut Vec[i64] stack) {
+    return option_unwrap_or[i64](vec_pop[i64](stack), 0);
+}
+
+// Run postfix code for the row whose cells start at `rows[table]`.
+i64 evaluate(&Vec[Instruction] code, i64 begin, i64 end, &mut Database db, &Vec[i64] rows, &mut
+    Vec[i64] stack) {
+    for (i64 i = begin; i < end; i += 1) {
+        i64 operation = vec_at[Instruction](code, i).operation;
+        i64 operand = vec_at[Instruction](code, i).operand;
+        if (operation == 0) {
+            vec_push[i64](stack, operand);
+            continue;
+        }
+        if (operation == 1) {
+            i64 table = vec_at[Column](db.columns, operand).table;
+            i64 offset = vec_at[Column](db.columns, operand).offset;
+            i64 cell = at(rows, table) + offset;
+            vec_push[i64](stack, at(db.cells, cell));
+            continue;
+        }
+        i64 b = pop(stack);
+        if (operation == 14) {
+            vec_push[i64](stack, as_number(b == 0));
+            continue;
+        }
+        i64 a = pop(stack);
+        i64 value = 0;
+        match (operation) {
+            2 => {
+                value = as_number(a != 0 || b != 0);
+            }
+            3 => {
+                value = as_number(a != 0 && b != 0);
+            }
+            4 => {
+                value = as_number(a == b);
+            }
+            5 => {
+                value = as_number(a != b);
+            }
+            6 => {
+                value = as_number(a < b);
+            }
+            7 => {
+                value = as_number(a <= b);
+            }
+            8 => {
+                value = as_number(a > b);
+            }
+            9 => {
+                value = as_number(a >= b);
+            }
+            10 => {
+                value = a + b;
+            }
+            11 => {
+                value = a - b;
+            }
+            12 => {
+                value = a * b;
+            }
+            13 => {
+                value = a / b;
+            }
+            _ => {
+                assert(false);
+            }
+        }
+        vec_push[i64](stack, value);
+    }
+    return pop(stack);
+}
+
+i64 hash_slot(i64 key, i64 capacity) {
+    u64 h = (key as u64) * 11400714819323198485;
+    return ((h >> 32) % capacity as u64) as i64;
+}
+
+// Open-addressing hash table from key to value, doubled when half full.
+struct HashTable {
+    i64 used;
+    &mut Vec[i64] keys;
+    &mut Vec[i64] values;
+}
+
+void table_reset(&mut HashTable h, i64 capacity) {
+    vec_clear[i64](h.keys);
+    vec_clear[i64](h.values);
+    h.used = 0;
+    for (i64 i = 0; i < capacity; i += 1) {
+        vec_push[i64](h.keys, 0);
+        vec_push[i64](h.values, -1);
+    }
+}
+
+// Slot holding `key`, or the free slot where it belongs.
+i64 table_slot(&mut HashTable h, i64 key) {
+    i64 capacity = vec_len[i64](h.keys);
+    i64 slot = hash_slot(key, capacity);
+    while (at(h.values, slot) >= 0 && at(h.keys, slot) != key) {
+        slot += 1;
+        if (slot == capacity) {
+            slot = 0;
+        }
+    }
+    return slot;
+}
+
+void table_insert(&mut HashTable h, i64 key, i64 value) {
+    if (h.used * 2 >= vec_len[i64](h.keys)) {
+        Vec[i64] old_keys = vec_new[i64]();
+        Vec[i64] old_values = vec_new[i64]();
+        i64 capacity = vec_len[i64](h.keys);
+        for (i64 i = 0; i < capacity; i += 1) {
+            vec_push[i64](&mut old_keys, at(h.keys, i));
+            vec_push[i64](&mut old_values, at(h.values, i));
+        }
+        table_reset(h, capacity * 2);
+        for (i64 i = 0; i < capacity; i += 1) {
+            if (at(&old_values, i) >= 0) {
+                table_insert(h, at(&old_keys, i), at(&old_values, i));
+            }
+        }
+        vec_free[i64](&mut old_keys);
+        vec_free[i64](&mut old_values);
+    }
+    i64 slot = table_slot(h, key);
+    put(h.keys, slot, key);
+    put(h.values, slot, value);
+    h.used += 1;
+}
+
+// Merge sort of row numbers by one output column; ties keep their order.
+void sort_rows(&Vec[i64] output, i64 width, i64 column, bool descending, &mut Vec[i64] order, &mut
+    Vec[i64] spare) {
+    i64 n = vec_len[i64](order);
+    for (i64 run = 1; run < n; run *= 2) {
+        vec_clear[i64](spare);
+        for (i64 left = 0; left < n; left += run * 2) {
+            i64 middle = left + run;
+            if (middle > n) {
+                middle = n;
+            }
+            i64 end = left + run * 2;
+            if (end > n) {
+                end = n;
+            }
+            i64 a = left;
+            i64 b = middle;
+            while (a < middle || b < end) {
+                bool from_left = b >= end;
+                if (a < middle && b < end) {
+                    i64 x = at(output, at(order, a) * width + column);
+                    i64 y = at(output, at(order, b) * width + column);
+                    from_left = x <= y;
+                    if (descending) {
+                        from_left = x >= y;
+                    }
+                }
+                if (from_left) {
+                    vec_push[i64](spare, at(order, a));
+                    a += 1;
+                } else {
+                    vec_push[i64](spare, at(order, b));
+                    b += 1;
+                }
+            }
+        }
+        for (i64 i = 0; i < n; i += 1) {
+            put(order, i, at(spare, i));
+        }
+    }
+}
+
+// Add the current row to the aggregates of the group starting at `base`.
+void accumulate(&mut Query q, &mut Database db, &Vec[i64] rows, &mut Vec[i64] stack, &mut Vec[i64]
+    output, i64 base, bool fresh) {
+    for (i64 k = 0; k < vec_len[Item](q.items); k += 1) {
+        i32 kind = vec_at[Item](q.items, k).kind;
+        i64 begin = vec_at[Item](q.items, k).begin;
+        i64 end = vec_at[Item](q.items, k).end;
+        i64 value = 1;
+        if (kind != COUNT) {
+            value = evaluate(q.code, begin, end, db, rows, stack);
+        }
+        if (!fresh) {
+            i64 old = at(output, base + k);
+            if (kind == PLAIN || kind == MIN && old < value || kind == MAX && old > value) {
+                value = old;
+            } else if (kind != MIN && kind != MAX) {
+                value += old;
+            }
+        }
+        put(output, base + k, value);
+    }
+}
+
+// Print one output row that aggregates `count` input rows.
+void print_row(&mut Query q, &mut Database db, &Vec[i64] output, i64 base, i64 count) {
+    for (i64 k = 0; k < vec_len[Item](q.items); k += 1) {
+        i32 kind = vec_at[Item](q.items, k).kind;
+        i64 begin = vec_at[Item](q.items, k).begin;
+        i64 end = vec_at[Item](q.items, k).end;
+        i64 value = at(output, base + k);
+        if (kind == AVG) {
+            value /= count;
+        }
+        if (k > 0) {
+            print_str(" | ");
+        }
+        bool is_text = false;
+        if (kind != COUNT && end == begin + 1 && vec_at[Instruction](q.code, begin).operation == 1)
+            {
+            i64 column = vec_at[Instruction](q.code, begin).operand;
+            is_text = vec_at[Column](db.columns, column).is_text;
+        }
+        if (is_text) {
+            print_str(word_at(db.words, value));
+        } else {
+            print_i64(value);
+        }
+    }
+    print_nl();
+}
+
+void execute(&mut Query q, &mut Database db) {
+    i64 width = vec_len[Item](q.items);
+    bool grouped = q.group_end > q.group_begin;
+    for (i64 k = 0; k < width; k += 1) {
+        if (vec_at[Item](q.items, k).kind != PLAIN) {
+            grouped = true;
+        }
+    }
+    // All joins share one hash table, keyed by join number and value.
+    Vec[i64] join_keys = vec_new[i64]();
+    Vec[i64] join_values = vec_new[i64]();
+    Vec[i64] group_keys = vec_new[i64]();
+    Vec[i64] group_values = vec_new[i64]();
+    Vec[i64] output = vec_new[i64]();
+    Vec[i64] counts = vec_new[i64]();
+    Vec[i64] stack = vec_new[i64]();
+    Vec[i64] rows = vec_new[i64]();
+    Vec[i64] order = vec_new[i64]();
+    Vec[i64] spare = vec_new[i64]();
+    HashTable joins = HashTable {
+        used: 0,
+        keys: &mut join_keys,
+        values: &mut join_values
+    };
+    HashTable groups = HashTable {
+        used: 0,
+        keys: &mut group_keys,
+        values: &mut group_values
+    };
+    table_reset(&mut joins, 64);
+    table_reset(&mut groups, 64);
+    for (i64 t = 0; t < vec_len[Table](db.tables); t += 1) {
+        vec_push[i64](&mut rows, 0);
+    }
+    i64 join_count = vec_len[Join](q.joins);
+    for (i64 j = 0; j < join_count; j += 1) {
+        i64 table = vec_at[Join](q.joins, j).table;
+        i64 right = vec_at[Join](q.joins, j).right;
+        i64 stride = vec_at[Table](db.tables, table).width;
+        i64 offset = vec_at[Column](db.columns, right).offset;
+        i64 trows = vec_at[Table](db.tables, table).rows;
+        i64 tbase = vec_at[Table](db.tables, table).base;
+        for (i64 r = 0; r < trows; r += 1) {
+            i64 start = tbase + r * stride;
+            table_insert(&mut joins, at(db.cells, start + offset) * 8 + j, start);
+        }
+    }
+    i64 stride = vec_at[Table](db.tables, 0).width;
+    i64 o_rows = vec_at[Table](db.tables, 0).rows;
+    for (i64 r = 0; r < o_rows; r += 1) {
+        i64 start = r * stride;
+        put(&mut rows, 0, start);
+        bool keep = true;
+        for (i64 j = 0; j < join_count && keep; j += 1) {
+            i64 left = vec_at[Join](q.joins, j).left;
+            i64 table = vec_at[Join](q.joins, j).table;
+            i64 key = at(db.cells, start + vec_at[Column](db.columns, left).offset);
+            i64 slot = table_slot(&mut joins, key * 8 + j);
+            i64 found = at(joins.values, slot);
+            keep = found >= 0;
+            put(&mut rows, table, found);
+        }
+        if (keep && q.where_end > q.where_begin) {
+            i64 begin = q.where_begin;
+            i64 end = q.where_end;
+            keep = evaluate(q.code, begin, end, db, &rows, &mut stack) != 0;
+        }
+        if (!keep) {
+            continue;
+        }
+        i64 group = vec_len[i64](&counts);
+        if (grouped) {
+            i64 key = 0;
+            if (q.group_end > q.group_begin) {
+                i64 begin = q.group_begin;
+                i64 end = q.group_end;
+                key = evaluate(q.code, begin, end, db, &rows, &mut stack);
+            }
+            i64 slot = table_slot(&mut groups, key);
+            i64 known = at(groups.values, slot);
+            if (known < 0) {
+                table_insert(&mut groups, key, group);
+            } else {
+                group = known;
+            }
+        }
+        bool fresh = group == vec_len[i64](&counts);
+        if (fresh) {
+            vec_push[i64](&mut counts, 0);
+            vec_push[i64](&mut order, group);
+            for (i64 k = 0; k < width; k += 1) {
+                vec_push[i64](&mut output, 0);
+            }
+        }
+        i64 count = at(&counts, group) + 1;
+        put(&mut counts, group, count);
+        accumulate(q, db, &rows, &mut stack, &mut output, group * width, fresh);
+    }
+    if (q.order >= 0) {
+        sort_rows(&output, width, q.order, q.descending, &mut order, &mut spare);
+    }
+    i64 total = vec_len[i64](&order);
+    for (i64 i = 0; i < total && i < q.limit; i += 1) {
+        i64 row = at(&order, i);
+        print_row(q, db, &output, row * width, at(&counts, row));
+    }
+    print_str($"({total} rows)");
+    print_nl();
+    vec_free[i64](&mut output);
+    vec_free[i64](&mut counts);
+    vec_free[i64](&mut stack);
+    vec_free[i64](&mut rows);
+    vec_free[i64](&mut order);
+    vec_free[i64](&mut spare);
+    vec_free[i64](groups.keys);
+    vec_free[i64](groups.values);
+    vec_free[i64](joins.keys);
+    vec_free[i64](joins.values);
+}
+
+void run(&mut Database db, str text) {
+    print_str($"> {text}");
+    print_nl();
+    Vec[Instruction] code = vec_new[Instruction]();
+    Vec[Item] items = vec_new[Item]();
+    Vec[Join] joins = vec_new[Join]();
+    try {
+        Query q = Query {
+            text: text,
+            pos: 0,
+            where_begin: 0,
+            where_end: 0,
+            group_begin: 0,
+            group_end: 0,
+            order: -1,
+            descending: false,
+            limit: 1000000000,
+            code: &mut code,
+            items: &mut items,
+            joins: &mut joins
+        };
+        parse_query(&mut q, db);
+        execute(&mut q, db);
+    } catch (err) {
+        match (err) {
+            Error::Message(reason) => {
+                print_str($"error: {reason}");
+                print_nl();
+            }
+            Error::Code(number) => {
+                print_str($"error {number}");
+                print_nl();
+            }
+        }
+    }
+    vec_free[Instruction](&mut code);
+    vec_free[Item](&mut items);
+    vec_free[Join](&mut joins);
+}
+
+i32 main() {
+    i64 orders = 2000;
+    if (arg_count() > 0) {
+        orders = option_unwrap_or[i64](str_parse_i64(arg_at(0)), orders);
+    }
+    Vec[i64] cells = vec_new[i64]();
+    Vec[str] words = vec_new[str]();
+    Vec[Table] tables = vec_new[Table]();
+    Vec[Column] columns = vec_new[Column]();
+    {
+        Database db = Database {
+            cells: &mut cells,
+            words: &mut words,
+            tables: &mut tables,
+            columns: &mut columns
+        };
+        fill(&mut db, orders);
+        run(&mut db,
+            "SELECT c_region, COUNT(*), SUM(o_qty * o_price) FROM orders JOIN customers ON o_customer = c_id GROUP BY c_region ORDER BY 3 DESC");
+        run(&mut db,
+            "SELECT p_category, AVG(o_price), MAX(o_qty), SUM(o_qty * (o_price - p_cost)) FROM orders JOIN products ON o_product = p_id WHERE o_day >= 90 AND o_day < 180 GROUP BY p_category ORDER BY 4 DESC LIMIT 5");
+        run(&mut db,
+            "SELECT o_id, o_qty * o_price, c_region FROM orders JOIN customers ON o_customer = c_id WHERE c_segment = 'retail' AND o_qty * o_price > 40000 ORDER BY 2 DESC LIMIT 6");
+        run(&mut db,
+            "SELECT o_customer, COUNT(*), SUM(o_qty) FROM orders WHERE NOT o_day = 13 GROUP BY o_customer ORDER BY 3 DESC LIMIT 5");
+        run(&mut db,
+            "SELECT o_day / 30, MIN(o_price), MAX(o_price), COUNT(*) FROM orders JOIN products ON o_product = p_id JOIN customers ON o_customer = c_id WHERE p_category = 'category-3' OR c_region = 'north' AND c_credit > 5000 GROUP BY o_day / 30 ORDER BY 1");
+        run(&mut db, "SELECT o_id, o_price FROM orders WHERE o_qty + 1 > 15 ORDER BY 2 LIMIT 3");
+        run(&mut db, "SELECT o_nope FROM orders");
+        run(&mut db, "SELECT o_id FROM orders WHERE");
+        run(&mut db, "SELECT o_id FROM archive");
+        run(&mut db, "SELECT c_region FROM orders");
+        run(&mut db, "SELECT o_id FROM orders ORDER 2");
+        run(&mut db, "SELECT o_id FROM orders WHERE c_region = 'north");
+    }
+    vec_free[i64](&mut cells);
+    vec_free[str](&mut words);
+    vec_free[Table](&mut tables);
+    vec_free[Column](&mut columns);
+    return 0;
+}

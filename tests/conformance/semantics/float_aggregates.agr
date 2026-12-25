@@ -32,16 +32,20 @@ i32 main() {
     print_f32(*r);
     print_nl();
     buf b64 = buf_new();
-    buf_reserve(b64, 1);
-    slot_store[f64](b64, 0, -1.25);
-    print_f64(slot_load[f64](b64, 0));
-    print_nl();
-    buf_free(b64);
+    unchecked "proof: b64 holds one f64 slot owned by main" {
+        buf_reserve(b64, 1);
+        slot_store[f64](b64, 0, -1.25);
+        print_f64(slot_load[f64](b64, 0));
+        print_nl();
+        buf_free(b64);
+    }
     buf b32 = buf_new();
-    buf_reserve(b32, 1);
-    slot_store[f32](b32, 0, 3.5);
-    print_f32(slot_load[f32](b32, 0));
-    print_nl();
-    buf_free(b32);
+    unchecked "proof: b32 holds one f32 slot owned by main" {
+        buf_reserve(b32, 1);
+        slot_store[f32](b32, 0, 3.5);
+        print_f32(slot_load[f32](b32, 0));
+        print_nl();
+        buf_free(b32);
+    }
     return 0;
 }

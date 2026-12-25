@@ -8,7 +8,8 @@ ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)
 cd "$ROOT"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/aegir-examples.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT HUP INT TERM
-for f in $(find examples -name '*.agr' | LC_ALL=C sort); do
+# Projects are multi-file packages; run_projects.py tests them.
+for f in $(find examples -path examples/projects -prune -o -name '*.agr' -print | LC_ALL=C sort); do
     if grep -q '^// native-only' "$f"; then
         echo "examples: $f (native-only)"
         out="$TMP/out"

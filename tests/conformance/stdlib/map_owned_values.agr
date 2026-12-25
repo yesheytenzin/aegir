@@ -1,0 +1,250 @@
+// test: Map and Set with owned keys and values, struct keys, floats and collisions
+// expect: groups: 2 ~3 ~1 green4 blue2 ~2 ~4 
+// expect: keys: true true ~3 false ~4 30 ~1 ~5 true ~6 false ~2 
+// expect: replace: ~1 2 ~2 none ~4 ~3 0 ~5 0 ~6 
+// expect: cells: 1600 0
+// expect: clash: 15 225
+// expect: floats: 53 true false true true 0
+// expect: words: 100 w42 w99 99
+// expect: churn: 8 9 3000
+import collections::map;
+import collections::set;
+import collections::vec;
+import collections::key;
+
+struct Res {
+    i64 id;
+}
+
+drop Res {
+    print_str("~"); print_i64(self.id); print_str(" ");
+}
+
+// A key that owns a resource: removing the entry must release it.
+struct Name {
+    str text;
+    Res r;
+}
+
+pub impl MapKey for Name {
+    u64 key_hash(&Name self) {
+        return hash_str(self.text);
+    }
+
+    bool key_eq(&Name self, &Name other) {
+        return self.text == other.text;
+    }
+}
+
+struct Cell {
+    i32 x;
+    i32 y;
+}
+
+pub impl MapKey for Cell {
+    u64 key_hash(&Cell self) {
+        return hash_mix(self.x as u64, self.y as u64);
+    }
+
+    bool key_eq(&Cell self, &Cell other) {
+        return self.x == other.x && self.y == other.y;
+    }
+}
+
+// Every key lands in one probe chain.
+struct Clash {
+    i64 v;
+}
+
+pub impl MapKey for Clash {
+    u64 key_hash(&Clash self) {
+        return 5;
+    }
+
+    bool key_eq(&Clash self, &Clash other) {
+        return self.v == other.v;
+    }
+}
+
+void section(str name) {
+    print_nl(); print_str(name); print_str(": ");
+}
+
+Name name(str text, i64 id) {
+    return Name { text: text, r: Res { id: id } };
+}
+
+void add(&mut Map[str, Vec[Res]] m, str key, i64 id) {
+    match (map_ref_mut[str, Vec[Res]](m, key)) {
+        Option::Some(v) => {
+            vec_push[Res](v, Res { id: id });
+            return;
+        }
+        // lint: allow(W0106): the new entry is added below, once the borrow ended
+        Option::None => { }
+    }
+    Vec[Res] v = vec_new[Res]();
+    vec_push[Res](&mut v, Res { id: id });
+    map_insert[str, Vec[Res]](m, key, v);
+}
+
+// Compare a map against direct arithmetic through growth and removal.
+i64 churn(i64 n) {
+    Map[i64, i64] m = map_new[i64, i64]();
+    for (i64 i = 0; i < n; i = i + 1) {
+        map_insert[i64, i64](&mut m, i * 7919 - n, i);
+    }
+    for (i64 i = 0; i < n; i = i + 3) {
+        assert(map_remove[i64, i64](&mut m, i * 7919 - n));
+    }
+    i64 bad = 0;
+    for (i64 i = 0; i < n; i = i + 1) {
+        i64 got = option_unwrap_or[i64](map_get[i64, i64](&m, i * 7919 - n), -1);
+        i64 want = i;
+        if (i % 3 == 0) {
+            want = -1;
+        }
+        if (got != want) {
+            bad = bad + 1;
+        }
+    }
+    for (i64 i = 0; i < n; i = i + 3) {
+        map_insert[i64, i64](&mut m, i * 7919 - n, i * 2);
+    }
+    for (i64 i = 0; i < n; i = i + 1) {
+        i64 got = option_unwrap_or[i64](map_get[i64, i64](&m, i * 7919 - n), -1);
+        i64 want = i;
+        if (i % 3 == 0) {
+            want = i * 2;
+        }
+        if (got != want) {
+            bad = bad + 1;
+        }
+    }
+    return bad * 1000000 + map_len[i64, i64](&m);
+}
+
+i32 main() {
+    print_str("groups: ");
+    {
+        Map[str, Vec[Res]] m = map_new[str, Vec[Res]]();
+        add(&mut m, "red", 1);
+        add(&mut m, "blue", 2);
+        add(&mut m, "red", 3);
+        add(&mut m, "green", 4);
+        match (map_take[str, Vec[Res]](&mut m, "red")) {
+            Option::Some(v) => { print_i64(vec_len[Res](&v)); print_str(" "); }
+            Option::None => { print_str("missing"); }
+        }
+        for (i64 i = 0; i < map_len[str, Vec[Res]](&m); i = i + 1) {
+            print_str(*map_key_ref[str, Vec[Res]](&m, i));
+            print_i64(vec_at[Res](map_value_ref[str, Vec[Res]](&m, i), 0).id);
+            print_str(" ");
+        }
+    }
+    section("keys");
+    {
+        Map[Name, i64] m = map_new[Name, i64]();
+        print_bool(map_insert[Name, i64](&mut m, name("a", 1), 10)); print_str(" ");
+        print_bool(map_insert[Name, i64](&mut m, name("b", 2), 20)); print_str(" ");
+        print_bool(map_insert[Name, i64](&mut m, name("a", 3), 30)); print_str(" ");
+        print_i64(option_unwrap_or[i64](map_get[Name, i64](&m, name("a", 4)), 0));
+        print_str(" ");
+        print_bool(map_remove[Name, i64](&mut m, name("a", 5))); print_str(" ");
+        print_bool(map_remove[Name, i64](&mut m, name("z", 6))); print_str(" ");
+    }
+    section("replace");
+    {
+        Map[i64, Res] m = map_new[i64, Res]();
+        map_insert[i64, Res](&mut m, 1, Res { id: 1 });
+        map_insert[i64, Res](&mut m, 1, Res { id: 2 });
+        match (map_replace[i64, Res](&mut m, 1, Res { id: 3 })) {
+            Option::Some(r) => { print_i64(r.id); print_str(" "); }
+            Option::None => { print_str("none "); }
+        }
+        match (map_replace[i64, Res](&mut m, 2, Res { id: 4 })) {
+            Option::Some(r) => { print_i64(r.id); }
+            Option::None => { print_str("none "); }
+        }
+        map_clear[i64, Res](&mut m);
+        print_i64(m.len); print_str(" ");
+        map_insert[i64, Res](&mut m, 1, Res { id: 5 });
+        map_free[i64, Res](&mut m);
+        print_i64(m.cap); print_str(" ");
+        map_insert[i64, Res](&mut m, 1, Res { id: 6 });
+    }
+    section("cells");
+    {
+        Map[Cell, i64] grid = map_new[Cell, i64]();
+        for (i32 y = -20; y < 20; y = y + 1) {
+            for (i32 x = -20; x < 20; x = x + 1) {
+                map_insert[Cell, i64](&mut grid, Cell { x: x, y: y }, (x * y) as i64);
+            }
+        }
+        i64 bad = 0;
+        for (i32 y = -20; y < 20; y = y + 1) {
+            for (i32 x = -20; x < 20; x = x + 1) {
+                Option[i64] got = map_get[Cell, i64](&grid, Cell { x: x, y: y });
+                if (option_unwrap_or[i64](got, -9999) != (x * y) as i64) {
+                    bad = bad + 1;
+                }
+            }
+        }
+        print_i64(map_len[Cell, i64](&grid)); print_str(" "); print_i64(bad);
+    }
+    section("clash");
+    {
+        Set[Clash] s = set_new[Clash]();
+        for (i64 i = 0; i < 40; i = i + 1) {
+            set_insert[Clash](&mut s, Clash { v: i % 30 });
+        }
+        for (i64 i = 0; i < 30; i = i + 2) {
+            assert(set_remove[Clash](&mut s, Clash { v: i }));
+        }
+        i64 found = 0;
+        for (i64 i = 0; i < 30; i = i + 1) {
+            if (set_contains[Clash](&s, Clash { v: i })) {
+                found = found + i;
+            }
+        }
+        print_i64(set_len[Clash](&s)); print_str(" "); print_i64(found);
+    }
+    section("floats");
+    {
+        Set[f64] s = set_new[f64]();
+        for (i64 i = 0; i < 50; i = i + 1) {
+            set_insert[f64](&mut s, (i as f64) * 0.25);
+        }
+        f64 huge = 1.0e300;
+        set_insert[f64](&mut s, huge);
+        set_insert[f64](&mut s, -huge);
+        set_insert[f64](&mut s, huge * huge);
+        set_insert[f64](&mut s, -0.0);
+        print_i64(set_len[f64](&s)); print_str(" ");
+        print_bool(set_contains[f64](&s, 12.25)); print_str(" ");
+        print_bool(set_contains[f64](&s, 12.3)); print_str(" ");
+        print_bool(set_contains[f64](&s, huge)); print_str(" ");
+        print_bool(set_contains[f64](&s, huge * huge)); print_str(" ");
+        print_i64(set_find_index[f64](&s, -0.0));
+    }
+    section("words");
+    {
+        Set[str] s = set_new[str]();
+        for (i64 i = 0; i < 300; i = i + 1) {
+            set_insert[str](&mut s, $"w{i % 100}");
+        }
+        print_i64(set_len[str](&s)); print_str(" ");
+        match (set_take[str](&mut s, "w42")) {
+            Option::Some(t) => { print_str(t); }
+            Option::None => { print_str("none"); }
+        }
+        print_str(" "); print_str(*set_at[str](&s, 42));
+        print_str(" "); print_i64(set_len[str](&s));
+    }
+    section("churn");
+    print_i64(churn(8)); print_str(" ");
+    print_i64(churn(9)); print_str(" ");
+    print_i64(churn(3000));
+    print_nl();
+    return 0;
+}

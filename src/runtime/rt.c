@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -268,10 +269,11 @@ void rt_print_u64(uint64_t v) {
 }
 
 void rt_print_str(const uint8_t *data, uint32_t len) {
-    if (len > 0 && data == NULL) {
+    uint32_t real_len = len & RT_STR_LEN_MASK;
+    if (real_len > 0 && data == NULL) {
         rt_trap_detail(RT_TRAP_R0000, "null string data");
     }
-    rt_write_or_trap((const char *)data, (size_t)len);
+    rt_write_or_trap((const char *)data, (size_t)real_len);
 }
 
 void rt_print_bool(bool v) {
@@ -700,6 +702,9 @@ static void rt_exc_clear_frames(void) {
 
 void rt_exc_throw_str(uint32_t tag, const uint8_t *ptr, uint32_t len) {
     RtException ex;
+    if (rt_exception_pending) {
+        rt_str_release_fast(rt_exception.str, rt_exception.str_len);
+    }
     rt_exc_capture_frames();
     memset(&ex, 0, sizeof(ex));
     ex.tag = tag;
@@ -711,6 +716,9 @@ void rt_exc_throw_str(uint32_t tag, const uint8_t *ptr, uint32_t len) {
 
 void rt_exc_throw_i64(uint32_t tag, int64_t value) {
     RtException ex;
+    if (rt_exception_pending) {
+        rt_str_release_fast(rt_exception.str, rt_exception.str_len);
+    }
     rt_exc_capture_frames();
     memset(&ex, 0, sizeof(ex));
     ex.tag = tag;
@@ -728,6 +736,9 @@ RtException rt_exc_take(void) {
 }
 
 void rt_exc_clear(void) {
+    if (rt_exception_pending) {
+        rt_str_release_fast(rt_exception.str, rt_exception.str_len);
+    }
     rt_exception_pending = false;
     memset(&rt_exception, 0, sizeof(rt_exception));
     rt_exc_clear_frames();
@@ -3327,6 +3338,25 @@ static void rt_track_register_atexit(void) {
     (void)atexit(rt_track_cleanup);
 }
 
+/* Ask for huge pages behind a large fresh allocation: first touching memory
+ * in 4 KiB pages costs more than filling it. Only a hint, and only for whole
+ * huge pages that lie inside the allocation. */
+static void rt_prefer_huge_pages(void *ptr, size_t bytes) {
+#ifdef MADV_HUGEPAGE
+    const uintptr_t page = (uintptr_t)2u * 1024u * 1024u;
+    if (bytes >= (size_t)(4u * page)) {
+        uintptr_t start = ((uintptr_t)ptr + page - 1u) & ~(page - 1u);
+        uintptr_t end = ((uintptr_t)ptr + bytes) & ~(page - 1u);
+        int saved = errno;
+        (void)madvise((void *)start, (size_t)(end - start), MADV_HUGEPAGE);
+        errno = saved;
+    }
+#else
+    (void)ptr;
+    (void)bytes;
+#endif
+}
+
 static void *rt_alloc_zeroed(size_t size) {
     size_t bytes = size == 0 ? 1u : size;
     rt_alloc_fn fn;
@@ -3351,6 +3381,7 @@ static void *rt_alloc_zeroed(size_t size) {
     if (!atomic_load_explicit(&rt_has_hooks, memory_order_acquire)) {
         ptr = calloc(1u, bytes);
         if (ptr != NULL) {
+            rt_prefer_huge_pages(ptr, bytes);
             (void)atomic_fetch_add_explicit(&rt_allocs, 1u,
                                             memory_order_relaxed);
             (void)atomic_fetch_add_explicit(&rt_bytes, (uint64_t)bytes,
@@ -3403,10 +3434,6 @@ static void *rt_track_alloc_raw(size_t size, bool zeroed) {
     return ptr;
 }
 
-static void *rt_track_alloc(size_t size) {
-    return rt_track_alloc_raw(size, false);
-}
-
 static void *rt_track_alloc_zeroed(size_t size) {
     return rt_track_alloc_raw(size, true);
 }
@@ -3450,10 +3477,6 @@ static void *rt_slab_alloc_raw(size_t size, bool zeroed) {
     return ptr;
 }
 
-static void *rt_slab_alloc(size_t size) {
-    return rt_slab_alloc_raw(size, false);
-}
-
 static void *rt_slab_alloc_zeroed(size_t size) {
     return rt_slab_alloc_raw(size, true);
 }
@@ -3490,6 +3513,20 @@ void *rt_box_alloc(size_t size) {
     return ptr;
 }
 
+void *rt_box_alloc_owned(size_t size) {
+    void *ptr = rt_calloc(1u, size == 0 ? 1u : size);
+    if (ptr == NULL) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    return ptr;
+}
+
+void rt_box_free(void *ptr) {
+    if (ptr != NULL) {
+        rt_free(ptr);
+    }
+}
+
 void *rt_ffi_alloc(uint64_t size) {
     if (size > (uint64_t)SIZE_MAX) {
         return NULL;
@@ -3516,12 +3553,45 @@ uint64_t rt_ffi_strlen(void *s) {
     return (uint64_t)strlen((const char *)s);
 }
 
+static uint8_t *rt_str_alloc(size_t n) {
+    RtStrHeader *hdr;
+    uint8_t *data;
+    if (n > (size_t)RT_STR_LEN_MASK ||
+        n > SIZE_MAX - sizeof(RtStrHeader) - 1u) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    hdr = (RtStrHeader *)rt_alloc(sizeof(RtStrHeader) + n + 1u);
+    if (hdr == NULL) {
+        rt_trap(RT_TRAP_R0013);
+    }
+    atomic_init(&hdr->rc, 1u);
+    hdr->pad0 = 0u;
+    hdr->pad1 = 0u;
+    data = (uint8_t *)(hdr + 1);
+    data[n] = '\0';
+    return data;
+}
+
+void rt_str_free_slow(const uint8_t *ptr) {
+    RtStrHeader *hdr = (RtStrHeader *)(uintptr_t)(ptr - sizeof(RtStrHeader));
+    atomic_thread_fence(memory_order_acquire);
+    rt_free(hdr);
+}
+
+void rt_str_retain(const uint8_t *ptr, uint32_t len) {
+    rt_str_retain_fast(ptr, len);
+}
+
+void rt_str_release(const uint8_t *ptr, uint32_t len) {
+    rt_str_release_fast(ptr, len);
+}
+
 void rt_ffi_str_copy(void *s, const uint8_t **out_ptr, uint32_t *out_len) {
     const char *cs = (const char *)s;
     size_t n;
     uint8_t *buf;
     if (out_ptr != NULL) {
-        *out_ptr = NULL;
+        *out_ptr = (const uint8_t *)"";
     }
     if (out_len != NULL) {
         *out_len = 0;
@@ -3536,56 +3606,245 @@ void rt_ffi_str_copy(void *s, const uint8_t **out_ptr, uint32_t *out_len) {
     if (n == 0) {
         return;
     }
-    buf = (uint8_t *)rt_slab_alloc(n);
-    if (buf == NULL) {
-        rt_trap(RT_TRAP_R0013);
-    }
+    buf = rt_str_alloc(n);
     memcpy(buf, cs, n);
     if (out_ptr != NULL) {
         *out_ptr = buf;
     }
     if (out_len != NULL) {
-        *out_len = (uint32_t)n;
+        *out_len = (uint32_t)n | RT_STR_OWNED_BIT;
     }
 }
 
 void *rt_ffi_str_to_cstr(const uint8_t *ptr, uint32_t len) {
+    uint32_t real_len = len & RT_STR_LEN_MASK;
     char *buf;
     size_t i;
-    if (len > 0 && ptr == NULL) {
+    if (real_len > 0 && ptr == NULL) {
         return NULL;
     }
-    for (i = 0; i < (size_t)len; i++) {
+    for (i = 0; i < (size_t)real_len; i++) {
         if (ptr[i] == 0u) {
             return NULL; /* C strings cannot represent embedded NUL bytes. */
         }
     }
-    buf = (char *)rt_alloc((size_t)len + 1u);
+    buf = (char *)rt_alloc((size_t)real_len + 1u);
     if (buf == NULL) {
         return NULL;
     }
-    if (len > 0) {
-        memcpy(buf, ptr, (size_t)len);
+    if (real_len > 0) {
+        memcpy(buf, ptr, (size_t)real_len);
     }
-    buf[len] = '\0';
+    buf[real_len] = '\0';
     return buf;
+}
+
+/* ------------------------------------------------------------------ */
+/* Slot buffers                                                       */
+/* ------------------------------------------------------------------ */
+
+/* Handles come from chunks that live until process exit and are reused after
+ * rt_buf_release, so a program that creates many short-lived collections does not
+ * grow. Each handle records its own storage, which keeps growth and release
+ * free of the shared tracking table. */
+#define RT_BUF_CHUNK_NODES 128u
+#define RT_BUF_CACHE_MAX 512u
+
+typedef struct RtBufNode {
+    RtBuf buf; /* first: generated code sees only this part */
+    size_t bytes;
+    rt_free_fn free_fn; /* NULL: default allocator */
+    void *free_ctx;
+    struct RtBufNode *next;
+    bool live;
+} RtBufNode;
+
+typedef struct RtBufChunk {
+    struct RtBufChunk *next;
+    RtBufNode nodes[RT_BUF_CHUNK_NODES];
+} RtBufChunk;
+
+typedef struct RtBufCache {
+    RtBufNode *head;
+    size_t count;
+    bool registered;
+} RtBufCache;
+
+static pthread_mutex_t rt_buf_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t rt_buf_once = PTHREAD_ONCE_INIT;
+static pthread_key_t rt_buf_key;
+static bool rt_buf_key_ok = false;
+static RtBufChunk *rt_buf_chunks = NULL;
+static RtBufNode *rt_buf_spare = NULL;
+static _Thread_local RtBufCache rt_buf_cache;
+
+static void rt_buf_drop_storage(RtBufNode *node) {
+    uint8_t *slots = node->buf.slots;
+    if (slots == NULL) {
+        return;
+    }
+    node->buf.slots = NULL;
+    node->buf.cap = 0;
+    node->bytes = 0;
+    if (node->free_fn != NULL) {
+        node->free_fn(slots, node->free_ctx);
+    } else {
+        rt_default_free(slots, NULL);
+    }
+}
+
+static void rt_buf_cleanup(void) {
+    RtBufChunk *chunk;
+    (void)pthread_mutex_lock(&rt_buf_mu);
+    chunk = rt_buf_chunks;
+    rt_buf_chunks = NULL;
+    rt_buf_spare = NULL;
+    rt_buf_cache.head = NULL;
+    rt_buf_cache.count = 0;
+    (void)pthread_mutex_unlock(&rt_buf_mu);
+    while (chunk != NULL) {
+        RtBufChunk *next = chunk->next;
+        size_t i;
+#if defined(__SANITIZE_ADDRESS__)
+        /* Let the leak checker see the storage of buffers nobody released. */
+        if (getenv("AEGIR_RT_BUF_LEAKS") != NULL) {
+            free(chunk);
+            chunk = next;
+            continue;
+        }
+#endif
+        for (i = 0; i < RT_BUF_CHUNK_NODES; i++) {
+            rt_buf_drop_storage(&chunk->nodes[i]);
+        }
+        free(chunk);
+        chunk = next;
+    }
+}
+
+/* Give `keep`-exceeding cached handles of this thread back to all threads. */
+static void rt_buf_cache_spill(RtBufCache *cache, size_t keep) {
+    RtBufNode *first = cache->head;
+    RtBufNode *last;
+    if (cache->count <= keep) {
+        return;
+    }
+    last = first;
+    cache->count--;
+    while (cache->count > keep) {
+        last = last->next;
+        cache->count--;
+    }
+    cache->head = last->next;
+    (void)pthread_mutex_lock(&rt_buf_mu);
+    if (rt_buf_chunks != NULL) {
+        last->next = rt_buf_spare;
+        rt_buf_spare = first;
+    }
+    (void)pthread_mutex_unlock(&rt_buf_mu);
+}
+
+static void rt_buf_thread_exit(void *arg) {
+    (void)arg;
+    rt_buf_cache_spill(&rt_buf_cache, 0);
+    rt_buf_cache.registered = false;
+}
+
+static void rt_buf_init(void) {
+    rt_buf_key_ok = pthread_key_create(&rt_buf_key, rt_buf_thread_exit) == 0;
+    (void)atexit(rt_buf_cleanup);
+}
+
+static bool rt_buf_cache_refill(RtBufCache *cache) {
+    pthread_once(&rt_buf_once, rt_buf_init);
+    if (!cache->registered) {
+        cache->registered = true;
+        if (rt_buf_key_ok) {
+            (void)pthread_setspecific(rt_buf_key, cache);
+        }
+    }
+    (void)pthread_mutex_lock(&rt_buf_mu);
+    while (rt_buf_spare != NULL && cache->count < RT_BUF_CHUNK_NODES) {
+        RtBufNode *node = rt_buf_spare;
+        rt_buf_spare = node->next;
+        node->next = cache->head;
+        cache->head = node;
+        cache->count++;
+    }
+    if (cache->head == NULL) {
+        RtBufChunk *chunk = (RtBufChunk *)calloc(1u, sizeof(RtBufChunk));
+        size_t i;
+        if (chunk == NULL) {
+            (void)pthread_mutex_unlock(&rt_buf_mu);
+            return false;
+        }
+        chunk->next = rt_buf_chunks;
+        rt_buf_chunks = chunk;
+        for (i = RT_BUF_CHUNK_NODES; i > 0; i--) {
+            chunk->nodes[i - 1u].next = cache->head;
+            cache->head = &chunk->nodes[i - 1u];
+        }
+        cache->count = RT_BUF_CHUNK_NODES;
+    }
+    (void)pthread_mutex_unlock(&rt_buf_mu);
+    return true;
 }
 
 RtBuf *rt_buf_new(void) {
-    RtBuf *buf = (RtBuf *)rt_track_alloc(sizeof(RtBuf));
-    if (buf == NULL) {
+    RtBufCache *cache = &rt_buf_cache;
+    RtBufNode *node;
+    if (cache->head == NULL && !rt_buf_cache_refill(cache)) {
         rt_trap(RT_TRAP_R0013);
     }
-    buf->slots = NULL;
-    buf->cap = 0;
-    return buf;
+    node = cache->head;
+    cache->head = node->next;
+    cache->count--;
+    node->live = true;
+    return &node->buf;
 }
 
-void rt_buf_reserve(RtBuf *buf, int64_t capacity) {
+/* Grow `node` to `bytes` of storage. New bytes are zero when `zeroed`. */
+static void rt_buf_grow(RtBufNode *node, size_t bytes, bool zeroed) {
     uint8_t *next;
+    bool plain = !rt_talloc.active &&
+                 !atomic_load_explicit(&rt_has_hooks, memory_order_acquire);
+    if (plain && node->free_fn == NULL) {
+        next = node->buf.slots == NULL && zeroed
+                   ? (uint8_t *)calloc(1u, bytes)
+                   : (uint8_t *)realloc(node->buf.slots, bytes);
+        if (next == NULL) {
+            rt_trap(RT_TRAP_R0013);
+        }
+        if (zeroed && node->bytes > 0) {
+            memset(next + node->bytes, 0, bytes - node->bytes);
+        }
+        (void)atomic_fetch_add_explicit(&rt_allocs, 1u, memory_order_relaxed);
+        (void)atomic_fetch_add_explicit(&rt_bytes,
+                                        (uint64_t)(bytes - node->bytes),
+                                        memory_order_relaxed);
+    } else {
+        size_t old = node->bytes;
+        next = (uint8_t *)rt_alloc_zeroed(bytes);
+        if (next == NULL) {
+            rt_trap(RT_TRAP_R0013);
+        }
+        if (old > 0) {
+            memcpy(next, node->buf.slots, old);
+        }
+        rt_buf_drop_storage(node);
+        node->free_fn = NULL;
+        node->free_ctx = NULL;
+        if (!plain) {
+            rt_current_free_hook(&node->free_fn, &node->free_ctx);
+        }
+    }
+    node->buf.slots = next;
+    node->bytes = bytes;
+}
+
+static void rt_buf_reserve_bytes(RtBuf *buf, int64_t capacity, size_t elem,
+                                 bool zeroed) {
     uint64_t new_cap;
-    uint64_t old_cap;
-    if (buf == NULL) {
+    if (buf == NULL || elem == 0) {
         rt_trap(RT_TRAP_R0000);
     }
     if (capacity < 0) {
@@ -3595,37 +3854,50 @@ void rt_buf_reserve(RtBuf *buf, int64_t capacity) {
     if (new_cap <= buf->cap) {
         return;
     }
-    if (new_cap > (uint64_t)(SIZE_MAX / RT_BUF_SLOT_SIZE)) {
+    if (new_cap > (uint64_t)(PTRDIFF_MAX / elem)) {
         rt_trap(RT_TRAP_R0013);
     }
-    next = (uint8_t *)rt_track_alloc_zeroed((size_t)new_cap *
-                                             RT_BUF_SLOT_SIZE);
-    if (next == NULL) {
-        rt_trap(RT_TRAP_R0013);
-    }
-    old_cap = buf->cap;
-    if (buf->slots != NULL && old_cap > 0) {
-        size_t copy_cap = (size_t)(old_cap < new_cap ? old_cap : new_cap);
-        memcpy(next, buf->slots, copy_cap * RT_BUF_SLOT_SIZE);
-    }
-    if (buf->slots != NULL) {
-        rt_track_free(buf->slots);
-    }
-    buf->slots = next;
+    rt_buf_grow((RtBufNode *)(void *)buf, (size_t)new_cap * elem, zeroed);
     buf->cap = new_cap;
 }
 
+void rt_buf_reserve(RtBuf *buf, int64_t capacity) {
+    rt_buf_reserve_bytes(buf, capacity, RT_BUF_SLOT_SIZE, true);
+}
+
+void rt_buf_reserve_sized(RtBuf *buf, int64_t capacity, size_t elem_size) {
+    rt_buf_reserve_bytes(buf, capacity, elem_size, false);
+}
+
 void rt_buf_free(RtBuf *buf) {
-    if (buf == NULL) {
+    RtBufNode *node = (RtBufNode *)(void *)buf;
+    if (node == NULL) {
         return;
     }
-    if (buf->slots != NULL) {
-        rt_track_free(buf->slots);
-        buf->slots = NULL;
+    rt_buf_drop_storage(node);
+    node->free_fn = NULL;
+    node->free_ctx = NULL;
+}
+
+void rt_buf_release(RtBuf *buf) {
+    RtBufNode *node = (RtBufNode *)(void *)buf;
+    RtBufCache *cache = &rt_buf_cache;
+    if (node == NULL || !node->live) {
+        return;
     }
-    buf->cap = 0;
-    /* Keep the tracked RtBuf handle for process lifetime so Copy aliases and
-     * repeated frees observe an empty buffer instead of a dangling pointer. */
+    rt_buf_free(buf);
+    node->live = false;
+    node->next = cache->head;
+    cache->head = node;
+    cache->count++;
+    if (cache->count > RT_BUF_CACHE_MAX) {
+        rt_buf_cache_spill(cache, RT_BUF_CACHE_MAX / 2u);
+    } else if (!cache->registered) {
+        cache->registered = true;
+        if (rt_buf_key_ok) {
+            (void)pthread_setspecific(rt_buf_key, cache);
+        }
+    }
 }
 
 void rt_buf_get(RtBuf *buf, int64_t index, void *dst, size_t size) {
@@ -3997,16 +4269,50 @@ int32_t rt_str_byte(const uint8_t *ptr, uint32_t len, int64_t index) {
 void rt_str_slice(const uint8_t *ptr, uint32_t len, int64_t start,
                   int64_t count, const uint8_t **out_ptr,
                   uint32_t *out_len) {
+    uint32_t real_len = len & RT_STR_LEN_MASK;
+    bool owned = (len & RT_STR_OWNED_BIT) != 0u;
     if (start < 0 || count < 0 ||
-        (uint64_t)start > (uint64_t)len ||
-        (uint64_t)count > (uint64_t)len - (uint64_t)start) {
+        (uint64_t)start > (uint64_t)real_len ||
+        (uint64_t)count > (uint64_t)real_len - (uint64_t)start) {
         rt_trap(RT_TRAP_R0011);
     }
-    if (out_ptr != NULL) {
-        *out_ptr = (ptr == NULL) ? NULL : ptr + (size_t)start;
+    if (count == 0) {
+        if (out_ptr != NULL) {
+            *out_ptr = (const uint8_t *)"";
+        }
+        if (out_len != NULL) {
+            *out_len = 0u;
+        }
+        return;
     }
-    if (out_len != NULL) {
-        *out_len = (uint32_t)count;
+    if (!owned) {
+        if (out_ptr != NULL) {
+            *out_ptr = (ptr == NULL) ? NULL : ptr + (size_t)start;
+        }
+        if (out_len != NULL) {
+            *out_len = (uint32_t)count;
+        }
+        return;
+    }
+    if (start == 0 && (uint64_t)count == (uint64_t)real_len) {
+        rt_str_retain_fast(ptr, len);
+        if (out_ptr != NULL) {
+            *out_ptr = ptr;
+        }
+        if (out_len != NULL) {
+            *out_len = len;
+        }
+        return;
+    }
+    {
+        uint8_t *buf = rt_str_alloc((size_t)count);
+        memcpy(buf, ptr + (size_t)start, (size_t)count);
+        if (out_ptr != NULL) {
+            *out_ptr = buf;
+        }
+        if (out_len != NULL) {
+            *out_len = (uint32_t)count | RT_STR_OWNED_BIT;
+        }
     }
 }
 
@@ -4226,26 +4532,24 @@ static void rt_str_fmt_emit(const char *core, size_t core_len, bool numeric,
     }
     if (total == 0) {
         if (out_ptr != NULL) {
-            *out_ptr = NULL;
+            *out_ptr = (const uint8_t *)"";
         }
         if (out_len != NULL) {
             *out_len = 0;
         }
         return;
     }
-    buf = (uint8_t *)rt_slab_alloc(total);
-    if (buf == NULL) {
-        rt_trap(RT_TRAP_R0013);
-    }
+    buf = rt_str_alloc(total);
     if (rt_fmt_pad_text(core, core_len, numeric, special, sp, (char *)buf,
                         total) != total) {
+        rt_str_release_fast(buf, (uint32_t)total | RT_STR_OWNED_BIT);
         rt_trap(RT_TRAP_R0013);
     }
     if (out_ptr != NULL) {
         *out_ptr = buf;
     }
     if (out_len != NULL) {
-        *out_len = (uint32_t)total;
+        *out_len = (uint32_t)total | RT_STR_OWNED_BIT;
     }
 }
 
@@ -4356,6 +4660,7 @@ size_t rt_format_spec_f64(double v, uint64_t spec, char *buf, size_t cap) {
 
 size_t rt_format_spec_str(const uint8_t *data, uint32_t len, uint64_t spec,
                           char *buf, size_t cap) {
+    uint32_t real_len = len & RT_STR_LEN_MASK;
     FormatSpec sp;
     size_t width;
     size_t total;
@@ -4366,20 +4671,20 @@ size_t rt_format_spec_str(const uint8_t *data, uint32_t len, uint64_t spec,
     if (buf == NULL || !rt_fmt_spec_check(spec, FMT_VAL_STR, &sp)) {
         return 0;
     }
-    if (len > 0 && data == NULL) {
+    if (real_len > 0 && data == NULL) {
         return 0;
     }
     width = sp.present ? (size_t)sp.width : 0u;
-    total = (size_t)len > width ? (size_t)len : width;
+    total = (size_t)real_len > width ? (size_t)real_len : width;
     if (total > 65535u || total > cap) {
         return 0;
     }
     if (total == 0u) {
         return 0;
     }
-    if (total <= (size_t)len) {
-        memmove(buf, data, (size_t)len);
-        return (size_t)len;
+    if (total <= (size_t)real_len) {
+        memmove(buf, data, (size_t)real_len);
+        return (size_t)real_len;
     }
     pad = total - (size_t)len;
     align = sp.present ? sp.align : FMT_ALIGN_DEFAULT;
@@ -4522,6 +4827,7 @@ void rt_str_fmt_f64(double v, uint64_t spec, const uint8_t **out_ptr,
 
 void rt_str_fmt_str(const uint8_t *data, uint32_t len, uint64_t spec,
                     const uint8_t **out_ptr, uint32_t *out_len) {
+    uint32_t real_len = len & RT_STR_LEN_MASK;
     FormatSpec sp;
     size_t width;
     size_t total;
@@ -4529,35 +4835,33 @@ void rt_str_fmt_str(const uint8_t *data, uint32_t len, uint64_t spec,
     if (!rt_fmt_spec_check(spec, FMT_VAL_STR, &sp)) {
         rt_trap_detail(RT_TRAP_R0000, "invalid format specifier");
     }
-    if (len > 0 && data == NULL) {
+    if (real_len > 0 && data == NULL) {
         rt_trap_detail(RT_TRAP_R0000, "null string data");
     }
     width = sp.present ? (size_t)sp.width : 0u;
-    total = (size_t)len > width ? (size_t)len : width;
+    total = (size_t)real_len > width ? (size_t)real_len : width;
     if (total > 65535u) {
         rt_trap(RT_TRAP_R0013);
     }
     if (total == 0u) {
         if (out_ptr != NULL) {
-            *out_ptr = NULL;
+            *out_ptr = (const uint8_t *)"";
         }
         if (out_len != NULL) {
             *out_len = 0;
         }
         return;
     }
-    buf = (uint8_t *)rt_slab_alloc(total);
-    if (buf == NULL) {
-        rt_trap(RT_TRAP_R0013);
-    }
-    if (rt_format_spec_str(data, len, spec, (char *)buf, total) != total) {
+    buf = rt_str_alloc(total);
+    if (rt_format_spec_str(data, real_len, spec, (char *)buf, total) != total) {
+        rt_str_release_fast(buf, (uint32_t)total | RT_STR_OWNED_BIT);
         rt_trap(RT_TRAP_R0013);
     }
     if (out_ptr != NULL) {
         *out_ptr = buf;
     }
     if (out_len != NULL) {
-        *out_len = (uint32_t)total;
+        *out_len = (uint32_t)total | RT_STR_OWNED_BIT;
     }
 }
 
@@ -4592,7 +4896,9 @@ void rt_str_from_f64(double v, const uint8_t **out_ptr, uint32_t *out_len) {
 void rt_str_concat(const uint8_t *a_ptr, uint32_t a_len,
                    const uint8_t *b_ptr, uint32_t b_len,
                    const uint8_t **out_ptr, uint32_t *out_len) {
-    uint64_t total = (uint64_t)a_len + (uint64_t)b_len;
+    uint32_t al = a_len & RT_STR_LEN_MASK;
+    uint32_t bl = b_len & RT_STR_LEN_MASK;
+    uint64_t total = (uint64_t)al + (uint64_t)bl;
     uint8_t *buf;
     if (total > 65535u) {
         rt_trap(RT_TRAP_R0013);
@@ -4606,7 +4912,8 @@ void rt_str_concat(const uint8_t *a_ptr, uint32_t a_len,
         }
         return;
     }
-    if (a_len == 0) {
+    if (al == 0) {
+        rt_str_retain_fast(b_ptr, b_len);
         if (out_ptr != NULL) {
             *out_ptr = b_ptr;
         }
@@ -4615,7 +4922,8 @@ void rt_str_concat(const uint8_t *a_ptr, uint32_t a_len,
         }
         return;
     }
-    if (b_len == 0) {
+    if (bl == 0) {
+        rt_str_retain_fast(a_ptr, a_len);
         if (out_ptr != NULL) {
             *out_ptr = a_ptr;
         }
@@ -4624,37 +4932,38 @@ void rt_str_concat(const uint8_t *a_ptr, uint32_t a_len,
         }
         return;
     }
-    buf = (uint8_t *)rt_slab_alloc((size_t)total);
-    if (buf == NULL) {
-        rt_trap(RT_TRAP_R0013);
-    }
-    memcpy(buf, a_ptr, a_len);
-    memcpy(buf + a_len, b_ptr, b_len);
+    buf = rt_str_alloc((size_t)total);
+    memcpy(buf, a_ptr, al);
+    memcpy(buf + al, b_ptr, bl);
     if (out_ptr != NULL) {
         *out_ptr = buf;
     }
     if (out_len != NULL) {
-        *out_len = (uint32_t)total;
+        *out_len = (uint32_t)total | RT_STR_OWNED_BIT;
     }
 }
 
 bool rt_str_eq(const uint8_t *a_ptr, uint32_t a_len,
                const uint8_t *b_ptr, uint32_t b_len) {
-    if (a_len != b_len) {
+    uint32_t al = a_len & RT_STR_LEN_MASK;
+    uint32_t bl = b_len & RT_STR_LEN_MASK;
+    if (al != bl) {
         return false;
     }
-    if (a_len == 0) {
+    if (al == 0) {
         return true;
     }
     if (a_ptr == NULL || b_ptr == NULL) {
         return false;
     }
-    return memcmp(a_ptr, b_ptr, a_len) == 0;
+    return memcmp(a_ptr, b_ptr, al) == 0;
 }
 
 int32_t rt_str_cmp(const uint8_t *a_ptr, uint32_t a_len,
                    const uint8_t *b_ptr, uint32_t b_len) {
-    uint32_t n = a_len < b_len ? a_len : b_len;
+    uint32_t al = a_len & RT_STR_LEN_MASK;
+    uint32_t bl = b_len & RT_STR_LEN_MASK;
+    uint32_t n = al < bl ? al : bl;
     uint32_t i;
     for (i = 0; i < n; i++) {
         uint8_t ac = a_ptr != NULL ? a_ptr[i] : 0u;
@@ -4663,10 +4972,10 @@ int32_t rt_str_cmp(const uint8_t *a_ptr, uint32_t a_len,
             return ac < bc ? -1 : 1;
         }
     }
-    if (a_len < b_len) {
+    if (al < bl) {
         return -1;
     }
-    if (a_len > b_len) {
+    if (al > bl) {
         return 1;
     }
     return 0;
@@ -4738,14 +5047,15 @@ void rt_arg_at(int32_t index, const uint8_t **data, uint32_t *len) {
 
 static bool rt_path_buf(const uint8_t *path, uint32_t path_len, char *dst,
                         size_t cap) {
-    if (path == NULL || (size_t)path_len + 1u > cap) {
+    uint32_t real_len = path_len & RT_STR_LEN_MASK;
+    if (path == NULL || (size_t)real_len + 1u > cap) {
         return false;
     }
-    if (path_len > 0 && memchr(path, 0, path_len) != NULL) {
+    if (real_len > 0 && memchr(path, 0, real_len) != NULL) {
         return false;
     }
-    memcpy(dst, path, (size_t)path_len);
-    dst[path_len] = '\0';
+    memcpy(dst, path, (size_t)real_len);
+    dst[real_len] = '\0';
     return true;
 }
 
@@ -4762,11 +5072,12 @@ bool rt_fs_read_file(const uint8_t *path, uint32_t path_len,
                      const uint8_t **out_data, uint32_t *out_len) {
     char pbuf[4096];
     int fd;
+    RtStrHeader *hdr = NULL;
     uint8_t *buf = NULL;
     size_t len = 0;
     size_t cap = 8192;
     if (out_data != NULL) {
-        *out_data = NULL;
+        *out_data = (const uint8_t *)"";
     }
     if (out_len != NULL) {
         *out_len = 0;
@@ -4778,33 +5089,37 @@ bool rt_fs_read_file(const uint8_t *path, uint32_t path_len,
     if (fd < 0) {
         return false;
     }
-    buf = (uint8_t *)rt_slab_alloc(cap);
-    if (buf == NULL) {
+    hdr = (RtStrHeader *)rt_alloc(sizeof(RtStrHeader) + cap + 1u);
+    if (hdr == NULL) {
         (void)close(fd);
         return false;
     }
+    buf = (uint8_t *)(hdr + 1);
     for (;;) {
         ssize_t n;
         if (len == cap) {
             size_t ncap;
+            RtStrHeader *nhdr;
             uint8_t *tmp;
             if (cap >= (size_t)RT_FS_MAX_FILE) {
                 (void)close(fd);
-                rt_track_free(buf);
+                rt_free(hdr);
                 return false;
             }
             ncap = cap * 2u;
             if (ncap > (size_t)RT_FS_MAX_FILE) {
                 ncap = (size_t)RT_FS_MAX_FILE;
             }
-            tmp = (uint8_t *)rt_slab_alloc(ncap);
-            if (tmp == NULL) {
+            nhdr = (RtStrHeader *)rt_alloc(sizeof(RtStrHeader) + ncap + 1u);
+            if (nhdr == NULL) {
                 (void)close(fd);
-                rt_track_free(buf);
+                rt_free(hdr);
                 return false;
             }
+            tmp = (uint8_t *)(nhdr + 1);
             memcpy(tmp, buf, len);
-            rt_track_free(buf);
+            rt_free(hdr);
+            hdr = nhdr;
             buf = tmp;
             cap = ncap;
         }
@@ -4814,7 +5129,7 @@ bool rt_fs_read_file(const uint8_t *path, uint32_t path_len,
                 continue;
             }
             (void)close(fd);
-            rt_track_free(buf);
+            rt_free(hdr);
             return false;
         }
         if (n == 0) {
@@ -4823,47 +5138,52 @@ bool rt_fs_read_file(const uint8_t *path, uint32_t path_len,
         len += (size_t)n;
         if (len > (size_t)RT_FS_MAX_FILE) {
             (void)close(fd);
-            rt_track_free(buf);
+            rt_free(hdr);
             return false;
         }
     }
     (void)close(fd);
     if (len == 0) {
-        rt_track_free(buf);
+        rt_free(hdr);
         if (out_data != NULL) {
-            *out_data = NULL;
+            *out_data = (const uint8_t *)"";
         }
         if (out_len != NULL) {
             *out_len = 0;
         }
         return true;
     }
+    atomic_init(&hdr->rc, 1u);
+    hdr->pad0 = 0u;
+    hdr->pad1 = 0u;
+    buf[len] = '\0';
     if (out_data != NULL) {
         *out_data = buf;
     }
     if (out_len != NULL) {
-        *out_len = (uint32_t)len;
+        *out_len = (uint32_t)len | RT_STR_OWNED_BIT;
     }
     return true;
 }
 
 bool rt_fs_write_file(const uint8_t *path, uint32_t path_len,
                       const uint8_t *data, uint32_t data_len) {
+    uint32_t real_len = data_len & RT_STR_LEN_MASK;
     char pbuf[4096];
     int fd;
     size_t off = 0;
     if (!rt_path_buf(path, path_len, pbuf, sizeof(pbuf))) {
         return false;
     }
-    if (data_len > 0 && data == NULL) {
+    if (real_len > 0 && data == NULL) {
         return false;
     }
     fd = open(pbuf, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) {
         return false;
     }
-    while (off < (size_t)data_len) {
-        ssize_t n = write(fd, data + off, (size_t)data_len - off);
+    while (off < (size_t)real_len) {
+        ssize_t n = write(fd, data + off, (size_t)real_len - off);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;

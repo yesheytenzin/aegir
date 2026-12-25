@@ -1,0 +1,8 @@
+// bootstrap-expect-error: E0368
+// bootstrap-expect-span: 7:12
+// bootstrap-expect-message: operation requires unchecked
+i32 main() {
+    buf b = buf_new();
+    unchecked "one i64 slot" { buf_reserve(b, 1); slot_store[i64](b, 0, 7); }
+    return slot_load[i32](b, 0);
+}

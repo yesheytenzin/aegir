@@ -250,6 +250,13 @@ BUILTIN_NAMES = set(BUILTIN_SIGS) | set(RAW_BUILTIN_SIGS) | {
     "slice_len",
 }
 
+# These trust the caller about element types and initialized slots, so they are
+# only available inside `unchecked`.
+RAW_SLOT_BUILTINS = {
+    "buf_reserve", "buf_free", "slot_load", "slot_store", "slot_get_opt",
+    "slot_try_push",
+}
+
 INT_TYPES = ("i32", "i64", "u32", "u64")
 SIGNED_TYPES = ("i32", "i64")
 UNSIGNED_TYPES = ("u32", "u64")
@@ -643,7 +650,7 @@ class Lexer:
         self.i += 1
         self.col += 1
         decoded = bytearray()
-        escapes = {ord("n"): 0x0A, ord("t"): 0x09, ord("\\"): 0x5C,
+        escapes = {ord("n"): 0x0A, ord("t"): 0x09, ord("r"): 0x0D, ord("\\"): 0x5C,
                    ord('"'): 0x22, ord("0"): 0x00}
         while True:
             if self.i >= n:
@@ -703,7 +710,7 @@ class Lexer:
                        detail="expression nesting depth exceeded")
         self.i += 2
         self.col += 2
-        escapes = {ord("n"): 0x0A, ord("t"): 0x09, ord("\\"): 0x5C,
+        escapes = {ord("n"): 0x0A, ord("t"): 0x09, ord("r"): 0x0D, ord("\\"): 0x5C,
                    ord('"'): 0x22, ord("0"): 0x00}
         chunk = bytearray()
         total = 0
@@ -918,6 +925,18 @@ class TypeRef:
         self.proj_name = None
 
 
+def view_arg_matches(have, want):
+    """Same reference/slice type, or a mutable view passed as a shared one."""
+    if have == want:
+        return True
+    if not isinstance(have, tuple) or not isinstance(want, tuple):
+        return False
+    if have[0] == "&mut" and want[0] == "&":
+        return have[1] == want[1]
+    return (have[0] == "slice" and want[0] == "slice" and
+            have[1] == want[1] and have[2] and not want[2])
+
+
 def is_ref_type(t):
     return isinstance(t, tuple) and t[0] in ("&", "&mut")
 
@@ -981,7 +1000,10 @@ def is_fn_param_ok(t):
 
 
 def is_capture_ok(t):
-    return is_fn_type(t) or is_copy_value_type(t)
+    # Function values are Send, so a closure cannot carry a buf, which is not.
+    return is_fn_type(t) or (
+        is_copy_value_type(t) and t != "buf" and not is_ref_like_type(t) and
+        not is_ptr_type(t) and not is_array_type(t))
 
 
 def ref_base(t):
@@ -1221,11 +1243,12 @@ class Param:
 
 
 class FieldDecl:
-    __slots__ = ("type_ref", "name_tok")
+    __slots__ = ("type_ref", "name_tok", "is_pub")
 
-    def __init__(self, type_ref, name_tok):
+    def __init__(self, type_ref, name_tok, is_pub=False):
         self.type_ref = type_ref
         self.name_tok = name_tok
+        self.is_pub = is_pub
 
 
 class VariantDecl:
@@ -1238,11 +1261,12 @@ class VariantDecl:
 
 class StructDecl:
     __slots__ = ("name_tok", "fields", "typ", "type_params", "drop_fn",
-                 "repr_c", "is_pub", "module")
+                 "repr_c", "is_pub", "module", "is_sealed")
 
     def __init__(self, name_tok, fields, type_params=None):
         self.name_tok = name_tok
         self.fields = fields
+        self.is_sealed = any(fd.is_pub for fd in fields)
         self.typ = ("struct", name_tok.text)
         self.type_params = type_params if type_params is not None else []
         self.drop_fn = None
@@ -1625,11 +1649,12 @@ class FieldInit:
 
 
 class Expr:
-    __slots__ = ("pos", "typ", "folded_float")
+    __slots__ = ("pos", "typ", "folded_float", "shared_view")
 
     def __init__(self, pos):
         self.pos = pos
         self.typ = None
+        self.shared_view = False  # a mutable view passed as a shared one
         self.folded_float = None
 
 
@@ -2633,13 +2658,16 @@ class Parser:
                 self.error("E0202", detail="expected '}'")
             if len(fields) == 16:
                 self.error("E0205", self.cur, detail="too many struct fields")
+            is_pub = self.cur.is_kw("pub")
+            if is_pub:
+                self.advance()
             tr = self.parse_type()
             ftok = self.cur
             if ftok.kind != "IDENT":
                 self.error("E0202", ftok, detail="expected field name")
             self.advance()
             self.expect_punct(";")
-            fields.append(FieldDecl(tr, ftok))
+            fields.append(FieldDecl(tr, ftok, is_pub))
         if not fields:
             self.error("E0202", detail="expected field declaration")
         self.advance()  # }
@@ -4105,12 +4133,14 @@ class Sema:
         self.loop_labels = []
         self.moved = {}
         self.borrow_s = {}
+        self.shared_view_field = None
         self.borrow_m = {}
         self.marks = []
         self.nll_ctx = None
         self.cur_fn_has_goto = False
         self.nll_collecting_local = False
         self.thread_scopes = []
+        self.scrutinee = None
         self.unchecked_depth = 0
         self.contract_mode = False
         self.contract_ensures = False
@@ -4148,6 +4178,27 @@ class Sema:
         self.ffi_ctx = 0
         self.local_fn_ctx = 0
         self.cur_module = None
+        self.borrow_seq = 0
+        self.carry = []
+        self.active_matches = []
+        self.slot_ref_src = {}
+
+    def struct_is_foreign_sealed(self, sd):
+        """Other modules may read the marked fields of a sealed struct and
+        nothing else."""
+        return sd.is_sealed and sd.module != self.cur_module
+
+    def require_field_access(self, sd, idx, writes, tok):
+        if not self.struct_is_foreign_sealed(sd):
+            return
+        if not sd.fields[idx].is_pub:
+            self.fail_tok(
+                "E0371", tok,
+                detail="field is private to the module that defines its struct")
+        if writes:
+            self.fail_tok(
+                "E0371", tok,
+                detail="a sealed struct can only be modified in its defining module")
 
     def decl_visible(self, decl):
         if decl is None:
@@ -4235,13 +4286,21 @@ class Sema:
             if fn.type_params:
                 sd = self.type_templates.get(name)
                 if (isinstance(sd, StructDecl) and sd.drop_fn is None and
+                        (not sd.is_sealed or sd.module == fn.module) and
                         self.generic_drop_shape_error(fn, sd) is None):
                     sd.drop_fn = fn
                     self.func_templates[fn.name_tok.text] = fn
             else:
                 sd = self.structs.get(name)
-                if sd is not None and sd.drop_fn is None:
+                if (sd is not None and sd.drop_fn is None and
+                        (not sd.is_sealed or sd.module == fn.module)):
                     sd.drop_fn = fn
+
+    def require_own_drop(self, sd, tok):
+        if self.struct_is_foreign_sealed(sd):
+            self.fail_tok(
+                "E0371", tok,
+                detail="a sealed struct gets its destructor from its defining module")
 
     def generic_drop_shape_error(self, fn, sd):
         args = fn.params[0].type_ref.type_args
@@ -4275,6 +4334,7 @@ class Sema:
             self.fail_tok("E0349", tok,
                           detail="drop target must be a struct type")
         self.require_visible_decl(sd, tok)
+        self.require_own_drop(sd, tok)
         bad = self.generic_drop_shape_error(fn, sd)
         if bad is None and sd.drop_fn is not fn:
             bad = (tok, "duplicate drop declaration")
@@ -4360,7 +4420,41 @@ class Sema:
             self.borrow_s[sid] = self.borrow_s.get(sid, 0) + 1
         idx = max(0, min(depth - 1, len(self.lex_scopes) - 1))
         owner = BORROW_OWNER_PENDING if self.nll_collecting_local else None
-        self.lex_scopes[idx].append((sid, is_mut, owner, None))
+        self.lex_scopes[idx].append(
+            (sid, is_mut, owner, None, self.next_borrow_seq()))
+
+    def next_borrow_seq(self):
+        self.borrow_seq += 1
+        return self.borrow_seq - 1
+
+    def borrow_path_ref_base(self, e):
+        """The innermost reference-typed base of a field path, or None when
+        the path stays inside one local variable."""
+        while e is not None:
+            if isinstance(e, Group):
+                e = e.inner
+            elif isinstance(e, Field):
+                e = e.base
+                if is_ref_type(getattr(e, "typ", None)):
+                    return e
+            else:
+                return None
+        return None
+
+    def merge_ref_origins(self, exprs):
+        has = False
+        local = False
+        scope = 0
+        for x in exprs:
+            o = self.expr_ref_origin(x)
+            if o[0]:
+                has = True
+                if o[1]:
+                    local = True
+                    scope = max(scope, o[2])
+        if not has:
+            return (True, True, len(self.scopes))
+        return (True, local, scope)
 
     def expr_ref_origin(self, e):
         if e is None or getattr(e, "typ", None) is None:
@@ -4380,7 +4474,16 @@ class Sema:
             scope = self.slot_ref_scope_get(sym.id)
             return (True, True, scope if scope else cur)
         if isinstance(e, Borrow):
+            # A field reached through a reference lives where that reference
+            # points, not in this function.
+            via = self.borrow_path_ref_base(e.operand)
+            if via is not None:
+                o = self.expr_ref_origin(via)
+                if o[0]:
+                    return o
             return (True, True, cur)
+        if isinstance(e, MethodCall):
+            return self.merge_ref_origins([e.receiver] + e.args)
         if isinstance(e, (Field, Index)):
             base = e.base
             o = self.expr_ref_origin(base)
@@ -4433,19 +4536,10 @@ class Sema:
                 return (True, True, cur)
             return (True, local, scope)
         if isinstance(e, Call):
-            has = False
-            local = False
-            scope = 0
-            for arg in e.args:
-                o = self.expr_ref_origin(arg)
-                if o[0]:
-                    has = True
-                    if o[1]:
-                        local = True
-                        scope = max(scope, o[2])
-            if not has:
-                return (True, True, cur)
-            return (True, local, scope)
+            if e.resolved_name == "slot_load" and is_ref_type(T):
+                # The enclosing `unchecked` block vouches for the buffer.
+                return (True, False, 0)
+            return self.merge_ref_origins(e.args)
         if isinstance(e, MatchExpr):
             has = False
             local = False
@@ -4465,6 +4559,18 @@ class Sema:
             return (True, True, cur)
         return (False, False, 0)
 
+    def in_shared_view(self, e):
+        """True when `e` is on the path the current argument views as shared."""
+        place = self.shared_view_field
+        while place is not None and place is not e:
+            if isinstance(place, Group):
+                place = place.inner
+            elif isinstance(place, Field):
+                place = place.base
+            else:
+                return False
+        return place is not None
+
     def expr_ref_holder_slot(self, e):
         while isinstance(e, Group):
             e = e.inner
@@ -4482,7 +4588,7 @@ class Sema:
             e = e.inner
         if e is None:
             return False
-        if isinstance(e, Call):
+        if isinstance(e, (Call, MethodCall)):
             return True
         if isinstance(e, (Field, Index)):
             return self.expr_place_has_call(e.base)
@@ -4496,8 +4602,8 @@ class Sema:
             root = root.inner
         if root is None or not is_ref_type(getattr(root, "typ", None)) or root.typ[0] != "&mut":
             return
-        if isinstance(root, Borrow):
-            return
+        if isinstance(root, (Borrow, Call, MethodCall)):
+            return  # a new reference; its borrows are tracked by origin
         holder = self.expr_ref_holder_slot(root)
         if holder is not None:
             if self.borrow_s.get(holder.id, 0) > 0 or self.borrow_m.get(holder.id, 0) > 0:
@@ -4507,15 +4613,57 @@ class Sema:
         self.fail_pos("E0402", pos,
                       detail="cannot copy a mutable reference; borrow directly or pass it as a reborrow")
 
+    def stored_reborrow_scope(self, holder):
+        """A stored reborrow can leave the current block through an
+        assignment, so it lasts as long as the holder unless a new local owns
+        it; pinning extends the local case when that local is copied out."""
+        if self.nll_collecting_local:
+            return len(self.scopes)
+        return self.slot_scope_get(holder.id)
+
+    def promote_borrow_place(self, e):
+        """Record that the value of `e` keeps the root of a borrowed place
+        borrowed."""
+        op = e.operand
+        if isinstance(op, Var):
+            if op.sym is not None:
+                self.mark_lexical_borrow(op.sym.id, e.is_mut)
+            return
+        if isinstance(op, SliceExpr) and op.slice_from_array:
+            self.mark_lexical_borrow(op.base_sym.id, e.is_mut)
+            return
+        root = self.expr_ref_holder_slot(op)
+        if root is None:
+            self.promote_stored_refs(self.borrow_path_ref_base(op))
+        elif self.borrow_path_ref_base(op) is not None:
+            self.mark_lexical_borrow_at(root.id, e.is_mut,
+                                        self.stored_reborrow_scope(root))
+        else:
+            self.mark_lexical_borrow(root.id, e.is_mut)
+
+    def promote_call_arg(self, arg):
+        if arg is None or not self.type_contains_ref(getattr(arg, "typ", None)):
+            return
+        root = arg
+        while isinstance(root, Group):
+            root = root.inner
+        if (not isinstance(root, Borrow) and
+                (arg.shared_view or (is_ref_type(root.typ) and
+                                     root.typ[0] == "&mut"))):
+            holder = self.expr_ref_holder_slot(root)
+            if holder is not None:
+                # A `&mut` view passed as shared stays borrowed as shared.
+                self.mark_lexical_borrow_at(holder.id, not arg.shared_view,
+                                            self.stored_reborrow_scope(holder))
+        self.promote_stored_refs(arg)
+
     def promote_stored_refs(self, e):
         if e is None or getattr(e, "typ", None) is None:
             return
         if isinstance(e, Group):
             self.promote_stored_refs(e.inner)
         elif isinstance(e, Borrow):
-            op = e.operand
-            if isinstance(op, Var) and op.sym is not None:
-                self.mark_lexical_borrow(op.sym.id, e.is_mut)
+            self.promote_borrow_place(e)
         elif isinstance(e, StructLit):
             for fi in e.fields:
                 if fi.value is not None and self.type_contains_ref(fi.value.typ):
@@ -4538,18 +4686,11 @@ class Sema:
             if not self.type_contains_ref(e.typ):
                 return
             for arg in e.args:
-                if arg is None or not self.type_contains_ref(getattr(arg, "typ", None)):
-                    continue
-                root = arg
-                while isinstance(root, Group):
-                    root = root.inner
-                if (root is not None and is_ref_type(getattr(root, "typ", None)) and
-                        root.typ[0] == "&mut" and not isinstance(root, Borrow)):
-                    holder = self.expr_ref_holder_slot(root)
-                    if holder is not None:
-                        self.mark_lexical_borrow_at(holder.id, True,
-                                                    self.slot_scope_get(holder.id))
-                self.promote_stored_refs(arg)
+                self.promote_call_arg(arg)
+        elif isinstance(e, MethodCall):
+            if self.type_contains_ref(e.typ):
+                for arg in [e.receiver] + e.args:
+                    self.promote_call_arg(arg)
         elif isinstance(e, MatchExpr):
             if self.type_contains_ref(e.scrutinee.typ):
                 self.promote_stored_refs(e.scrutinee)
@@ -5185,11 +5326,11 @@ class Sema:
             self.borrow_m[sid] = self.borrow_m.get(sid, 0) + 1
         else:
             self.borrow_s[sid] = self.borrow_s.get(sid, 0) + 1
-        self.marks.append((sid, is_mut))
+        self.marks.append((sid, is_mut, self.next_borrow_seq()))
 
     def release_marks(self, n):
         while len(self.marks) > n:
-            sid, is_mut = self.marks.pop()
+            sid, is_mut, _seq = self.marks.pop()
             if is_mut:
                 self.borrow_m[sid] -= 1
             else:
@@ -5201,7 +5342,8 @@ class Sema:
         else:
             self.borrow_s[sid] = self.borrow_s.get(sid, 0) + 1
         owner = BORROW_OWNER_PENDING if self.nll_collecting_local else None
-        self.lex_scopes[-1].append((sid, is_mut, owner, None))
+        self.lex_scopes[-1].append(
+            (sid, is_mut, owner, None, self.next_borrow_seq()))
 
     def nll_current_release_after(self):
         ctx = self.nll_ctx
@@ -5215,23 +5357,23 @@ class Sema:
     def nll_finalize_local_borrows(self, owner_sid, release_after, attach_owner):
         for sc_idx, sc in enumerate(self.lex_scopes):
             is_cur = (sc_idx == len(self.lex_scopes) - 1)
-            for i, (sid, is_mut, owner, rel) in enumerate(sc):
+            for i, (sid, is_mut, owner, rel, seq) in enumerate(sc):
                 if owner == BORROW_OWNER_PENDING:
                     if attach_owner and is_cur:
-                        sc[i] = (sid, is_mut, owner_sid, release_after)
+                        sc[i] = (sid, is_mut, owner_sid, release_after, seq)
                     else:
-                        sc[i] = (sid, is_mut, None, None)
+                        sc[i] = (sid, is_mut, None, None, seq)
 
     def nll_clear_pending_borrows(self):
         for sc in self.lex_scopes:
-            for i, (sid, is_mut, owner, rel) in enumerate(sc):
+            for i, (sid, is_mut, owner, rel, seq) in enumerate(sc):
                 if owner == BORROW_OWNER_PENDING:
-                    sc[i] = (sid, is_mut, None, None)
+                    sc[i] = (sid, is_mut, None, None, seq)
 
     def nll_release_after_stmt(self, stmt_idx):
         cur = self.lex_scopes[-1]
         kept = []
-        for sid, is_mut, owner, rel in cur:
+        for sid, is_mut, owner, rel, seq in cur:
             if (owner is not None and owner != BORROW_OWNER_PENDING and
                     rel is not None and stmt_idx >= rel):
                 if is_mut:
@@ -5239,14 +5381,40 @@ class Sema:
                 else:
                     self.borrow_s[sid] -= 1
             else:
-                kept.append((sid, is_mut, owner, rel))
+                kept.append((sid, is_mut, owner, rel, seq))
         self.lex_scopes[-1] = kept
 
     def nll_pin_borrow_owner(self, owner_sid):
-        for sc in self.lex_scopes:
-            for i, (sid, is_mut, owner, rel) in enumerate(sc):
-                if owner == owner_sid:
-                    sc[i] = (sid, is_mut, owner, None)
+        """The value held by `owner_sid` is copied into a longer-lived place,
+        so its borrows no longer end with the last use of that variable."""
+        while owner_sid in self.slot_ref_src:
+            owner_sid = self.slot_ref_src[owner_sid]
+
+        def scope_of(sid, depth):
+            typ = self.slot_types.get(sid)
+            if typ is not None and is_ref_like_type(typ):
+                return min(depth, self.slot_scope_get(sid) - 1)
+            return depth
+
+        for am in reversed(self.active_matches):
+            if am["sid"] == owner_sid:
+                self.nll_pin_rhs_borrow_owners(am["scrut"])
+                # Borrows of a temporary scrutinee outlive the match now.
+                for sid, is_mut, seq in am["held"]:
+                    self.lex_scopes[scope_of(sid, am["depth"])].append(
+                        (sid, is_mut, None, None, seq))
+                am["held"] = []
+                break
+        for depth, sc in enumerate(self.lex_scopes):
+            kept = []
+            for sid, is_mut, owner, rel, seq in sc:
+                if owner != owner_sid:
+                    kept.append((sid, is_mut, owner, rel, seq))
+                    continue
+                to = scope_of(sid, depth)
+                (kept if to == depth else self.lex_scopes[to]).append(
+                    (sid, is_mut, owner, None, seq))
+            sc[:] = kept
 
     def nll_pin_rhs_borrow_owners(self, e):
         if e is None or getattr(e, "typ", None) is None:
@@ -5257,6 +5425,12 @@ class Sema:
             if (not getattr(e, "is_global", False) and
                     e.sym is not None and self.type_contains_ref(e.typ)):
                 self.nll_pin_borrow_owner(e.sym.id)
+        elif isinstance(e, Borrow):
+            self.nll_pin_rhs_borrow_owners(self.borrow_path_ref_base(e.operand))
+        elif isinstance(e, MethodCall):
+            if self.type_contains_ref(e.typ):
+                for arg in [e.receiver] + e.args:
+                    self.nll_pin_rhs_borrow_owners(arg)
         elif isinstance(e, (Field, Index, SliceExpr)):
             if self.type_contains_ref(e.typ):
                 self.nll_pin_rhs_borrow_owners(e.base)
@@ -5302,7 +5476,7 @@ class Sema:
         self.lex_scopes.append([])
 
     def pop_scope(self):
-        for sid, is_mut, _owner, _rel in self.lex_scopes.pop():
+        for sid, is_mut, _owner, _rel, _seq in self.lex_scopes.pop():
             if is_mut:
                 self.borrow_m[sid] -= 1
             else:
@@ -5871,6 +6045,40 @@ class Sema:
     def is_share_ty(self, t):
         return self._effective_marker(t, True, 0, set())
 
+    def _marker_hidden_buf(self, sd, fd):
+        """The module that defines a sealed struct may promise Send/Share for
+        a buffer it keeps private, because no other code can reach it."""
+        tr = fd.type_ref
+        return (sd.is_sealed and not fd.is_pub and
+                sd.module == self.cur_module and not tr.is_builtin and
+                not (tr.is_ref or tr.is_slice or tr.is_ptr or tr.array_len or
+                     tr.is_fn) and tr.name == "buf")
+
+    def _marker_generic_state(self, name, want_share):
+        """What the marker implementations of a generic type say about all of
+        its instances: -1 opted out, 1 opted in when every type argument
+        qualifies, 0 nothing."""
+        state = 0
+        for impl in self.impls:
+            mark = impl.trait_tok.text if not impl.is_inherent else None
+            if mark not in ("Send", "Share") or impl.target.name != name:
+                continue
+            if impl.is_negative:
+                if mark == "Send" or want_share:
+                    return -1
+                continue
+            if want_share and mark != "Share":
+                continue
+            args = impl.target.type_args
+            plain = all(
+                not (a.is_builtin or a.is_ref or a.is_slice or a.is_ptr or
+                     a.array_len or a.is_fn or a.type_args) and
+                self.generic_param_index(impl.type_params, a.name) >= 0
+                for a in args)
+            if args and plain and len({a.name for a in args}) == len(args):
+                state = 1
+        return state
+
     def _marker_scan_typeref(self, tr, env, impl, depth=0):
         if depth > 48:
             return False
@@ -5912,12 +6120,22 @@ class Sema:
                 cty, impl.trait_tok.text == "Share", 0)
             if neg:
                 return False
+        if depth > 0 and tr.type_args:
+            state = self._marker_generic_state(
+                nm, impl.trait_tok.text == "Share")
+            if state < 0:
+                return False
+            if state > 0:
+                return all(self._marker_scan_typeref(a, env, impl, depth + 1)
+                           for a in tr.type_args)
         next_env = dict(env)
         for i, gp in enumerate(decl.type_params):
             if i < len(tr.type_args):
                 next_env[gp.name] = tr.type_args[i]
         if hasattr(decl, "fields"):
             for fd in decl.fields:
+                if depth == 0 and self._marker_hidden_buf(decl, fd):
+                    continue
                 if not self._marker_scan_typeref(fd.type_ref, next_env, impl,
                                                  depth + 1):
                     return False
@@ -6364,8 +6582,10 @@ class Sema:
                 self.fail_tok("E0421", tok,
                               detail="wrong number of trait arguments")
             return False
-        if trait_name in ("Send", "Share") and getattr(td, "index", 0) == -1:
-            marker_ok = (self.is_share_ty(ty) if trait_name == "Share"
+        if (trait_name in ("Send", "Share", "Copy") and
+                getattr(td, "index", 0) == -1):
+            marker_ok = (is_copy_value_type(ty) if trait_name == "Copy"
+                         else self.is_share_ty(ty) if trait_name == "Share"
                          else self.is_send_ty(ty))
             if not marker_ok and emit:
                 self.fail_tok("E0363", tok,
@@ -6582,6 +6802,33 @@ class Sema:
         return all(self.typeref_shape_equal(x, y)
                    for x, y in zip(a.type_args, b.type_args))
 
+    @staticmethod
+    def method_takes_self_ref(tm):
+        """True when a trait method takes its receiver as `&Self`."""
+        if not tm.params:
+            return False
+        tr = tm.params[0].type_ref
+        return tr.is_ref and not tr.is_builtin and tr.name == "Self"
+
+    @staticmethod
+    def typeref_rewrap(tr, out):
+        """Put the `&`, `[]`, `*` or `[N]` written around a type parameter
+        back around the type that replaced it."""
+        if (out is None or
+                not (tr.is_ref or tr.is_slice or tr.is_ptr or tr.array_len)):
+            return out
+        if (out.is_ref or out.is_slice or out.is_ptr or out.array_len or
+                out.is_fn):
+            return None
+        out = copy.copy(out)
+        out.is_ref = tr.is_ref
+        out.ref_mut = tr.ref_mut
+        out.is_slice = tr.is_slice
+        out.is_ptr = tr.is_ptr
+        out.ptr_mut = tr.ptr_mut
+        out.array_len = tr.array_len
+        return out
+
     def subst_impl_typeref(self, impl, tr, trait_params, depth=0):
         if depth > 32:
             return None
@@ -6625,8 +6872,9 @@ class Sema:
             return out
         if not tr.is_builtin:
             if tr.name == "Self" and not tr.type_args:
-                return self.subst_impl_typeref(impl, impl.target, None,
-                                               depth + 1)
+                return self.typeref_rewrap(
+                    tr, self.subst_impl_typeref(impl, impl.target, None,
+                                                depth + 1))
             if trait_params is not None:
                 for i, gp in enumerate(trait_params):
                     if gp.name == tr.name:
@@ -6637,7 +6885,7 @@ class Sema:
                         if base is None:
                             return None
                         if not tr.type_args:
-                            return base
+                            return self.typeref_rewrap(tr, base)
                         if (base.is_builtin or base.is_projection or
                                 base.type_args):
                             return None
@@ -7205,6 +7453,7 @@ class Sema:
         if not m.params:
             self.fail_tok("E0424" if inherent else "E0365", m.name_tok,
                           detail="impl methods require a leading receiver parameter")
+        by_ref = False
         if not inherent:
             td = impl.resolved_trait
             tm = (self.trait_method_lookup(td, m.name_tok.text)
@@ -7212,14 +7461,22 @@ class Sema:
             if tm is not None and tm.params:
                 p0tr = tm.params[0].type_ref
                 trait_self = (not p0tr.is_builtin and p0tr.name == "Self" and
-                              not p0tr.is_ref and not p0tr.array_len and
+                              not (p0tr.is_ref and p0tr.ref_mut) and
+                              not p0tr.array_len and
                               not p0tr.type_args and not p0tr.is_projection)
                 if not trait_self:
                     return
+                by_ref = p0tr.is_ref
         sub = self.subst_impl_typeref(impl, m.params[0].type_ref, None)
         if sub is None:
             self.fail_tok("E0420", m.params[0].type_ref.start_tok,
                           detail="unknown associated type")
+        if by_ref:
+            if not sub.is_ref or sub.ref_mut:
+                self.fail_tok("E0365", m.name_tok,
+                              detail="impl method receiver does not match target")
+            sub = copy.copy(sub)
+            sub.is_ref = False
         impl_map = {gp.name: i for i, gp in enumerate(impl.type_params)}
         self_pat = self.build_tpat(impl.target, False, None, impl_map, False)
         p0_pat = self.build_tpat(sub, False, None, impl_map, False)
@@ -7234,7 +7491,7 @@ class Sema:
         self.traits = {}
         for i, td in enumerate(program.traits):
             nm = td.name_tok.text
-            if nm in ("Thread", "buf", "Send", "Share"):
+            if nm in ("Thread", "buf", "Send", "Share", "Copy"):
                 self.fail_tok("E0302", td.name_tok)
             if nm in self.traits:
                 self.fail_tok("E0302", td.name_tok)
@@ -7251,7 +7508,7 @@ class Sema:
                     other_tok if other_tok.offset > td.name_tok.offset
                     else td.name_tok)
             self.traits[nm] = td
-        for bnm in ("Send", "Share"):
+        for bnm in ("Send", "Share", "Copy"):
             btok = Token("IDENT", bnm, bnm, 0, 0, 0)
             btd = TraitDecl(btok,
                             [("Send", btok, [])] if bnm == "Share" else [],
@@ -7336,10 +7593,12 @@ class Sema:
                     seen_params.add(p.name_tok.text)
                 if not td.type_params:
                     p0 = m.params[0].type_ref
-                    if (p0.is_builtin or p0.name != "Self" or p0.is_ref or
-                            p0.array_len or p0.type_args or p0.is_projection):
+                    if (p0.is_builtin or p0.name != "Self" or
+                            (p0.is_ref and p0.ref_mut) or p0.is_slice or
+                            p0.is_ptr or p0.array_len or p0.type_args or
+                            p0.is_projection):
                         self.fail_tok("E0362", p0.start_tok,
-                                      detail="trait method first parameter must have type Self")
+                                      detail="trait method first parameter must have type Self or &Self")
             self.cur_trait = None
         # Impl declarations.
         for impl in program.impls:
@@ -7369,6 +7628,10 @@ class Sema:
             is_marker_impl = (not impl.is_inherent and
                               impl.trait_tok.text in ("Send", "Share") and
                               getattr(td, "index", 0) == -1)
+            if td is not None and td is self.traits["Copy"]:
+                self.fail_tok(
+                    "E0366", impl.trait_tok,
+                    detail="Copy is decided by the type and cannot be implemented")
             if impl.is_negative and not is_marker_impl:
                 self.fail_tok(
                     "E0366", impl.trait_tok,
@@ -7626,6 +7889,7 @@ class Sema:
         return None
 
     def synth_method_call(self, e):
+        mark_n = len(self.marks)
         r = self.synth(e.receiver)
         if r[0] != "real":
             self.fail_tok("E0365", e.method_tok,
@@ -7664,7 +7928,12 @@ class Sema:
                 if tm is None:
                     continue
                 bindings = {}
-                if not self.match_impl_target(impl, recv_ty, bindings):
+                target = recv_ty
+                if self.method_takes_self_ref(tm):
+                    if not is_ref_type(recv_ty) or recv_ty[0] != "&":
+                        continue
+                    target = recv_ty[1]
+                if not self.match_impl_target(impl, target, bindings):
                     continue
                 nstructural += 1
                 if not self.impl_bounds_hold(impl, bindings, e.method_tok,
@@ -7688,6 +7957,9 @@ class Sema:
             self.fail_tok("E0364", e.method_tok,
                           detail="ambiguous trait method dispatch")
         impl, tm, im, bindings = matches[0]
+        self_ty = (recv_ty[1]
+                   if tm is not None and self.method_takes_self_ref(tm)
+                   else recv_ty)
         sel_type_params = (im.type_params if tm is None else tm.type_params)
         if len(e.type_args) != len(sel_type_params):
             self.fail_tok("E0342", e.method_tok,
@@ -7722,7 +7994,7 @@ class Sema:
                 self.pop_bind()
             if impl.type_params:
                 self.pop_bind()
-        inst = self.instantiate_impl_method(impl, im, recv_ty, bindings,
+        inst = self.instantiate_impl_method(impl, im, self_ty, bindings,
                                             method_args)
         if len(inst.params) != len(e.args) + 1:
             self.fail_tok("E0305", e.method_tok)
@@ -7734,14 +8006,14 @@ class Sema:
             recv = recv.inner
         if is_move_type(recv_ty) and isinstance(recv, Field):
             self.consume_field_value(recv)
-        mark_n = len(self.marks)
         for arg, p in zip(e.args, inst.params[1:]):
             ptype = p.resolved_type
-            if is_ref_type(ptype):
+            if is_ref_like_type(ptype):
                 self.check_ref_argument(arg, ptype)
             else:
                 self.check(arg, ptype, "E0306")
-        if not is_ref_type(inst.resolved_ret):
+        if not (is_ref_like_type(inst.resolved_ret) or
+                self.type_contains_ref(inst.resolved_ret)):
             self.release_marks(mark_n)
         e.resolved_name = inst.name_tok.text
         e.typ = inst.resolved_ret
@@ -7758,7 +8030,8 @@ class Sema:
         for kind, decl in program.items:
             if kind != "struct" and kind != "enum":
                 continue
-            if decl.name_tok.text in ("Thread", "buf", "Send", "Share"):
+            if decl.name_tok.text in ("Thread", "buf", "Send", "Share",
+                                      "Copy"):
                 self.fail_tok("E0302", decl.name_tok)
             if decl.name_tok.text in seen_type_names:
                 self.fail_tok("E0302", decl.name_tok)
@@ -7903,6 +8176,8 @@ class Sema:
             if sd is None or sd.type_params:
                 self.fail_tok("E0349", fn.drop_type_tok,
                               detail="drop target must be a non-generic struct")
+            self.cur_module = fn.module
+            self.require_own_drop(sd, fn.drop_type_tok)
             if sd.drop_fn is not fn:
                 self.fail_tok("E0349", fn.drop_type_tok,
                               detail="duplicate drop declaration")
@@ -8657,6 +8932,10 @@ class Sema:
         self.ref_external = {}
         self.slot_scopes = {}
         self.slot_ref_scopes = {}
+        self.slot_ref_src = {}
+        self.slot_types = {}
+        self.active_matches = []
+        self.carry = []
         self.moved = {}
         self.borrow_s = {}
         self.borrow_m = {}
@@ -8684,6 +8963,7 @@ class Sema:
             self.scopes[0][p.name_tok.text] = p.sym
             self.slot_scopes[p.sym.id] = len(self.scopes)
             self.slot_ref_scopes[p.sym.id] = len(self.scopes)
+            self.slot_types[p.sym.id] = p.sym.typ
             if (is_ref_like_type(getattr(p, "resolved_type", None)) or
                     self.type_contains_ref(getattr(p, "resolved_type", None))):
                 self.ref_external[p.sym.id] = True
@@ -8702,6 +8982,11 @@ class Sema:
         if fn.resolved_ret != "void":
             if not guarantees_return(fn.body):
                 self.fail_tok("E0312", fn.body.close_tok)
+
+    def carry_enter(self):
+        """Code from here on may run again: remember which variables live
+        outside it and which borrows began before it."""
+        self.carry.append((Symbol.next_id, self.borrow_seq))
 
     def push_loop_label(self, stmt):
         lbl = stmt.label_tok
@@ -8746,10 +9031,12 @@ class Sema:
     def check_block(self, block):
         self.push_scope()
         goto_mark = len(self.goto_limits)
+        carry_mark = len(self.carry)
         try:
             self.check_block_items(block)
         finally:
             del self.goto_limits[goto_mark:]
+            del self.carry[carry_mark:]
             self.pop_scope()
 
     def check_block_item(self, item):
@@ -8787,6 +9074,7 @@ class Sema:
                 self.check_contract_clause(None, cl, False, False)
             pre = self.snap()
             self.loop_limits.append(Symbol.next_id)
+            self.carry_enter()
             mark_n = len(self.marks)
             self.check(item.cond, "bool", "E0307")
             self.release_marks(mark_n)
@@ -8794,6 +9082,7 @@ class Sema:
             self.check_stmt(item.body)
             self.loop_depth -= 1
             self.loop_limits.pop()
+            self.carry.pop()
             self.loop_labels.pop()
             self.moved = dict(pre)
         elif isinstance(item, ForStmt):
@@ -8803,6 +9092,7 @@ class Sema:
             pre = self.snap()
             self.push_scope()
             self.loop_limits.append(Symbol.next_id)
+            self.carry_enter()
             init_mark = len(self.marks)
             if item.init is not None:
                 saved_ctx = self.nll_ctx
@@ -8812,6 +9102,9 @@ class Sema:
                 finally:
                     self.nll_ctx = saved_ctx
             self.release_marks(init_mark)
+            # The initializer runs once; its variables live across rounds.
+            self.carry.pop()
+            self.carry_enter()
             for cl in item.clauses:
                 self.check_contract_clause(None, cl, False, False)
             mark_n = len(self.marks)
@@ -8823,6 +9116,7 @@ class Sema:
                 self.check_stmt(item.step)
             self.loop_depth -= 1
             self.loop_limits.pop()
+            self.carry.pop()
             self.pop_scope()
             self.loop_labels.pop()
             self.moved = dict(pre)
@@ -8832,10 +9126,12 @@ class Sema:
                 self.goto_limits.append(Symbol.next_id)
             pre = self.snap()
             self.loop_limits.append(Symbol.next_id)
+            self.carry_enter()
             self.loop_depth += 1
             self.check_stmt(item.body)
             self.loop_depth -= 1
             self.loop_limits.pop()
+            self.carry.pop()
             self.loop_labels.pop()
             self.moved = dict(pre)
         elif isinstance(item, DoWhileStmt):
@@ -8844,6 +9140,7 @@ class Sema:
                 self.goto_limits.append(Symbol.next_id)
             pre = self.snap()
             self.loop_limits.append(Symbol.next_id)
+            self.carry_enter()
             self.loop_depth += 1
             self.check_stmt(item.body)
             self.loop_depth -= 1
@@ -8851,6 +9148,7 @@ class Sema:
             self.check(item.cond, "bool", "E0307")
             self.release_marks(mark_n)
             self.loop_limits.pop()
+            self.carry.pop()
             self.loop_labels.pop()
             self.moved = dict(pre)
         elif isinstance(item, ThrowStmt):
@@ -8929,6 +9227,8 @@ class Sema:
                                  not self.expr_place_has_call(root) and
                                  (isinstance(root, (Var, Field, Index)) or
                                   (isinstance(root, Unary) and root.op == "*")))
+                        if isinstance(root, (Borrow, Call, MethodCall)):
+                            place = True
                         ok = (place and not getattr(root, "is_global", False) and
                               is_ref_type(getattr(root, "typ", None)) and
                               origin[0] and not origin[1])
@@ -9019,6 +9319,7 @@ class Sema:
         elif isinstance(item, LabeledStmt):
             if item.backward_target:
                 self.goto_limits.append(Symbol.next_id)
+                self.carry_enter()
             self.check_stmt(item.body)
         elif isinstance(item, GotoStmt):
             if self.defer_cutoffs:
@@ -9083,10 +9384,12 @@ class Sema:
             self.fail_tok("E0204", stmt.type_ref.start_tok)
         else:
             goto_mark = len(self.goto_limits)
+            carry_mark = len(self.carry)
             try:
                 self.check_block_item(stmt)
             finally:
                 del self.goto_limits[goto_mark:]
+                del self.carry[carry_mark:]
 
     def check_local_decl(self, decl):
         self.local_fn_ctx += 1
@@ -9111,14 +9414,17 @@ class Sema:
                     root = root.inner
                 if isinstance(root, Borrow):
                     op = root.operand
-                    if not isinstance(op, Var):
+                    origin = self.expr_ref_origin(root)
+                    if not isinstance(op, (Var, Field)):
                         self.fail_pos("E0408", decl.init.pos,
                                       detail="reference initializer has no valid target")
                     if getattr(op, "is_global", False):
                         self.fail_pos("E0408", decl.init.pos,
                                       detail="reference local cannot borrow a global variable")
-                    self.mark_lexical_borrow(op.sym.id, root.is_mut)
-                    external = False
+                    self.promote_borrow_place(root)
+                    external = not origin[1]
+                    if origin[1]:
+                        local_ref_scope = origin[2]
                 elif T[0] == "&mut":
                     self.fail_pos("E0402", decl.init.pos,
                                   detail="cannot copy a mutable reference; borrow directly or pass it as a reborrow")
@@ -9196,6 +9502,7 @@ class Sema:
         self.borrow_s[sym.id] = 0
         self.borrow_m[sym.id] = 0
         self.slot_scopes[sym.id] = len(self.scopes)
+        self.slot_types[sym.id] = T
         self.slot_ref_scopes[sym.id] = local_ref_scope
         if has_ref:
             self.ref_external[sym.id] = external
@@ -9244,6 +9551,33 @@ class Sema:
             return
         self.check(rhs, target_type, "E0311")
 
+    def ref_slot_takes_local(self, sid, scope):
+        """A variable that may hold a reference to local storage of scope
+        `scope`. It keeps the mark when it is assigned again, because the
+        assignment may not run on every path."""
+        self.ref_external[sid] = False
+        if self.slot_ref_scopes.get(sid, 0) < scope:
+            self.slot_ref_scopes[sid] = scope
+
+    def check_carried_borrow(self, target, rhs):
+        """The next round of a loop starts with the values the last one left
+        behind, but the checker reads the body once. A variable declared
+        outside the loop therefore cannot take a reference whose borrow began
+        inside it."""
+        if not self.carry:
+            return
+        outer, first = self.carry[-1]
+        holder = self.expr_ref_holder_slot(target)
+        if holder is None or holder.id >= outer:
+            return
+        for sc in self.lex_scopes:
+            for sid, _is_mut, _owner, rel, seq in sc:
+                if (seq >= first and rel is None and isinstance(sid, int) and
+                        sid < outer):
+                    self.fail_pos(
+                        "E0408", rhs.pos,
+                        detail="a reference taken inside a loop cannot be kept for its next round")
+
     def check_ref_assignment_storage(self, target, target_type, rhs):
         if rhs is None:
             return
@@ -9259,6 +9593,7 @@ class Sema:
                 self.consume_mut_ref_value(rhs, rhs.pos)
         finally:
             self.nll_collecting_local = prev_collect
+        self.check_carried_borrow(target, rhs)
         origin = self.expr_ref_origin(rhs)
         if origin[0] and origin[1]:
             if isinstance(target, Var):
@@ -9270,7 +9605,7 @@ class Sema:
                 if self.slot_scope_get(sym.id) < origin[2]:
                     self.fail_pos("E0408", rhs.pos,
                                   detail="reference may outlive its target")
-                self.ref_external[sym.id] = False
+                self.ref_slot_takes_local(sym.id, origin[2])
                 return
             if isinstance(target, Field):
                 base = target.base
@@ -9284,7 +9619,7 @@ class Sema:
                 if self.slot_scope_get(base.sym.id) < origin[2]:
                     self.fail_pos("E0408", rhs.pos,
                                   detail="reference may outlive its target")
-                self.ref_external[base.sym.id] = False
+                self.ref_slot_takes_local(base.sym.id, origin[2])
                 return
             if isinstance(target, Index):
                 base = target.base
@@ -9298,17 +9633,13 @@ class Sema:
                 if self.slot_scope_get(base.sym.id) < origin[2]:
                     self.fail_pos("E0408", rhs.pos,
                                   detail="reference may outlive its target")
-                self.ref_external[base.sym.id] = False
+                self.ref_slot_takes_local(base.sym.id, origin[2])
                 return
             self.fail_pos(
                 "E0408", rhs.pos,
                 detail="cannot store a reference to local storage through a reference")
         if origin[0]:
             if isinstance(target, Var):
-                sym = target.sym
-                if (sym is not None and not target.is_global and
-                        not is_ref_type(target_type)):
-                    self.ref_external[sym.id] = True
                 return
             if isinstance(target, Field):
                 base = target.base
@@ -9333,9 +9664,6 @@ class Sema:
             self.fail_pos(
                 "E0408", rhs.pos,
                 detail="cannot store a reference value through a reference")
-        if (isinstance(target, Var) and target.sym is not None and
-                not target.is_global and not is_ref_type(target_type)):
-            self.ref_external[target.sym.id] = True
 
     def check_assign(self, stmt):
         target = stmt.target
@@ -9444,6 +9772,8 @@ class Sema:
                                 break
                         if idx is None:
                             self.fail_tok("E0320", target.field_tok)
+                        self.require_field_access(sd, idx, True,
+                                                  target.field_tok)
                         ftype = sd.fields[idx].type_ref.resolved
                         self.check_assign_rhs(target, ftype, rhs, stmt)
                         target.sym = None
@@ -9481,6 +9811,7 @@ class Sema:
                     break
             if idx is None:
                 self.fail_tok("E0320", target.field_tok)
+            self.require_field_access(sd, idx, True, target.field_tok)
             ftype = sd.fields[idx].type_ref.resolved
             self.check_assign_rhs(target, ftype, rhs, stmt)
             target.sym = root
@@ -9683,7 +10014,58 @@ class Sema:
                 for ptr in payloads.get(arm.pattern.variant_tok.text, ()))
             for arm in arms)
 
+    def match_peeks_through_ref(self, scrut, scrut_ty, arms):
+        """Reading an enum through a reference copies it, so a match may do
+        that as long as no arm would take a non-Copy payload away from the
+        owner."""
+        if not is_enum_type(scrut_ty):
+            return False
+        while isinstance(scrut, Group):
+            scrut = scrut.inner
+        if not ((isinstance(scrut, Unary) and scrut.op == "*" and
+                 is_ref_type(getattr(scrut.operand, "typ", None))) or
+                (isinstance(scrut, Field) and
+                 self.borrow_path_ref_base(scrut) is not None)):
+            return False
+        payloads = {vd.name_tok.text: vd.payload
+                    for vd in self.enums[scrut_ty[1]].variants}
+        for arm in arms:
+            if arm.pattern.kind != "enum" or not arm.pattern.bind_toks:
+                continue
+            for ptr in payloads.get(arm.pattern.variant_tok.text, ()):
+                if (not is_copy_value_type(ptr.resolved) or
+                        self.type_contains_mut_ref(ptr.resolved)):
+                    return False
+        return True
+
+    def suspend_borrows(self, entries):
+        """Lift borrows while an arm that binds no reference runs: nothing in
+        it can reach the scrutinee any more."""
+        for sid, is_mut, _seq in entries:
+            (self.borrow_m if is_mut else self.borrow_s)[sid] -= 1
+
+    def resume_borrows(self, entries):
+        for sid, is_mut, _seq in entries:
+            (self.borrow_m if is_mut else self.borrow_s)[sid] += 1
+
     def check_match(self, node, scrut, arms, kw_tok, is_expr, want):
+        """Check a match; the borrows of a temporary scrutinee last as long as
+        its arms (statement) or its value (expression)."""
+        active = {"sid": None, "scrut": scrut, "held": [],
+                  "depth": len(self.lex_scopes) - 1}
+        try:
+            return self.check_match_inner(node, scrut, arms, kw_tok, is_expr,
+                                          want, active)
+        finally:
+            if active in self.active_matches:
+                self.active_matches.remove(active)
+            self.suspend_borrows(active["held"])
+            active["held"] = []
+
+    def check_match_inner(self, node, scrut, arms, kw_tok, is_expr, want,
+                          active):
+        scrut_mark = len(self.marks)
+        owned = False
         if is_expr and want == "void":
             self.fail_tok("E0356", kw_tok,
                           detail="match expression cannot have type void")
@@ -9710,7 +10092,14 @@ class Sema:
                 local_sym = sym
                 self.borrow_s[sym.id] = self.borrow_s.get(sym.id, 0) + 1
         if scrut_ty is None:
+            # The match, not the dereference, decides whether `*r` is a move.
+            outer = self.scrutinee
+            self.scrutinee = scrut
+            while isinstance(self.scrutinee, Group):
+                self.scrutinee = self.scrutinee.inner
+            deref = self.scrutinee
             r = self.synth(scrut)
+            self.scrutinee = outer
             if r[0] in ("lit", "untyped"):
                 self.check(scrut, "i32", "E0326")
                 scrut_ty = "i32"
@@ -9720,7 +10109,13 @@ class Sema:
                     detail="match scrutinee must be an enum, bool, or integer")
             else:
                 scrut_ty = r[1]
-                self.consume_expr_value(scrut)
+                peek = self.match_peeks_through_ref(scrut, scrut_ty, arms)
+                owned = not peek
+                if not peek:
+                    if (isinstance(deref, Unary) and deref.op == "*" and
+                            is_move_type(scrut_ty)):
+                        self.fail_tok("E0407", deref.tok)
+                    self.consume_expr_value(scrut)
                 inner = scrut
                 while isinstance(inner, Group):
                     inner = inner.inner
@@ -9730,8 +10125,21 @@ class Sema:
                                   detail="cannot move out of a global variable")
             if not self.is_match_scrut_type(scrut_ty):
                 self.fail_pos("E0326", scrut.pos)
-            if self.type_needs_drop(scrut_ty):
+            if owned and self.type_needs_drop(scrut_ty):
                 node.owned_sym = Symbol("", scrut_ty)
+            if not self.type_contains_ref(scrut_ty):
+                self.release_marks(scrut_mark)
+        scrut_sid = (local_sym if local_sym is not None else
+                     node.owned_sym if node.owned_sym is not None else
+                     Symbol("", scrut_ty)).id
+        scrut_borrows = self.marks[scrut_mark:] if local_sym is None else []
+        if local_sym is None and not is_expr:
+            # The arms read a temporary scrutinee, so what it borrows stays
+            # borrowed until the match ends.
+            active["sid"] = scrut_sid
+            active["held"] = scrut_borrows
+            del self.marks[scrut_mark:]
+            self.active_matches.append(active)
         if self.type_contains_ref(scrut_ty):
             if local_sym is not None:
                 local = not self.ref_external.get(local_sym.id, False)
@@ -9768,6 +10176,7 @@ class Sema:
         accum = dict(pre)
         rty = want if is_expr else None
         deferred = []
+        stash = []
         for arm in arms:
             self.restore(pre)
             pat = arm.pattern
@@ -9824,7 +10233,8 @@ class Sema:
                 if len(pat.bind_toks) != len(vd.payload):
                     self.fail_tok("E0326", pat.variant_tok)
                 for bi, btok in enumerate(pat.bind_toks):
-                    if self.type_contains_mut_ref(vd.payload[bi].resolved):
+                    if (not owned and
+                            self.type_contains_mut_ref(vd.payload[bi].resolved)):
                         self.fail_tok(
                             "E0402", btok,
                             detail="cannot bind a mutable reference through a shared match scrutinee")
@@ -9832,6 +10242,7 @@ class Sema:
                     cov["seen"][vi] = True
             self.push_scope()
             mark_n = len(self.marks)
+            binds_ref = False
             if pat.kind == "enum":
                 vd = cov["ed"].variants[pat.variant_index]
                 for bi, btok in enumerate(pat.bind_toks):
@@ -9843,11 +10254,14 @@ class Sema:
                     self.borrow_s[bsym.id] = 0
                     self.borrow_m[bsym.id] = 0
                     self.slot_scopes[bsym.id] = len(self.scopes)
+                    self.slot_types[bsym.id] = btyp
                     local = (not scr_orig[0]) or scr_orig[1]
                     rs = scr_orig[2] if local and scr_orig[2] else len(self.scopes)
                     self.slot_ref_scopes[bsym.id] = rs
                     if self.type_contains_ref(btyp):
                         self.ref_external[bsym.id] = not local
+                        self.slot_ref_src[bsym.id] = scrut_sid
+                        binds_ref = True
                     self.scopes[-1][btok.text] = bsym
                     pat.bind_syms.append(bsym)
             if arm.guard is not None:
@@ -9860,6 +10274,9 @@ class Sema:
                 for k in pre:
                     pre[k] |= self.moved.get(k, 0)
                 self.release_marks(mark_n)
+            lifted = [] if binds_ref else list(
+                scrut_borrows if is_expr else active["held"])
+            self.suspend_borrows(lifted)
             if is_expr:
                 if rty is not None:
                     self.check(arm.value, rty, "E0356")
@@ -9878,10 +10295,23 @@ class Sema:
                         deferred.append((arm, "float"))
             else:
                 self.check_stmt(arm.body)
+            self.resume_borrows(lifted)
+            if (is_expr and
+                    self.type_contains_ref(getattr(arm.value, "typ", None))):
+                # The arms are alternatives, so they do not conflict with each
+                # other, but the borrows of an arm that yields a reference
+                # last while the match result is in use.
+                stash.extend(self.marks[mark_n:])
             self.release_marks(mark_n)
             self.pop_scope()
             for k in pre:
                 accum[k] = accum[k] | self.moved.get(k, pre[k])
+        if is_expr:
+            if self.type_contains_ref(rty):
+                for sid, is_mut, _seq in stash:
+                    self.mark_borrow(sid, is_mut)
+            else:
+                self.release_marks(scrut_mark)
         if local_sym is not None:
             self.borrow_s[local_sym.id] -= 1
         if not cov_complete():
@@ -10008,7 +10438,7 @@ class Sema:
             if not is_capture_ok(obj.typ):
                 self.fail_tok(
                     "E0411", tok,
-                    detail="lambda capture requires a Copy scalar, str, or function value")
+                    detail="lambda capture requires a Copy scalar, str, handle, or function value")
             if obj.id in cap_ids:
                 return
             cap_ids.add(obj.id)
@@ -10548,6 +10978,8 @@ class Sema:
             return r
         if isinstance(e, Field):
             return self.synth_field(e)
+        if isinstance(e, Borrow) and isinstance(e.operand, Field):
+            return self.synth_field_borrow(e)
         if isinstance(e, Borrow):
             op = e.operand
             ranged = False
@@ -10802,7 +11234,8 @@ class Sema:
                     if self.borrow_m.get(sym.id, 0) > 0:
                         self.fail_pos("E0402", arg.pos)
                     self.borrow_s[sym.id] = self.borrow_s.get(sym.id, 0) + 1
-                self.lex_scopes[scope["lex"]].append((sym.id, root.is_mut, None, None))
+                self.lex_scopes[scope["lex"]].append(
+                    (sym.id, root.is_mut, None, None, self.next_borrow_seq()))
                 op.sym = sym
                 op.typ = sym.typ
                 root.typ = want
@@ -10869,7 +11302,8 @@ class Sema:
                               detail="raw pointer dereference requires an unchecked block")
             base = r[1][1]
             e.sym = None
-        if not is_copy_value_type(base) and not is_ref_type(base):
+        if (not is_copy_value_type(base) and not is_ref_type(base) and
+                self.scrutinee is not e):
             self.fail_tok("E0407", e.tok)
         e.typ = base
         return ("real", base)
@@ -10930,6 +11364,7 @@ class Sema:
                             break
                     if idx is None:
                         self.fail_tok("E0320", e.field_tok)
+                    self.require_field_access(sd, idx, False, e.field_tok)
                     ftype = sd.fields[idx].type_ref.resolved
                     e.field_index = idx
                     e.typ = ftype
@@ -10972,6 +11407,7 @@ class Sema:
                 break
         if idx is None:
             self.fail_tok("E0320", e.field_tok)
+        self.require_field_access(sd, idx, False, e.field_tok)
         if (isinstance(bv, Var) and bv.sym is not None and
                 not is_ref_type(vtype) and is_struct_type(vtype)):
             fbit = (1 << idx) if idx < 16 else MOVED_WHOLE
@@ -10979,17 +11415,90 @@ class Sema:
                 self.fail_pos("E0401", e.pos)
         ftype = sd.fields[idx].type_ref.resolved
         if (is_ref_type(vtype) and vtype[0] == "&" and
-                self.type_contains_mut_ref(ftype)):
+                self.type_contains_mut_ref(ftype) and
+                not (is_ref_type(ftype) and self.in_shared_view(e))):
             self.fail_tok("E0404", e.field_tok)
         if self.type_contains_mut_ref(ftype):
             holder = self.expr_ref_holder_slot(e.base)
             if (holder is not None and
-                    (self.borrow_s.get(holder.id, 0) > 0 or
+                    ((not self.in_shared_view(e) and
+                      self.borrow_s.get(holder.id, 0) > 0) or
                      self.borrow_m.get(holder.id, 0) > 0)):
                 self.fail_tok("E0402", e.field_tok)
         e.field_index = idx
         e.typ = ftype
         return ("real", ftype)
+
+    def resolve_borrow_path(self, p, is_mut, amp):
+        """Type and borrow-checked root variable of the field path of `&p`,
+        without moving anything out of it."""
+        if isinstance(p, Group):
+            typ, root = self.resolve_borrow_path(p.inner, is_mut, amp)
+            p.typ = typ
+            return typ, root
+        if isinstance(p, Var):
+            sym, kind = self.lookup_lexical(p.name)
+            if kind is None:
+                if p.name in self.consts or p.name in self.globals:
+                    self.fail_tok("E0405", amp,
+                                  detail="cannot borrow a field of a global variable")
+                if self.in_function_namespace(p.name):
+                    self.fail_tok("E0316", p.tok)
+                self.fail_tok("E0301", p.tok)
+            if kind == "const":
+                self.fail_tok("E0405", amp, detail="cannot borrow a constant")
+            self.defer_check_ref(sym, p.tok)
+            if (self.moved.get(sym.id, 0) & MOVED_WHOLE) != 0:
+                self.fail_tok("E0401", p.tok)
+            p.sym = sym
+            p.typ = sym.typ
+            return sym.typ, sym
+        if isinstance(p, (Call, MethodCall)):
+            # A returned reference; the call has borrowed what it needs.
+            r = self.synth(p)
+            if r[0] == "real" and is_ref_type(r[1]):
+                return r[1], None
+        if not isinstance(p, Field):
+            self.fail_tok("E0405", amp,
+                          detail="a borrow must name a variable or a field path of one")
+        bty, root = self.resolve_borrow_path(p.base, is_mut, amp)
+        sty = bty
+        if is_ref_type(bty):
+            if is_mut and bty[0] != "&mut":
+                self.fail_tok("E0404", amp,
+                              detail="cannot borrow mutably through a shared reference")
+            sty = bty[1]
+        if not is_struct_type(sty):
+            self.fail_tok("E0322", p.field_tok)
+        sd = self.structs[sty[1]]
+        for i, fd in enumerate(sd.fields):
+            if fd.name_tok.text != p.field_tok.text:
+                continue
+            self.require_field_access(sd, i, is_mut, p.field_tok)
+            base = p.base
+            while isinstance(base, Group):
+                base = base.inner
+            if isinstance(base, Var) and not is_ref_type(bty):
+                fbit = (1 << i) if i < 16 else MOVED_WHOLE
+                if (self.moved.get(base.sym.id, 0) & fbit) != 0:
+                    self.fail_pos("E0401", p.pos)
+            p.field_index = i
+            p.typ = fd.type_ref.resolved
+            return p.typ, root
+        self.fail_tok("E0320", p.field_tok)
+
+    def synth_field_borrow(self, e):
+        typ, root = self.resolve_borrow_path(e.operand, e.is_mut, e.amp_tok)
+        if is_ref_like_type(typ) or is_array_type(typ):
+            self.fail_tok("E0405", e.amp_tok,
+                          detail="cannot borrow a reference, slice, or array field")
+        if root is not None:
+            if (self.borrow_m.get(root.id, 0) > 0 or
+                    (e.is_mut and self.borrow_s.get(root.id, 0) > 0)):
+                self.fail_tok("E0402", e.amp_tok)
+            self.mark_borrow(root.id, e.is_mut)
+        e.typ = ("&mut" if e.is_mut else "&", typ)
+        return ("real", e.typ)
 
     def consume_field_value(self, e):
         if not is_move_type(e.typ):
@@ -11083,6 +11592,10 @@ class Sema:
         tid = self.resolve_expr_type_name(e.name_tok, e.type_args, False,
                                           e.name_tok)
         sd = self.structs[tid[1]]
+        if self.struct_is_foreign_sealed(sd):
+            self.fail_tok(
+                "E0371", e.name_tok,
+                detail="a sealed struct can only be built in its defining module")
         seen = [False] * len(sd.fields)
         for fi in e.fields:
             idx = None
@@ -11134,7 +11647,7 @@ class Sema:
             if isinstance(arg, Var):
                 sym, kind = self.lookup_lexical(arg.name)
                 if (kind == "sym" and sym is not None and
-                        sym.typ == ptype and is_slice_type(sym.typ)):
+                        view_arg_matches(sym.typ, ptype)):
                     if is_slice_mut_type(ptype):
                         if (self.borrow_m.get(sym.id, 0) > 0 or
                                 self.borrow_s.get(sym.id, 0) > 0):
@@ -11145,7 +11658,8 @@ class Sema:
                             self.fail_tok("E0402", arg.tok)
                         self.mark_borrow(sym.id, False)
                     arg.sym = sym
-                    arg.typ = sym.typ
+                    arg.typ = ptype
+                    arg.shared_view = sym.typ != ptype
                     return
             self.check(arg, ptype, "E0306")
             return
@@ -11153,6 +11667,9 @@ class Sema:
         base = ptype[1]
         if isinstance(arg, Borrow):
             op = arg.operand
+            if isinstance(op, Field):
+                self.check(arg, ptype, "E0306")
+                return
             if not isinstance(op, Var):
                 self.fail_tok("E0405", arg.amp_tok)
             sym, kind = self.lookup_lexical(op.name)
@@ -11220,7 +11737,7 @@ class Sema:
                     arg.typ = gd.typ
                     return
             if (kind == "sym" and sym is not None and
-                    sym.typ == ptype and is_ref_type(sym.typ)):
+                    view_arg_matches(sym.typ, ptype)):
                 if want_mut:
                     if self.borrow_m.get(sym.id, 0) > 0 or self.borrow_s.get(sym.id, 0) > 0:
                         self.fail_tok("E0402", arg.tok)
@@ -11230,15 +11747,19 @@ class Sema:
                         self.fail_tok("E0402", arg.tok)
                     self.mark_borrow(sym.id, False)
                 arg.sym = sym
-                arg.typ = sym.typ
+                arg.typ = ptype
+                arg.shared_view = sym.typ != ptype
                 return
         root = arg
         while isinstance(root, Group):
             root = root.inner
         if (isinstance(root, (Var, Field, Index)) or
                 (isinstance(root, Unary) and root.op == "*")):
+            saved_view = self.shared_view_field
+            self.shared_view_field = None if want_mut else root
             r = self.synth(arg)
-            if r[0] == "real" and r[1] == ptype:
+            self.shared_view_field = saved_view
+            if r[0] == "real" and view_arg_matches(r[1], ptype):
                 holder = self.expr_ref_holder_slot(root)
                 if holder is not None:
                     if want_mut:
@@ -11250,12 +11771,68 @@ class Sema:
                             self.fail_pos("E0402", arg.pos)
                     self.mark_borrow(holder.id, want_mut)
                 arg.typ = ptype
+                arg.shared_view = r[1] != ptype
                 return
             self.fail_pos("E0306", arg.pos)
         self.check(arg, ptype, "E0306")
 
-    def is_slot_scalar(self, T):
-        return T in ("bool", "i32", "i64", "u32", "u64", "f32", "f64", "str")
+    def type_is_storable(self, t, seen):
+        """A slot outlives every borrow the checker can see and may be moved
+        to another thread with its buffer, so it cannot hold references,
+        slices or threads."""
+        if t is None or t in ("void", "Thread") or is_ref_like_type(t):
+            return False
+        if is_array_type(t):
+            return self.type_is_storable(t[1], seen)
+        if not (is_struct_type(t) or is_enum_type(t)) or t in seen:
+            return True
+        seen.add(t)
+        if is_struct_type(t):
+            parts = [fd.type_ref.resolved for fd in self.structs[t[1]].fields]
+        else:
+            parts = [ptr.resolved for vd in self.enums[t[1]].variants
+                     for ptr in vd.payload]
+        return all(self.type_is_storable(p, seen) for p in parts)
+
+    def resolve_slot_type(self, e, need_copy, allow_ref=False):
+        """Element type of a raw slot operation, and the reference type asked
+        for by `slot_load[&T]` or `slot_load[&mut T]`."""
+        tr = e.type_args[0]
+        slot_ref = None
+        if allow_ref and tr.is_ref:
+            elem = copy.copy(tr)
+            elem.is_ref = False
+            elem.ref_mut = False
+            elem.start_tok = tr.token
+            elem.resolved = None
+            T = self.resolve_type_ref(elem, False, False, False)
+            slot_ref = ("&mut" if tr.ref_mut else "&", T)
+        else:
+            T = self.resolve_type_ref(tr, False, False, False)
+        if not self.type_is_storable(T, set()):
+            self.fail_tok("E0343", e.tok,
+                          detail="slot type cannot contain a reference, slice, or Thread")
+        if need_copy and not is_copy_value_type(T):
+            self.fail_tok("E0343", e.tok, detail="slot type must be Copy")
+        return T, slot_ref
+
+    def synth_typed_buf_call(self, e):
+        """`buf_reserve[T](b, n)`, `buf_free[T](b, lo, hi)` and
+        `buf_free[T](b)`."""
+        if len(e.type_args) != 1:
+            self.fail_tok("E0342", e.tok,
+                          detail="wrong number of type arguments")
+        T, _ref = self.resolve_slot_type(e, False)
+        want = (2 if e.name == "buf_reserve" else
+                1 if len(e.args) == 1 else 3)
+        if len(e.args) != want:
+            self.fail_tok("E0305", e.tok)
+        for i, arg in enumerate(e.args):
+            self.check(arg, "buf" if i == 0 else "i64", "E0306")
+        e.intrinsic_type = T
+        e.resolved_name = e.name
+        e.typ = "void"
+        return ("real", "void")
 
     def validate_handle_payload(self, kind, payload, tok):
         if payload == "void":
@@ -11565,15 +12142,18 @@ class Sema:
         hb = self.synth_handle_builtin(e)
         if hb is not None:
             return hb
+        if e.name in RAW_SLOT_BUILTINS:
+            if self.unchecked_depth == 0:
+                self.fail_tok("E0368", e.tok,
+                              detail="raw slot operations require an unchecked block")
+            if e.name in ("buf_reserve", "buf_free") and e.type_args:
+                return self.synth_typed_buf_call(e)
         if e.name in ("slot_load", "slot_store"):
             if len(e.type_args) != 1:
                 self.fail_tok("E0342", e.tok,
                               detail="slot_load/slot_store require exactly one type argument")
-            T = self.resolve_type_ref(e.type_args[0], False, False, False)
-            if not self.is_slot_scalar(T):
-                self.fail_tok("E0343", e.tok,
-                              detail="slot type must be a Copy scalar or str")
             is_load = (e.name == "slot_load")
+            T, slot_ref = self.resolve_slot_type(e, False, is_load)
             nparams = 2 if is_load else 3
             if len(e.args) != nparams:
                 self.fail_tok("E0305", e.tok)
@@ -11583,16 +12163,13 @@ class Sema:
                 self.check(e.args[2], T, "E0306")
             e.intrinsic_type = T
             e.resolved_name = e.name
-            e.typ = T if is_load else "void"
+            e.typ = "void" if not is_load else slot_ref or T
             return ("real", e.typ)
         if e.name == "slot_get_opt":
             if len(e.type_args) != 1:
                 self.fail_tok("E0342", e.tok,
                               detail="slot_get_opt requires exactly one type argument")
-            T = self.resolve_type_ref(e.type_args[0], False, False, False)
-            if not self.is_slot_scalar(T):
-                self.fail_tok("E0343", e.tok,
-                              detail="slot type must be a Copy scalar or str")
+            T, _ref = self.resolve_slot_type(e, True)
             if len(e.args) != 3:
                 self.fail_tok("E0305", e.tok)
             for arg, want in zip(e.args, ("buf", "i64", "i64")):
@@ -11606,10 +12183,7 @@ class Sema:
             if len(e.type_args) != 1:
                 self.fail_tok("E0342", e.tok,
                               detail="slot_try_push requires exactly one type argument")
-            T = self.resolve_type_ref(e.type_args[0], False, False, False)
-            if not self.is_slot_scalar(T):
-                self.fail_tok("E0343", e.tok,
-                              detail="slot type must be a Copy scalar or str")
+            T, _ref = self.resolve_slot_type(e, True)
             if len(e.args) != 4:
                 self.fail_tok("E0305", e.tok)
             self.check(e.args[0], "buf", "E0306")
@@ -11946,6 +12520,32 @@ class Cell:
     def __init__(self, value, live=True):
         self.value = value
         self.live = live
+
+
+class PartCell:
+    """A struct field or buffer slot seen as a cell, so that a reference can
+    point at it."""
+    __slots__ = ("items", "index")
+
+    def __init__(self, items, index):
+        self.items = items
+        self.index = index
+
+    @property
+    def value(self):
+        return self.items[self.index]
+
+    @value.setter
+    def value(self, v):
+        self.items[self.index] = v
+
+    @property
+    def live(self):
+        return True
+
+    @live.setter
+    def live(self, _flag):
+        """Assignment ends the old value and stores the new one at once."""
 
 
 class Ref:
@@ -13426,7 +14026,8 @@ class Evaluator:
         if caller_depth >= MAX_CALL_DEPTH:
             self.trap("R0003", "call depth limit exceeded")
         new_env = self.prepare_call_env(fn, vals)
-        self.tls.frames.append({"func": fn.name_tok.text,
+        # Traces name the source function, not one instance of it.
+        self.tls.frames.append({"func": fn.name_tok.text.split("$g")[0],
                                 "file": self.path, "line": 0, "col": 0})
         self.tls.fn_stack.append(fn)
         saved_scope_depth = self.drop_scope_depth()
@@ -14080,6 +14681,13 @@ class Evaluator:
                 if lo < 0 or hi < lo or hi > len(arr):
                     self.trap("R0010", "array index out of bounds")
                 return SliceVal(arr, lo, hi - lo, e.is_mut)
+            if isinstance(op, Field):
+                base = self.eval_expr(op.base, env, depth)
+                if isinstance(base, Ref):
+                    base = base.cell.value
+                if not isinstance(base, StructVal):
+                    raise AssertionError("field borrow on non-struct")
+                return Ref(PartCell(base.fields, op.field_index), e.is_mut)
             return Ref(env[op.sym.id], e.is_mut)
         if isinstance(e, SliceExpr):
             base = self.eval_expr(e.base, env, depth)
@@ -14337,6 +14945,8 @@ class Evaluator:
                     raise AssertionError("slot op on non-buf")
                 if idx < 0 or idx >= b.cap:
                     self.trap("R0010", "array index out of bounds")
+                if e.name == "slot_load" and is_ref_type(e.typ):
+                    return Ref(PartCell(b.slots, idx), e.typ[0] == "&mut")
                 if e.name == "slot_load":
                     if b.slots[idx] is None:
                         self.trap("R0000", "internal VM error")
@@ -14367,6 +14977,15 @@ class Evaluator:
                     return -1
                 b.slots[idx] = vals[3]
                 return idx + 1
+            if e.name == "buf_free" and len(vals) == 3:
+                b, lo, idx = vals
+                if self.type_needs_drop(e.intrinsic_type):
+                    while idx > lo:
+                        idx -= 1
+                        if idx < 0 or idx >= b.cap:
+                            self.trap("R0010", "array index out of bounds")
+                        self.call_drop(b.slots[idx], e.intrinsic_type, depth)
+                return None
             cname = e.resolved_name if e.resolved_name is not None else e.name
             if cname in BUILTIN_SIGS or cname in RAW_BUILTIN_SIGS:
                 return self.call_builtin(cname, vals, e)

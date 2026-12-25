@@ -1,0 +1,22 @@
+// test: generic Map and Set over raw slots in the bootstrap subset
+// expect: 2
+// expect: 7
+// expect: true
+import subset::map;
+import subset::set;
+i32 main() {
+    Map[str, i32] m = map_new[str, i32]();
+    map_insert[str, i32](&mut m, "one", 1);
+    map_insert[str, i32](&mut m, "two", 2);
+    print_i32(option_unwrap_or[i32](map_get[str, i32](&m, "two"), 0)); print_nl();
+    print_i32(option_unwrap_or[i32](map_get[str, i32](&m, "missing"), 7)); print_nl();
+    map_insert[str, i32](&mut m, "two", 4);
+    map_remove[str, i32](&mut m, "one");
+    print_bool(map_contains[str, i32](&m, "two") && !map_contains[str, i32](&m, "one")); print_nl();
+    map_free[str, i32](&mut m);
+    Set[i32] s = set_new[i32]();
+    set_insert[i32](&mut s, 5);
+    set_insert[i32](&mut s, 5);
+    set_free[i32](&mut s);
+    return 0;
+}

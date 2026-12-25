@@ -1,0 +1,19 @@
+// test: a Vec is Share only when its elements are
+// expect-error: E0332
+// expect-error-span: 16:21-16:22
+import collections::vec;
+struct Token {
+    i64 id;
+}
+impl !Share for Token {
+}
+void count(&Vec[Token] v) {
+    print_i64(vec_len[Token](v));
+}
+i32 main() {
+    Vec[Token] v = vec_new[Token]();
+    scope {
+        spawn count(&v);
+    }
+    return 0;
+}

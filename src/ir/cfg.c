@@ -190,58 +190,180 @@ static bool cfg_edge_is_terminal(BcOp op) {
 }
 
 static bool cfg_dominates(const IrCfg *cfg, uint32_t header, uint32_t block) {
-    uint32_t cur;
-    uint32_t steps = 0;
     if (header == block) {
         return true;
     }
-    if (header >= cfg->nblocks || block >= cfg->nblocks) {
+    if (header >= cfg->nblocks || block >= cfg->nblocks ||
+        !cfg->blocks[block].reachable || !cfg->blocks[header].reachable) {
         return false;
     }
-    if (!cfg->blocks[block].reachable || !cfg->blocks[header].reachable) {
-        return false;
-    }
-    cur = block;
-    while (cur != 0 && steps < cfg->nblocks) {
-        uint32_t parent = cfg->blocks[cur].idom;
-        if (parent == IR_CFG_NO_BLOCK) {
-            return false;
-        }
-        cur = parent;
-        if (cur == header) {
-            return true;
-        }
-        steps++;
-    }
-    return header == 0u;
+    return cfg->dom_first[header] <= cfg->dom_first[block] &&
+           cfg->dom_last[block] <= cfg->dom_last[header];
 }
 
-static uint32_t cfg_dom_intersect(uint32_t a, uint32_t b, const IrCfg *cfg,
-                                  const uint32_t *idom) {
-    while (a != b) {
-        if (a == IR_CFG_NO_BLOCK || b == IR_CFG_NO_BLOCK) {
-            return IR_CFG_NO_BLOCK;
-        }
-        while (cfg->blocks[a].rpo > cfg->blocks[b].rpo) {
-            a = idom[a];
-            if (a == IR_CFG_NO_BLOCK) {
-                return IR_CFG_NO_BLOCK;
-            }
-        }
-        while (cfg->blocks[b].rpo > cfg->blocks[a].rpo) {
-            b = idom[b];
-            if (b == IR_CFG_NO_BLOCK) {
-                return IR_CFG_NO_BLOCK;
-            }
+/* Number the dominator tree given by the blocks' idom fields. Blocks that do
+ * not lead back to the entry keep IR_CFG_NO_BLOCK. */
+static bool cfg_number_dominators(const IrCfg *cfg, uint32_t **out_first,
+                                  uint32_t **out_last, const char **err) {
+    uint32_t n = cfg->nblocks;
+    uint32_t *first = NULL;
+    uint32_t *last = NULL;
+    uint32_t *child = NULL; /* first child of each block */
+    uint32_t *next = NULL;  /* next sibling */
+    uint32_t cur = 0;
+    uint32_t count = 0;
+    uint32_t b;
+    if (!cfg_malloc(n, sizeof(uint32_t), (void **)&first, err) ||
+        !cfg_malloc(n, sizeof(uint32_t), (void **)&last, err) ||
+        !cfg_malloc(n, sizeof(uint32_t), (void **)&child, err) ||
+        !cfg_malloc(n, sizeof(uint32_t), (void **)&next, err)) {
+        free(first);
+        free(last);
+        free(child);
+        free(next);
+        return false;
+    }
+    for (b = 0; b < n; b++) {
+        first[b] = IR_CFG_NO_BLOCK;
+        last[b] = IR_CFG_NO_BLOCK;
+        child[b] = IR_CFG_NO_BLOCK;
+        next[b] = IR_CFG_NO_BLOCK;
+    }
+    for (b = n; b-- > 1u;) {
+        uint32_t parent = cfg->blocks[b].idom;
+        if (cfg->blocks[b].reachable && parent < n && parent != b) {
+            next[b] = child[parent];
+            child[parent] = b;
         }
     }
-    return a;
+    first[0] = count++;
+    for (;;) {
+        uint32_t down = child[cur];
+        if (down != IR_CFG_NO_BLOCK) {
+            child[cur] = next[down];
+            cur = down;
+            first[cur] = count++;
+        } else {
+            last[cur] = count - 1u;
+            if (cur == 0u) {
+                break;
+            }
+            cur = cfg->blocks[cur].idom;
+        }
+    }
+    free(child);
+    free(next);
+    *out_first = first;
+    *out_last = last;
+    return true;
+}
+
+/* Best label on the way from v to the root of its tree in the forest given by
+ * anc, shortening that way. path is scratch space. */
+static uint32_t cfg_dom_eval(uint32_t v, uint32_t *anc, uint32_t *label,
+                             const uint32_t *semi, uint32_t *path) {
+    uint32_t len = 0;
+    if (anc[v] == IR_CFG_NO_BLOCK) {
+        return label[v];
+    }
+    for (; anc[anc[v]] != IR_CFG_NO_BLOCK; v = anc[v]) {
+        path[len++] = v;
+    }
+    while (len > 0) {
+        uint32_t a = v;
+        v = path[--len];
+        if (semi[label[a]] < semi[label[v]]) {
+            label[v] = label[a];
+        }
+        anc[v] = anc[a];
+    }
+    return label[v];
+}
+
+/* Immediate dominators by the algorithm of Lengauer and Tarjan, which stays
+ * near linear for joins with many predecessors (large matches). order lists
+ * the reachable blocks in depth-first preorder and parent the position of
+ * each one's tree parent. */
+static bool cfg_immediate_dominators(const IrCfg *cfg, const uint32_t *order,
+                                     const uint32_t *parent, uint32_t *idom,
+                                     const char **err) {
+    uint32_t n = cfg->nrpo;
+    size_t cells = 0;
+    uint32_t *mem = NULL;
+    uint32_t *num;
+    uint32_t *semi;
+    uint32_t *label;
+    uint32_t *anc;
+    uint32_t *path;
+    uint32_t *bucket;
+    uint32_t *next;
+    uint32_t *dom;
+    uint32_t i;
+    if (util_mul_overflow((size_t)cfg->nblocks, 8u, &cells) ||
+        !cfg_malloc(cells, sizeof(uint32_t), (void **)&mem, err)) {
+        return *err != NULL ? false : cfg_fail(err, "CFG too large");
+    }
+    num = mem;
+    semi = num + cfg->nblocks;
+    label = semi + cfg->nblocks;
+    anc = label + cfg->nblocks;
+    path = anc + cfg->nblocks;
+    bucket = path + cfg->nblocks;
+    next = bucket + cfg->nblocks;
+    dom = next + cfg->nblocks;
+    for (i = 0; i < n; i++) {
+        num[order[i]] = i;
+        semi[i] = i;
+        label[i] = i;
+        anc[i] = IR_CFG_NO_BLOCK;
+        bucket[i] = IR_CFG_NO_BLOCK;
+    }
+    dom[0] = 0;
+    for (i = n; i-- > 1u;) {
+        const IrCfgBlock *blk = &cfg->blocks[order[i]];
+        uint32_t up = parent[i];
+        uint32_t pi;
+        uint32_t v;
+        for (pi = 0; pi < blk->npreds; pi++) {
+            uint32_t p = blk->preds[pi].target;
+            uint32_t u;
+            if (!cfg->blocks[p].reachable) {
+                continue;
+            }
+            u = cfg_dom_eval(num[p], anc, label, semi, path);
+            if (semi[u] < semi[i]) {
+                semi[i] = semi[u];
+            }
+        }
+        next[i] = bucket[semi[i]];
+        bucket[semi[i]] = i;
+        anc[i] = up;
+        for (v = bucket[up]; v != IR_CFG_NO_BLOCK; v = next[v]) {
+            uint32_t u = cfg_dom_eval(v, anc, label, semi, path);
+            dom[v] = semi[u] < semi[v] ? u : up;
+        }
+        bucket[up] = IR_CFG_NO_BLOCK;
+    }
+    for (i = 1; i < n; i++) {
+        if (dom[i] != semi[i]) {
+            dom[i] = dom[dom[i]];
+        }
+        idom[order[i]] = order[dom[i]];
+    }
+    free(mem);
+    return true;
 }
 
 typedef struct CfgBackedge {
     uint32_t header;
     uint32_t latch;
 } CfgBackedge;
+
+static int cfg_u32_cmp(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a;
+    uint32_t y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
 
 static int cfg_backedge_cmp(const void *a, const void *b) {
     const CfgBackedge *x = (const CfgBackedge *)a;
@@ -350,7 +472,6 @@ static bool cfg_build_loops(IrCfg *cfg, const char **err) {
                     loop->latches[k] = edges[pos + (size_t)k].latch;
                 }
             }
-            memset(inbody, 0, (size_t)cfg->nblocks);
             inbody[header] = 1;
             for (uint32_t k = 0; k < nlatches; k++) {
                 uint32_t latch = loop->latches[k];
@@ -378,24 +499,20 @@ static bool cfg_build_loops(IrCfg *cfg, const char **err) {
                     }
                 }
             }
-            for (b = 0; b < cfg->nblocks; b++) {
-                if (inbody[b]) {
-                    nb++;
-                }
+            /* The queue holds the body without the header. */
+            nb = tail + 1u;
+            if (!cfg_malloc(nb, sizeof(uint32_t), (void **)&loop->body,
+                            err)) {
+                goto done;
             }
             loop->nbody = nb;
-            if (nb > 0) {
-                uint32_t mi = 0;
-                if (!cfg_malloc(nb, sizeof(uint32_t), (void **)&loop->body,
-                                err)) {
-                    goto done;
-                }
-                for (b = 0; b < cfg->nblocks; b++) {
-                    if (inbody[b]) {
-                        loop->body[mi++] = b;
-                    }
-                }
+            loop->body[0] = header;
+            inbody[header] = 0;
+            for (uint32_t k = 0; k < tail; k++) {
+                loop->body[k + 1u] = queue[k];
+                inbody[queue[k]] = 0;
             }
+            qsort(loop->body, nb, sizeof(uint32_t), cfg_u32_cmp);
             pos = j;
             li++;
         }
@@ -428,6 +545,9 @@ static bool cfg_construct(const BcModule *mod, const BcFunction *fn,
     uint32_t *stack_b = NULL;
     uint32_t *stack_i = NULL;
     uint32_t *post = NULL;
+    uint32_t *order = NULL;
+    uint32_t *parent = NULL;
+    uint32_t *stack_n = NULL;
     uint32_t *pred_counts = NULL;
     uint32_t *idom = NULL;
     uint32_t len;
@@ -608,13 +728,17 @@ static bool cfg_construct(const BcModule *mod, const BcFunction *fn,
     /* Reachability and deterministic reverse postorder. */
     if (!cfg_calloc(nb, sizeof(uint32_t), (void **)&stack_b, err) ||
         !cfg_calloc(nb, sizeof(uint32_t), (void **)&stack_i, err) ||
-        !cfg_calloc(nb, sizeof(uint32_t), (void **)&post, err)) {
+        !cfg_calloc(nb, sizeof(uint32_t), (void **)&post, err) ||
+        !cfg_calloc(nb, sizeof(uint32_t), (void **)&order, err) ||
+        !cfg_calloc(nb, sizeof(uint32_t), (void **)&parent, err) ||
+        !cfg_calloc(nb, sizeof(uint32_t), (void **)&stack_n, err)) {
         goto done;
     }
     {
         uint8_t *reach = (uint8_t *)calloc((size_t)nb, sizeof(uint8_t));
         uint32_t sp = 0;
         uint32_t npost = 0;
+        uint32_t npre = 0;
         uint32_t k;
         if (reach == NULL) {
             (void)cfg_fail(err, "out of memory building CFG");
@@ -624,6 +748,7 @@ static bool cfg_construct(const BcModule *mod, const BcFunction *fn,
         stack_b[0] = 0;
         stack_i[0] = 0;
         sp = 1;
+        npre = 1; /* order[0] is the entry, block 0 */
         while (sp > 0) {
             uint32_t cur = stack_b[sp - 1u];
             uint32_t idx = stack_i[sp - 1u];
@@ -632,6 +757,9 @@ static bool cfg_construct(const BcModule *mod, const BcFunction *fn,
                 stack_i[sp - 1u] = idx + 1u;
                 if (!reach[target]) {
                     reach[target] = 1;
+                    order[npre] = target;
+                    parent[npre] = stack_n[sp - 1u];
+                    stack_n[sp] = npre++;
                     stack_b[sp] = target;
                     stack_i[sp] = 0;
                     sp++;
@@ -665,44 +793,8 @@ static bool cfg_construct(const BcModule *mod, const BcFunction *fn,
         idom[b] = IR_CFG_NO_BLOCK;
     }
     idom[0] = 0;
-    {
-        bool changed = true;
-        uint32_t iters = 0;
-        uint32_t max_iters = nb * 4u + 16u;
-        while (changed) {
-            uint32_t k;
-            if (iters++ > max_iters) {
-                (void)cfg_fail(err, "dominator computation did not converge");
-                goto done;
-            }
-            changed = false;
-            for (k = 1; k < cfg.nrpo; k++) {
-                uint32_t blk = cfg.rpo_blocks[k];
-                uint32_t new_idom = IR_CFG_NO_BLOCK;
-                uint32_t pi;
-                for (pi = 0; pi < cfg.blocks[blk].npreds; pi++) {
-                    uint32_t p = cfg.blocks[blk].preds[pi].target;
-                    if (!cfg.blocks[p].reachable ||
-                        idom[p] == IR_CFG_NO_BLOCK) {
-                        continue;
-                    }
-                    if (new_idom == IR_CFG_NO_BLOCK) {
-                        new_idom = p;
-                    } else {
-                        new_idom = cfg_dom_intersect(p, new_idom, &cfg, idom);
-                        if (new_idom == IR_CFG_NO_BLOCK) {
-                            (void)cfg_fail(err,
-                                           "dominator intersection failed");
-                            goto done;
-                        }
-                    }
-                }
-                if (new_idom != IR_CFG_NO_BLOCK && idom[blk] != new_idom) {
-                    idom[blk] = new_idom;
-                    changed = true;
-                }
-            }
-        }
+    if (!cfg_immediate_dominators(&cfg, order, parent, idom, err)) {
+        goto done;
     }
     for (b = 0; b < nb; b++) {
         if (cfg.blocks[b].reachable) {
@@ -715,7 +807,8 @@ static bool cfg_construct(const BcModule *mod, const BcFunction *fn,
             cfg.blocks[b].idom = IR_CFG_NO_BLOCK;
         }
     }
-    if (!cfg_build_loops(&cfg, err)) {
+    if (!cfg_number_dominators(&cfg, &cfg.dom_first, &cfg.dom_last, err) ||
+        !cfg_build_loops(&cfg, err)) {
         goto done;
     }
     cfg.code_len = len;
@@ -733,6 +826,10 @@ static bool cfg_construct(const BcModule *mod, const BcFunction *fn,
     out->loops = cfg.loops;
     cfg.loops = NULL;
     out->nloops = cfg.nloops;
+    out->dom_first = cfg.dom_first;
+    cfg.dom_first = NULL;
+    out->dom_last = cfg.dom_last;
+    cfg.dom_last = NULL;
     ok = true;
 done:
     free(leader);
@@ -740,6 +837,9 @@ done:
     free(stack_b);
     free(stack_i);
     free(post);
+    free(order);
+    free(parent);
+    free(stack_n);
     free(pred_counts);
     free(idom);
     ir_cfg_destroy(&cfg);
@@ -1155,6 +1255,10 @@ static bool ssa_construct(const BcModule *mod, const BcFunction *fn,
                     (void)cfg_fail(err, "dominator frontier cycle");
                     goto done;
                 }
+                if ((df[(size_t)runner * words + (size_t)(b / 64u)] >>
+                     (b % 64u) & 1u) != 0u) {
+                    break; /* another predecessor marked the way up */
+                }
                 df[(size_t)runner * words + (size_t)(b / 64u)] |=
                     UINT64_C(1) << (b % 64u);
                 if (runner == 0u) {
@@ -1470,6 +1574,8 @@ void ir_cfg_destroy(IrCfg *cfg) {
     free(cfg->pc_block);
     free(cfg->rpo_blocks);
     free(cfg->loops);
+    free(cfg->dom_first);
+    free(cfg->dom_last);
     memset(cfg, 0, sizeof(*cfg));
 }
 
@@ -1515,16 +1621,27 @@ static bool cfg_edge_present(const IrCfgBlock *blk, uint32_t target,
     return false;
 }
 
-static bool cfg_pred_present(const IrCfgBlock *blk, uint32_t source,
-                             uint8_t kind, uint32_t at_pc) {
-    uint32_t i;
-    for (i = 0; i < blk->npreds; i++) {
-        if (blk->preds[i].target == source &&
-            blk->preds[i].kind == kind && blk->preds[i].at_pc == at_pc) {
-            return true;
+/* Position of source in a predecessor list sorted by source, or npreds. */
+static uint32_t cfg_pred_find(const IrCfgBlock *blk, uint32_t source) {
+    uint32_t lo = 0;
+    uint32_t hi = blk->npreds;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (blk->preds[mid].target < source) {
+            lo = mid + 1u;
+        } else {
+            hi = mid;
         }
     }
-    return false;
+    return lo < blk->npreds && blk->preds[lo].target == source ? lo
+                                                               : blk->npreds;
+}
+
+static bool cfg_pred_present(const IrCfgBlock *blk, uint32_t source,
+                             uint8_t kind, uint32_t at_pc) {
+    uint32_t i = cfg_pred_find(blk, source);
+    return i < blk->npreds && blk->preds[i].kind == kind &&
+           blk->preds[i].at_pc == at_pc;
 }
 
 static bool cfg_u32_sorted_contains(const uint32_t *arr, uint32_t count,
@@ -1545,8 +1662,10 @@ static bool cfg_u32_sorted_contains(const uint32_t *arr, uint32_t count,
     return false;
 }
 
-static bool cfg_validate_cfg(const BcModule *mod, const BcFunction *fn,
-                             const IrCfg *cfg, const char **err) {
+/* dom_first and dom_last are numbered afresh from the idom fields. */
+static bool cfg_validate_table(const BcModule *mod, const BcFunction *fn,
+                               const IrCfg *cfg, const uint32_t *dom_first,
+                               const uint32_t *dom_last, const char **err) {
     uint32_t b;
     uint32_t pc;
     uint32_t prev_end = UINT32_MAX;
@@ -1629,27 +1748,20 @@ static bool cfg_validate_cfg(const BcModule *mod, const BcFunction *fn,
                     return cfg_fail(err, "CFG entry idom must be self");
                 }
             } else {
-                uint32_t cur = b;
-                uint32_t steps = 0;
                 if (blk->idom >= cfg->nblocks || blk->idom == b ||
                     !cfg->blocks[blk->idom].reachable) {
                     return cfg_fail(err, "invalid CFG immediate dominator");
                 }
-                while (cur != 0u) {
-                    if (steps++ > cfg->nblocks) {
-                        return cfg_fail(err, "CFG dominator cycle");
-                    }
-                    cur = cfg->blocks[cur].idom;
-                    if (cur == IR_CFG_NO_BLOCK || cur >= cfg->nblocks) {
-                        return cfg_fail(err, "CFG dominator chain broken");
-                    }
+                if (dom_first[b] == IR_CFG_NO_BLOCK) {
+                    return cfg_fail(err, "CFG dominator chain broken");
                 }
                 for (si = 0; si < blk->npreds; si++) {
                     uint32_t p = blk->preds[si].target;
                     if (!cfg->blocks[p].reachable) {
                         continue;
                     }
-                    if (!cfg_dominates(cfg, blk->idom, p)) {
+                    if (dom_first[p] < dom_first[blk->idom] ||
+                        dom_last[p] > dom_last[blk->idom]) {
                         return cfg_fail(err,
                                         "CFG idom does not dominate predecessor");
                     }
@@ -1761,6 +1873,12 @@ static bool cfg_validate_cfg(const BcModule *mod, const BcFunction *fn,
         if (blk >= cfg->nblocks || !cfg->blocks[blk].reachable ||
             cfg->blocks[blk].rpo != b) {
             return cfg_fail(err, "invalid CFG reverse postorder permutation");
+        }
+    }
+    for (b = 0; b < cfg->nblocks; b++) {
+        if (cfg->dom_first[b] != dom_first[b] ||
+            cfg->dom_last[b] != dom_last[b]) {
+            return cfg_fail(err, "CFG dominator numbering mismatch");
         }
     }
     if (reachable_count != cfg->nrpo) {
@@ -1906,6 +2024,24 @@ done:
     free(queue);
     free(loop_depth);
     free(loop_header);
+    return ok;
+}
+
+static bool cfg_validate_cfg(const BcModule *mod, const BcFunction *fn,
+                             const IrCfg *cfg, const char **err) {
+    uint32_t *dom_first = NULL;
+    uint32_t *dom_last = NULL;
+    bool ok;
+    if (cfg->nblocks == 0u || cfg->blocks == NULL || cfg->dom_first == NULL ||
+        cfg->dom_last == NULL) {
+        return cfg_fail(err, "invalid CFG block table");
+    }
+    if (!cfg_number_dominators(cfg, &dom_first, &dom_last, err)) {
+        return false;
+    }
+    ok = cfg_validate_table(mod, fn, cfg, dom_first, dom_last, err);
+    free(dom_first);
+    free(dom_last);
     return ok;
 }
 

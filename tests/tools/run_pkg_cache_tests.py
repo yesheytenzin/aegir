@@ -371,6 +371,20 @@ def main() -> int:
               '    print_nl();\n    return 0;\n}\n')
         r = run([LANG, "update"], cwd=capp)
         check("cache_restore_update", r.returncode == 0, r.stderr)
+        # Two programs of one package, and one outside it, do not share a binary.
+        multi = td / "multi"
+        write(multi / "lang.toml", 'name = "multi"\nversion = "0.1.0"\nentry = "main.agr"\n')
+        program = "i32 main() {{\n    print_i32({});\n    print_nl();\n    return 0;\n}}\n"
+        write(multi / "main.agr", program.format(1))
+        write(multi / "tool.agr", program.format(2))
+        for target in (["main.agr"], ["tool.agr"], [], ["tool.agr"]):
+            want = "2\n" if target == ["tool.agr"] else "1\n"
+            r = run([LANG, "run", "--release", *target], cwd=multi)
+            check(f"cache_entry_{target}", r.stdout == want, f"{r.stdout!r} {r.stderr}")
+        for value in (3, 4):
+            write(td / "loose.agr", program.format(value))
+            r = run([LANG, "run", "--release", "../loose.agr"], cwd=multi)
+            check(f"cache_outside_{value}", r.stdout == f"{value}\n", f"{r.stdout!r} {r.stderr}")
         # 12. vendor offline build with fresh tree.
         r = run([LANG, "vendor"], cwd=capp)
         check("cacheapp_vendor", r.returncode == 0, r.stderr)

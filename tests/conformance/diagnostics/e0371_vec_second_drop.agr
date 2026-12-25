@@ -1,0 +1,11 @@
+// test: a second destructor cannot be added to Vec elsewhere
+// expect-error: E0371
+// expect-error-span: 5:9-5:10
+import collections::vec;
+drop[T] Vec[T] {
+    print_i64(self.len);
+}
+i32 main() {
+    Vec[i64] v = vec_new[i64]();
+    return 0;
+}

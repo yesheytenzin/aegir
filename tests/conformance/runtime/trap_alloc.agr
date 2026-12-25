@@ -3,6 +3,8 @@
 // expect-stderr: runtime error[R0013]: allocation failed
 i32 main() {
     buf b = buf_new();
-    buf_reserve(b, 9223372036854775807);
+    unchecked "proof: the reservation traps before any slot is used" {
+        buf_reserve(b, 9223372036854775807);
+    }
     return 0;
 }

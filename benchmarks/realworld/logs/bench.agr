@@ -1,0 +1,242 @@
+// Web server log analyser: generate log lines, parse them, aggregate per path
+// and per client, and report the busiest entries.
+//
+// Usage: bench <lines>. Grouping uses the stdlib Map with string keys.
+import collections::map;
+import collections::vec;
+import math;
+import text::string;
+
+struct Entry {
+    str client;
+    str method;
+    str path;
+    i64 hour;
+    i64 status;
+    i64 bytes;
+    i64 micros;
+}
+
+// Cursor over one line.
+struct Cursor {
+    str line;
+    i64 pos;
+}
+
+u64 next_below(&mut Rng rng, u64 n) {
+    return (rng_next(rng) >> 33) % n;
+}
+
+str make_path(&mut Rng rng) {
+    u64 kind = next_below(rng, 10);
+    if (kind < 4) {
+        return $"/api/v1/users/{next_below(rng, 20)}";
+    }
+    if (kind < 7) {
+        return $"/static/img/banner-{next_below(rng, 25)}.png";
+    }
+    if (kind < 9) {
+        return $"/docs/chapter{next_below(rng, 12)}/index.html";
+    }
+    return "/healthz";
+}
+
+str make_line(&mut Rng rng) {
+    // Squaring skews the client distribution, as in real traffic.
+    u64 c = next_below(rng, 20);
+    u64 client = c * c + next_below(rng, 40);
+    u64 hour = next_below(rng, 24);
+    u64 minute = next_below(rng, 60);
+    str method = "GET";
+    if (next_below(rng, 5) == 0) {
+        method = "POST";
+    }
+    str path = make_path(rng);
+    u64 roll = next_below(rng, 100);
+    i32 status = 200;
+    if (roll < 3) {
+        status = 500;
+    } else if (roll < 10) {
+        status = 404;
+    } else if (roll < 20) {
+        status = 304;
+    }
+    u64 bytes = next_below(rng, 50000);
+    u64 micros = 100 + next_below(rng, 90000);
+    if (next_below(rng, 500) == 0) {
+        return $"10.0.{client / 256}.{client % 256} corrupt";
+    }
+    return
+        $"10.0.{client / 256}.{client % 256} [2026-05-14T{hour:02}:{minute:02}:00Z] \"{method} {path} HTTP/1.1\" {status} {bytes} {micros}";
+}
+
+// Return the text up to `stop` and move past it. Malformed lines throw the
+// name of the field that failed; the caller counts them.
+str take_until(&mut Cursor c, i32 stop, str field) {
+    i64 begin = c.pos;
+    i64 n = str_len(c.line);
+    while (c.pos < n) {
+        if (c.line[c.pos] == stop) {
+            str part = str_slice(c.line, begin, c.pos - begin);
+            c.pos += 1;
+            return part;
+        }
+        c.pos += 1;
+    }
+    throw Error::Message(field);
+}
+
+i64 number(str text, str field) {
+    match (str_parse_i64(text)) {
+        Option::Some(v) => {
+            return v;
+        }
+        Option::None => {
+            throw Error::Message(field);
+        }
+    }
+}
+
+Entry parse_line(str line) {
+    Cursor c = Cursor {
+        line: line,
+        pos: 0
+    };
+    str client = take_until(&mut c, 32, "client");
+    take_until(&mut c, 84, "date");
+    i64 hour = number(take_until(&mut c, 58, "hour"), "hour");
+    take_until(&mut c, 34, "time");
+    str method = take_until(&mut c, 32, "method");
+    str path = take_until(&mut c, 32, "path");
+    take_until(&mut c, 32, "protocol");
+    i64 status = number(take_until(&mut c, 32, "status"), "status");
+    i64 bytes = number(take_until(&mut c, 32, "bytes"), "bytes");
+    i64 micros = number(str_slice(line, c.pos, str_len(line) - c.pos), "micros");
+    return Entry {
+        client: client,
+        method: method,
+        path: path,
+        hour: hour,
+        status: status,
+        bytes: bytes,
+        micros: micros
+    };
+}
+
+void add(&mut Map[str, i64] m, str key, i64 amount) {
+    i64 old = option_unwrap_or[i64](map_get[str, i64](m, key), 0);
+    map_insert[str, i64](m, key, old + amount);
+}
+
+// True when entry `a` ranks before entry `b`: higher value, then name.
+bool before(&Map[str, i64] m, i64 a, i64 b) {
+    i64 va = option_unwrap_or[i64](map_value_at[str, i64](m, a), 0);
+    i64 vb = option_unwrap_or[i64](map_value_at[str, i64](m, b), 0);
+    if (va != vb) {
+        return va > vb;
+    }
+    return option_unwrap_or[str](map_key_at[str, i64](m, a), "") <
+        option_unwrap_or[str](map_key_at[str, i64](m, b), "");
+}
+
+void print_top(str title, &Map[str, i64] m, i64 limit) {
+    Vec[i64] order = vec_new[i64]();
+    for (i64 i = 0; i < map_len[str, i64](m); i += 1) {
+        vec_push[i64](&mut order, i);
+        i64 j = i;
+        while (j > 0) {
+            i64 prev = option_unwrap_or[i64](vec_get[i64](&order, j - 1), 0);
+            if (!before(m, i, prev)) {
+                break;
+            }
+            vec_set[i64](&mut order, j, prev);
+            j -= 1;
+        }
+        vec_set[i64](&mut order, j, i);
+    }
+    print_str($"{title} ({map_len[str, i64](m)})");
+    print_nl();
+    for (i64 i = 0; i < limit && i < vec_len[i64](&order); i += 1) {
+        i64 at = option_unwrap_or[i64](vec_get[i64](&order, i), 0);
+        str name = option_unwrap_or[str](map_key_at[str, i64](m, at), "");
+        i64 value = option_unwrap_or[i64](map_value_at[str, i64](m, at), 0);
+        print_str($"  {value:>12} {name}");
+        print_nl();
+    }
+    vec_free[i64](&mut order);
+}
+
+i32 main() {
+    i64 count = 2000;
+    if (arg_count() > 0) {
+        count = option_unwrap_or[i64](str_parse_i64(arg_at(0)), count);
+    }
+    Rng rng = rng_new(99);
+    Vec[str] lines = vec_new[str]();
+    for (i64 i = 0; i < count; i += 1) {
+        vec_push[str](&mut lines, make_line(&mut rng));
+    }
+    Map[str, i64] hits = map_new[str, i64]();
+    Map[str, i64] volume = map_new[str, i64]();
+    Map[str, i64] clients = map_new[str, i64]();
+    Map[str, i64] errors = map_new[str, i64]();
+    Map[i64, i64] statuses = map_new[i64, i64]();
+    i64[24] hours = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    i64 posts = 0;
+    i64 slowest = 0;
+    i64 micros = 0;
+    for (i64 i = 0; i < vec_len[str](&lines); i += 1) {
+        try {
+            Entry e = parse_line(option_unwrap_or[str](vec_get[str](&lines, i), ""));
+            add(&mut hits, e.path, 1);
+            add(&mut volume, e.path, e.bytes);
+            add(&mut clients, e.client, 1);
+            i64 seen = option_unwrap_or[i64](map_get[i64, i64](&statuses, e.status), 0);
+            map_insert[i64, i64](&mut statuses, e.status, seen + 1);
+            hours[e.hour] = hours[e.hour] + 1;
+            micros += e.micros;
+            if (e.micros > slowest) {
+                slowest = e.micros;
+            }
+            if (e.method == "POST") {
+                posts += 1;
+            }
+        } catch (err) {
+            match (err) {
+                Error::Message(field) => {
+                    add(&mut errors, field, 1);
+                }
+                Error::Code(code) => {
+                    print_str($"unexpected error {code}");
+                    print_nl();
+                }
+            }
+        }
+    }
+    print_top("hits", &hits, 8);
+    print_top("bytes", &volume, 5);
+    print_top("clients", &clients, 8);
+    print_top("rejected", &errors, 5);
+    for (i64 status = 0; status < 600; status += 1) {
+        i64 n = option_unwrap_or[i64](map_get[i64, i64](&statuses, status), 0);
+        if (n > 0) {
+            print_str($"status {status} {n}");
+            print_nl();
+        }
+    }
+    i64 peak = 0;
+    for (i64 h = 1; h < 24; h += 1) {
+        if (hours[h] > hours[peak]) {
+            peak = h;
+        }
+    }
+    print_str($"posts {posts} slowest {slowest} total {micros} peak {peak} {hours[peak]}");
+    print_nl();
+    map_free[str, i64](&mut hits);
+    map_free[str, i64](&mut volume);
+    map_free[str, i64](&mut clients);
+    map_free[str, i64](&mut errors);
+    map_free[i64, i64](&mut statuses);
+    vec_free[str](&mut lines);
+    return 0;
+}

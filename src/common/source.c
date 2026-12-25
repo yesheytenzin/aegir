@@ -155,7 +155,6 @@ void source_map_destroy(SourceMap *map) {
 bool source_map_add_source(SourceMap *map, const char *path,
                            const SourceFile *src, size_t *out_base) {
     size_t base = 0;
-    size_t i;
     char *copy;
     if (map->nmods == map->cap) {
         size_t new_cap = map->cap == 0 ? 8 : map->cap * 2;
@@ -167,8 +166,9 @@ bool source_map_add_source(SourceMap *map, const char *path,
         map->mods = tmp;
         map->cap = new_cap;
     }
-    for (i = 0; i < map->nmods; i++) {
-        base += map->mods[i].src->len;
+    if (map->nmods > 0) {
+        const SourceModule *last = &map->mods[map->nmods - 1u];
+        base = last->base + last->src->len;
     }
     copy = (char *)malloc(strlen(path) + 1u);
     if (copy == NULL) {
@@ -222,55 +222,45 @@ bool source_map_finalize(SourceMap *map, SourceFile **out_virtual) {
 bool source_map_lookup(const SourceMap *map, size_t offset,
                        size_t *out_line, size_t *out_col,
                        const SourceModule **out_mod) {
-    size_t i;
+    const SourceModule *m;
+    size_t local;
+    size_t lo = 0;
+    size_t hi;
     if (map == NULL || map->nmods == 0) {
         return false;
     }
-    for (i = 0; i < map->nmods; i++) {
-        const SourceModule *m = &map->mods[i];
-        if (offset >= m->base && offset <= m->base + m->src->len) {
-            size_t local = offset - m->base;
-            /* Prefer the module whose range actually contains the byte; at
-             * boundaries a later module starts at this offset. */
-            if (offset < m->base + m->src->len ||
-                i + 1 == map->nmods) {
-                if (out_line != NULL || out_col != NULL) {
-                    size_t line = 1;
-                    size_t col = 1;
-                    source_position(m->src, local, &line, &col);
-                    if (out_line != NULL) {
-                        *out_line = line;
-                    }
-                    if (out_col != NULL) {
-                        *out_col = col;
-                    }
-                }
-                if (out_mod != NULL) {
-                    *out_mod = m;
-                }
-                return true;
-            }
+    /* The first module that ends after offset holds it: modules follow each
+     * other without gaps, and an empty one holds nothing. */
+    hi = map->nmods;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+        if (map->mods[mid].base + map->mods[mid].src->len > offset) {
+            hi = mid;
+        } else {
+            lo = mid + 1u;
         }
     }
     /* EOF-like offsets: map to the last module's end. */
-    {
-        const SourceModule *m = &map->mods[map->nmods - 1];
-        if (out_line != NULL || out_col != NULL) {
-            size_t line = 1;
-            size_t col = 1;
-            source_position(m->src, m->src->len, &line, &col);
-            if (out_line != NULL) {
-                *out_line = line;
-            }
-            if (out_col != NULL) {
-                *out_col = col;
-            }
-        }
-        if (out_mod != NULL) {
-            *out_mod = m;
-        }
-        return true;
+    m = &map->mods[lo < map->nmods ? lo : map->nmods - 1u];
+    local = offset - m->base;
+    if (local > m->src->len) {
+        local = m->src->len;
     }
+    if (out_line != NULL || out_col != NULL) {
+        size_t line = 1;
+        size_t col = 1;
+        source_position(m->src, local, &line, &col);
+        if (out_line != NULL) {
+            *out_line = line;
+        }
+        if (out_col != NULL) {
+            *out_col = col;
+        }
+    }
+    if (out_mod != NULL) {
+        *out_mod = m;
+    }
+    return true;
 }
 
 size_t source_map_total_len(const SourceMap *map) {

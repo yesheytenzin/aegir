@@ -1,0 +1,65 @@
+// test: a &mut field can be viewed as shared through a shared holder
+// expect: 2
+// expect: 2
+// expect: 40
+import collections::vec;
+
+struct Inner {
+    &mut Vec[i64] cells;
+}
+
+struct Outer {
+    &mut Inner inner;
+    &mut i64 count;
+    i64 extra;
+}
+
+i64 at(&Vec[i64] v, i64 i) {
+    return option_unwrap_or[i64](vec_get[i64](v, i), -1);
+}
+
+i64 inner_at(&Inner in, i64 i) {
+    return at(in.cells, i);
+}
+
+i64 outer_at(&Outer o, i64 i) {
+    return at(o.inner.cells, inner_at(o.inner, i)) + o.extra;
+}
+
+&i64 pick(&i64 a) {
+    return a;
+}
+
+i64 counter(&Outer o) {
+    return *pick(o.count);
+}
+
+void grow(&mut Outer o) {
+    i64 x = outer_at(o, outer_at(o, 0));
+    vec_push[i64](o.inner.cells, x);
+}
+
+i32 main() {
+    Vec[i64] v = vec_new[i64]();
+    vec_push[i64](&mut v, 1);
+    vec_push[i64](&mut v, 2);
+    i64 n = 40;
+    {
+        Inner in = Inner {
+            cells: &mut v
+        };
+        Outer o = Outer {
+            inner: &mut in,
+            count: &mut n,
+            extra: 0
+        };
+        grow(&mut o);
+        print_i64(outer_at(&o, 0));
+        print_nl();
+        print_i64(outer_at(&o, outer_at(&o, 0) - 2));
+        print_nl();
+        print_i64(counter(&o));
+        print_nl();
+    }
+    return 0;
+}

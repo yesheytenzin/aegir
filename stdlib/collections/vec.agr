@@ -1,35 +1,57 @@
 // @module collections::vec
-// Growable contiguous vector `Vec<T>` backed by an explicit runtime slot
-// buffer. Element type `T` must be a Copy scalar or `str`.
+// Growable contiguous vector `Vec[T]`. The element type may be any type that
+// holds no reference, slice, or `Thread`, including structs, enums, other
+// collections, and types with a destructor.
 //
 // Allocation: `vec_new` allocates no slots; `vec_push` grows geometrically
-// (4, 8, 16, ... slots) via `buf_reserve`. Call `vec_free` to release the
-// buffer. No global state; not thread-safe (mutating functions require
-// exclusive access).
+// (4, 8, 16, ... slots). A vector destroys its elements and releases its buffer
+// when it goes out of scope; `vec_free` does it earlier. No global state;
+// mutating functions require exclusive access.
 //
 // Stability: stable.
 
-// Growable vector of `T`. Fields are public; prefer the functions below.
+// Growable vector of `T`. It owns its elements: dropping the vector destroys
+// them, last first, and releases the buffer. The fields are read-only outside
+// this module.
 //
 // Stability: stable.
 // @example
 // ```agr
 // i32 main() {
 //     Vec[i32] v = vec_new[i32]();
-//     print_i64(vec_len[i32](&v)); print_nl(); // expect: 0
+//     vec_push[i32](&mut v, 7);
+//     print_i64(v.len); print_nl(); // expect: 1
 //     return 0;
 // }
 // ```
 pub struct Vec[T] {
     buf data;
-    i64 len;
-    i64 cap;
+    pub i64 len;
+    pub i64 cap;
+}
+
+// Destroy the remaining elements, last first, and release the buffer.
+//
+// Stability: stable.
+pub drop[T] Vec[T] {
+    unchecked "invariant: slots 0..len hold initialized T values that this Vec owns" {
+        buf_free[T](self.data, 0, self.len);
+        buf_free[T](self.data);
+    }
+}
+
+// A vector may move to another thread, or be shared with one, when its elements
+// may: no other handle to its buffer exists.
+pub impl[T: Send] Send for Vec[T] {
+}
+
+pub impl[T: Share] Share for Vec[T] {
 }
 
 // Create an empty vector with no allocated slots.
 //
 // Stability: stable.
-// @returns a new empty Vec<T>
+// @returns a new empty Vec[T]
 // @cost no allocation
 // @example
 // ```agr
@@ -51,8 +73,9 @@ pub Vec[T] vec_new[T]() {
 //
 // Stability: stable.
 // @param capacity initial slot capacity (negative is treated as 0)
-// @returns a new Vec<T>
-// @cost allocates `max(capacity, 0) * 16` bytes
+// @returns a new Vec[T]
+// @panics traps R0013 if allocation fails
+// @cost allocates `max(capacity, 0) * sizeof(T)` bytes
 // @example
 // ```agr
 // i32 main() {
@@ -62,19 +85,47 @@ pub Vec[T] vec_new[T]() {
 // }
 // ```
 pub Vec[T] vec_with_capacity[T](i64 capacity) {
-    if (capacity < 0) {
-        capacity = 0;
-    }
-    Vec[T] out = Vec[T] {
-        data: buf_new(),
-        len: 0,
-        cap: 0
-    };
-    if (capacity > 0) {
-        buf_reserve(out.data, capacity);
-        out.cap = capacity;
-    }
+    Vec[T] out = vec_new[T]();
+    vec_reserve[T](&mut out, capacity);
     return out;
+}
+
+// Make room for at least `capacity` elements in total. Never shrinks.
+//
+// Stability: stable.
+// @param self vector to grow
+// @param capacity wanted total slot capacity
+// @panics traps R0013 if allocation fails
+// @cost copies the elements when the buffer grows
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     vec_reserve[i32](&mut v, 10);
+//     print_i64(vec_capacity[i32](&v)); print_nl(); // expect: 10
+//     return 0;
+// }
+// ```
+pub void vec_reserve[T](&mut Vec[T] self, i64 capacity) {
+    if (capacity > self.cap) {
+        unchecked "invariant: data only ever holds slots of T" {
+            buf_reserve[T](self.data, capacity);
+        }
+        self.cap = capacity;
+    }
+}
+
+// Double the capacity of a full vector.
+void vec_grow[T](&mut Vec[T] self) {
+    i64 cap = self.cap;
+    if (cap > 1073741824) {
+        assert(false);
+    }
+    i64 next_cap = cap * 2;
+    if (next_cap < 4) {
+        next_cap = 4;
+    }
+    vec_reserve[T](self, next_cap);
 }
 
 // Append a value to the end of the vector, growing if needed.
@@ -96,31 +147,17 @@ pub Vec[T] vec_with_capacity[T](i64 capacity) {
 // ```
 pub void vec_push[T](&mut Vec[T] self, T value) {
     i64 len = self.len;
-    i64 cap = self.cap;
-    i64 next_len = slot_try_push[T](self.data, len, cap, value);
-    if (next_len >= 0) {
-        self.len = next_len;
-        return;
+    if (len == self.cap) {
+        vec_grow[T](self);
     }
-    if (len == cap) {
-        if (cap > 1073741824) {
-            assert(false);
-        }
-        i64 next_cap = cap * 2;
-        if (next_cap < 4) {
-            next_cap = 4;
-        }
-        buf_reserve(self.data, next_cap);
-        self.cap = next_cap;
+    unchecked "invariant: len < cap, so slot len exists and holds no value yet" {
         slot_store[T](self.data, len, value);
-        self.len = len + 1;
-        return;
     }
-    slot_store[T](self.data, len, value);
     self.len = len + 1;
 }
 
-// Return a copy of the element at `index`, or None when out of range.
+// Return a copy of the element at `index`, or None when out of range. `T` must
+// be Copy; use `vec_at` or `vec_ref` to borrow any other element.
 //
 // Stability: stable.
 // @param self vector to read
@@ -137,11 +174,126 @@ pub void vec_push[T](&mut Vec[T] self, T value) {
 //     return 0;
 // }
 // ```
-pub Option[T] vec_get[T](&Vec[T] self, i64 index) {
-    return slot_get_opt[T](self.data, index, self.len);
+pub Option[T] vec_get[T: Copy](&Vec[T] self, i64 index) {
+    unchecked "invariant: slots 0..len hold initialized Copy values" {
+        return slot_get_opt[T](self.data, index, self.len);
+    }
 }
 
-// Replace the element at `index`. Returns false when out of range.
+// Borrow the element at `index`. The vector stays borrowed while the
+// reference is in use.
+//
+// Stability: stable.
+// @param self vector to borrow from
+// @param index zero-based index
+// @returns a reference to the element
+// @panics traps R0010 when `index` is out of range
+// @cost O(1), no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Vec[str] v = vec_new[str]();
+//     vec_push[str](&mut v, "a");
+//     print_str(*vec_at[str](&v, 0)); print_nl(); // expect: a
+//     return 0;
+// }
+// ```
+pub &T vec_at[T](&Vec[T] self, i64 index) {
+    if (index >= self.len) {
+        index = -1;
+    }
+    unchecked "invariant: slots 0..len hold initialized T values that this Vec owns" {
+        return slot_load[&T](self.data, index);
+    }
+}
+
+// Borrow the element at `index`, or None when out of range. The vector
+// stays borrowed while the result is in use.
+//
+// Stability: stable.
+// @param self vector to borrow from
+// @param index zero-based index
+// @returns Some(reference) or None
+// @cost O(1), no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Vec[str] v = vec_new[str]();
+//     vec_push[str](&mut v, "a");
+//     match (vec_ref[str](&v, 0)) {
+//         Option::Some(s) => { print_str(*s); print_nl(); } // expect: a
+//         Option::None => { }
+//     }
+//     return 0;
+// }
+// ```
+pub Option[&T] vec_ref[T](&Vec[T] self, i64 index) {
+    if (index < 0 || index >= self.len) {
+        return Option[&T]::None;
+    }
+    unchecked "invariant: slots 0..len hold initialized T values that this Vec owns" {
+        return Option[&T]::Some(slot_load[&T](self.data, index));
+    }
+}
+
+// Borrow the element at `index` mutably. The vector stays borrowed while the
+// reference is in use.
+//
+// Stability: stable.
+// @param self vector to borrow from
+// @param index zero-based index
+// @returns a reference to the element
+// @panics traps R0010 when `index` is out of range
+// @cost O(1), no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Vec[str] v = vec_new[str]();
+//     vec_push[str](&mut v, "a");
+//     print_str(*vec_at_mut[str](&mut v, 0)); print_nl(); // expect: a
+//     return 0;
+// }
+// ```
+pub &mut T vec_at_mut[T](&mut Vec[T] self, i64 index) {
+    if (index >= self.len) {
+        index = -1;
+    }
+    unchecked "invariant: slots 0..len hold initialized T values that this Vec owns" {
+        return slot_load[&mut T](self.data, index);
+    }
+}
+
+// Borrow the element at `index` mutably, or None when out of range. The vector
+// stays borrowed while the result is in use.
+//
+// Stability: stable.
+// @param self vector to borrow from
+// @param index zero-based index
+// @returns Some(reference) or None
+// @cost O(1), no allocation
+// @example
+// ```agr
+// i32 main() {
+//     Vec[str] v = vec_new[str]();
+//     vec_push[str](&mut v, "a");
+//     match (vec_ref_mut[str](&mut v, 0)) {
+//         Option::Some(s) => { print_str(*s); print_nl(); } // expect: a
+//         Option::None => { }
+//     }
+//     return 0;
+// }
+// ```
+pub Option[&mut T] vec_ref_mut[T](&mut Vec[T] self, i64 index) {
+    if (index < 0 || index >= self.len) {
+        return Option[&mut T]::None;
+    }
+    unchecked "invariant: slots 0..len hold initialized T values that this Vec owns" {
+        return Option[&mut T]::Some(slot_load[&mut T](self.data, index));
+    }
+}
+
+// Replace the element at `index` and destroy the old one. Returns false, and
+// destroys `value`, when out of range.
 //
 // Stability: stable.
 // @param self vector to mutate
@@ -162,8 +314,70 @@ pub bool vec_set[T](&mut Vec[T] self, i64 index, T value) {
     if (index < 0 || index >= self.len) {
         return false;
     }
-    slot_store[T](self.data, index, value);
+    unchecked "invariant: slots 0..len hold initialized T values that this Vec owns" {
+        buf_free[T](self.data, index, index + 1);
+        slot_store[T](self.data, index, value);
+    }
     return true;
+}
+
+// Put `value` at `index` and return the element that was there.
+//
+// Stability: stable.
+// @param self vector to mutate
+// @param index zero-based index
+// @param value replacement value
+// @returns the previous element
+// @panics traps R0010 when `index` is out of range
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     vec_push[i32](&mut v, 1);
+//     print_i32(vec_replace[i32](&mut v, 0, 5)); print_nl(); // expect: 1
+//     return 0;
+// }
+// ```
+pub T vec_replace[T](&mut Vec[T] self, i64 index, T value) {
+    if (index >= self.len) {
+        index = -1;
+    }
+    unchecked "invariant: slots 0..len hold initialized T values that this Vec owns" {
+        T old = slot_load[T](self.data, index);
+        slot_store[T](self.data, index, value);
+        return old;
+    }
+}
+
+// Exchange the elements at `a` and `b`.
+//
+// Stability: stable.
+// @param self vector to mutate
+// @param a zero-based index
+// @param b zero-based index
+// @panics traps R0010 when an index is out of range
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     vec_push[i32](&mut v, 1);
+//     vec_push[i32](&mut v, 2);
+//     vec_swap[i32](&mut v, 0, 1);
+//     print_i32(*vec_at[i32](&v, 0)); print_nl(); // expect: 2
+//     return 0;
+// }
+// ```
+pub void vec_swap[T](&mut Vec[T] self, i64 a, i64 b) {
+    if (a >= self.len || b < 0 || b >= self.len) {
+        a = -1;
+    }
+    unchecked "invariant: slots 0..len hold initialized T values that this Vec owns" {
+        T moved = slot_load[T](self.data, a);
+        slot_store[T](self.data, a, slot_load[T](self.data, b));
+        slot_store[T](self.data, b, moved);
+    }
 }
 
 // Remove and return the last element, or None when empty.
@@ -187,14 +401,150 @@ pub Option[T] vec_pop[T](&mut Vec[T] self) {
         return Option[T]::None;
     }
     self.len = self.len - 1;
-    return Option[T]::Some(slot_load[T](self.data, self.len));
+    unchecked "invariant: slots 0..len hold initialized T values that this Vec owns" {
+        return Option[T]::Some(slot_load[T](self.data, self.len));
+    }
 }
 
-// Set the length to zero without freeing the buffer.
+// Insert `value` before the element at `index`; `index == len` appends.
+//
+// Stability: stable.
+// @param self vector to mutate
+// @param index zero-based position
+// @param value value to insert
+// @panics traps R0010 when `index` is not in 0..=len
+// @cost O(len - index) moves
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     vec_push[i32](&mut v, 2);
+//     vec_insert[i32](&mut v, 0, 1);
+//     print_i32(*vec_at[i32](&v, 0)); print_nl(); // expect: 1
+//     return 0;
+// }
+// ```
+pub void vec_insert[T](&mut Vec[T] self, i64 index, T value) {
+    i64 at = self.len;
+    if (at == self.cap) {
+        vec_grow[T](self);
+    }
+    if (index < 0 || index > at) {
+        at = -1;
+        index = -1;
+    }
+    unchecked "invariant: slots 0..len hold initialized T values that this Vec owns" {
+        while (at > index) {
+            slot_store[T](self.data, at, slot_load[T](self.data, at - 1));
+            at = at - 1;
+        }
+        slot_store[T](self.data, index, value);
+    }
+    self.len = self.len + 1;
+}
+
+// Remove and return the element at `index`, keeping the order of the rest.
+//
+// Stability: stable.
+// @param self vector to mutate
+// @param index zero-based index
+// @returns the removed element
+// @panics traps R0010 when `index` is out of range
+// @cost O(len - index) moves
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     vec_push[i32](&mut v, 1);
+//     vec_push[i32](&mut v, 2);
+//     print_i32(vec_remove[i32](&mut v, 0)); print_nl(); // expect: 1
+//     return 0;
+// }
+// ```
+pub T vec_remove[T](&mut Vec[T] self, i64 index) {
+    i64 last = self.len - 1;
+    if (index > last) {
+        index = -1;
+    }
+    unchecked "invariant: slots 0..len hold initialized T values that this Vec owns" {
+        T out = slot_load[T](self.data, index);
+        while (index < last) {
+            slot_store[T](self.data, index, slot_load[T](self.data, index + 1));
+            index = index + 1;
+        }
+        self.len = last;
+        return out;
+    }
+}
+
+// Remove and return the element at `index`; the last element takes its place.
+//
+// Stability: stable.
+// @param self vector to mutate
+// @param index zero-based index
+// @returns the removed element
+// @panics traps R0010 when `index` is out of range
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     vec_push[i32](&mut v, 1);
+//     vec_push[i32](&mut v, 2);
+//     print_i32(vec_swap_remove[i32](&mut v, 0)); print_nl(); // expect: 1
+//     return 0;
+// }
+// ```
+pub T vec_swap_remove[T](&mut Vec[T] self, i64 index) {
+    i64 last = self.len - 1;
+    if (index > last) {
+        index = -1;
+    }
+    unchecked "invariant: slots 0..len hold initialized T values that this Vec owns" {
+        T out = slot_load[T](self.data, index);
+        if (index != last) {
+            slot_store[T](self.data, index, slot_load[T](self.data, last));
+        }
+        self.len = last;
+        return out;
+    }
+}
+
+// Destroy the elements from `len` on, last first. Does nothing when shorter.
+//
+// Stability: stable.
+// @param self vector to shorten
+// @param len number of elements to keep (negative is treated as 0)
+// @cost O(removed elements) when `T` has a destructor
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_new[i32]();
+//     vec_push[i32](&mut v, 1);
+//     vec_push[i32](&mut v, 2);
+//     vec_truncate[i32](&mut v, 1);
+//     print_i64(vec_len[i32](&v)); print_nl(); // expect: 1
+//     return 0;
+// }
+// ```
+pub void vec_truncate[T](&mut Vec[T] self, i64 len) {
+    i64 old = self.len;
+    if (len < 0) {
+        len = 0;
+    }
+    if (len < old) {
+        self.len = len;
+        unchecked "invariant: slots 0..len hold initialized T values that this Vec owns" {
+            buf_free[T](self.data, len, old);
+        }
+    }
+}
+
+// Destroy every element, last first, and keep the buffer.
 //
 // Stability: stable.
 // @param self vector to clear
-// @cost O(1), no allocation
+// @cost O(1), or O(len) when `T` has a destructor; no allocation
 // @example
 // ```agr
 // i32 main() {
@@ -206,7 +556,7 @@ pub Option[T] vec_pop[T](&mut Vec[T] self) {
 // }
 // ```
 pub void vec_clear[T](&mut Vec[T] self) {
-    self.len = 0;
+    vec_truncate[T](self, 0);
 }
 
 // Number of elements in the vector.
@@ -227,6 +577,24 @@ pub i64 vec_len[T](&Vec[T] self) {
     return self.len;
 }
 
+// Number of elements the vector can hold without growing.
+//
+// Stability: stable.
+// @param self vector to inspect
+// @returns slot capacity
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     Vec[i32] v = vec_with_capacity[i32](3);
+//     print_i64(vec_capacity[i32](&v)); print_nl(); // expect: 3
+//     return 0;
+// }
+// ```
+pub i64 vec_capacity[T](&Vec[T] self) {
+    return self.cap;
+}
+
 // True when the vector has zero elements.
 //
 // Stability: stable.
@@ -245,8 +613,8 @@ pub bool vec_is_empty[T](&Vec[T] self) {
     return self.len == 0;
 }
 
-// Release the backing slot buffer and reset length/capacity to zero.
-// The vector must not be used until reinitialized with vec_new.
+// Destroy the elements and release the buffer now instead of at the end of the
+// vector's scope. The vector is empty afterwards and can be used again.
 //
 // Stability: stable.
 // @param self vector to free
@@ -262,9 +630,9 @@ pub bool vec_is_empty[T](&Vec[T] self) {
 // }
 // ```
 pub void vec_free[T](&mut Vec[T] self) {
+    vec_truncate[T](self, 0);
     unchecked "waiver: stdlib-vec-free-001" {
         buf_free(self.data);
     }
-    self.len = 0;
     self.cap = 0;
 }

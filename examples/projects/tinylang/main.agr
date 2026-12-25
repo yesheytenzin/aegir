@@ -1,0 +1,71 @@
+// Interpreter for a small scripting language.
+//
+// Usage: main run <file> | main ast <file> | main eval <code>
+// Exit codes: 0 success, 1 program error, 2 wrong usage.
+import ast;
+import collections::vec;
+import interp;
+import lexer;
+import parser;
+import value;
+
+void execute(str source, bool only_print) {
+    Vec[Node] nodes = vec_new[Node]();
+    Vec[str] names = vec_new[str]();
+    Vec[str] texts = vec_new[str]();
+    Vec[Vec[Value]] lists = vec_new[Vec[Value]]();
+    Vec[Function] functions = vec_new[Function]();
+    Vec[Scope] scopes = vec_new[Scope]();
+    Vec[Binding] bindings = vec_new[Binding]();
+    Ast ast = Ast {
+        nodes: &mut nodes,
+        names: &mut names
+    };
+    Lexer lex = lexer_new(source);
+    i64 program = parse_program(&mut ast, &mut lex);
+    if (only_print) {
+        ast_print_list(&ast, program, 0);
+        return;
+    }
+    Heap heap = Heap {
+        texts: &mut texts,
+        lists: &mut lists,
+        functions: &mut functions,
+        scopes: &mut scopes,
+        bindings: &mut bindings
+    };
+    interpret(&mut ast, &mut heap, program);
+}
+
+i32 main() {
+    str command = "";
+    if (arg_count() == 2) {
+        command = arg_at(0);
+    }
+    str source = "";
+    if (command == "eval") {
+        source = arg_at(1);
+    } else if (command != "run" && command != "ast") {
+        eprint_str("usage: main run <file> | main ast <file> | main eval <code>\n");
+        return 2;
+    } else if (!fs_read_file(arg_at(1), &mut source)) {
+        eprint_str($"cannot read {arg_at(1)}\n");
+        return 2;
+    }
+    try {
+        execute(source, command == "ast");
+    } catch (err) {
+        match (err) {
+            Error::Message(reason) => {
+                print_str(reason);
+                print_nl();
+            }
+            Error::Code(code) => {
+                print_str($"error {code}");
+                print_nl();
+            }
+        }
+        return 1;
+    }
+    return 0;
+}

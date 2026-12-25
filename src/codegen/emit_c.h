@@ -10,13 +10,16 @@ typedef struct EmitCOptions {
     bool emit_line_comments;
     bool trap_frames; /* emit rt_frame_enter/leave and rt_set_loc calls */
     const char *source_path; /* source path used in #line and trap frames */
-    /* Optional per-function definition mask for split LTO compilation units.
-     * Non-owned defined functions are declared extern; owned functions use
-     * external linkage; non-entry units omit main and globals are defined by
-     * the entry unit. */
+    /* Optional per-function definition mask for one part of a split program.
+     * Owned functions use external linkage, other functions the part uses are
+     * declared extern, and only the entry part defines main and globals. */
     const bool *emit_defs;
     bool emit_main;
     bool define_globals;
+    /* With emit_defs, the functions used outside the part that owns them. The
+     * others stay static. NULL treats every function as shared. */
+    const bool *shared;
+    bool copy_small; /* private copies of small functions from other parts */
 } EmitCOptions;
 
 /* Emit deterministic plain C11 for a verified bytecode module. Returns false

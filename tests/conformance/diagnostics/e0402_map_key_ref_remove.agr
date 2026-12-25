@@ -1,0 +1,13 @@
+// test: removing from a Map through a reference to its own key
+// expect-error: E0402
+// expect-error-span: 11:42-11:43
+import collections::map;
+bool forget(&mut Map[str, i64] m, &str key) {
+    return map_remove[str, i64](m, *key);
+}
+i32 main() {
+    Map[str, i64] m = map_new[str, i64]();
+    map_insert[str, i64](&mut m, "a", 1);
+    forget(&mut m, map_key_ref[str, i64](&m, 0));
+    return 0;
+}

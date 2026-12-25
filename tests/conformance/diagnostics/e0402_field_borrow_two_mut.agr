@@ -1,0 +1,16 @@
+// test: two mutable borrows of one struct cannot be live together
+// expect-error: E0402
+// expect-error-span: 14:25-14:26
+struct P {
+    i64 x;
+}
+void swap_ints(&mut i64 a, &mut i64 b) {
+    i64 t = *a;
+    *a = *b;
+    *b = t;
+}
+i32 main() {
+    P p = P { x: 1 };
+    swap_ints(&mut p.x, &mut p.x);
+    return 0;
+}

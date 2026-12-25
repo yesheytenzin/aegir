@@ -8,6 +8,17 @@
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC optimize ("no-if-conversion", "no-unroll-loops")
 #endif
+#if defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wtype-limits"
+#pragma GCC diagnostic ignored "-Wtautological-compare"
+#endif
+#if defined(__clang__)
+#pragma GCC diagnostic ignored "-Wself-assign"
+#pragma GCC diagnostic ignored "-Wparentheses-equality"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#pragma GCC diagnostic ignored "-Wuninitialized"
+#endif
 
 typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;
 _Static_assert(sizeof(ag_str) == 16u, "ag_str layout");
@@ -41,26 +52,6 @@ typedef struct ag_ty_14 {
 _Static_assert(sizeof(ag_ty_14) == 24u, "enum layout");
 _Static_assert(offsetof(ag_ty_14, tag) == 0u, "enum tag");
 
-typedef union ag_val {
-    bool b;
-    int32_t i32;
-    int64_t i64;
-    uint32_t u32;
-    uint64_t u64;
-    float f32;
-    double f64;
-    ag_str str;
-    ag_slice slice;
-    void *ptr;
-    RtChan *chan;
-    RtMutex *mutex;
-    RtAtomic *atomic;
-    RtThread *thread;
-    RtBuf *buf;
-    ag_fn c_fn;
-    ag_ty_14 a14;
-} ag_val;
-
 
 static int32_t ag_fn_0(void);
 static void ag_fn_1(void);
@@ -82,153 +73,100 @@ static void ag_fn_16(void);
 static void ag_fn_17(void);
 static void ag_fn_18(void);
 static void ag_fn_19(void);
+static void ag_fn_20(ag_ty_14 ag_l0);
 
 static int32_t ag_fn_0(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
 #line 4 "examples/tour/hello.agr"
-    ag_s[0].str.ptr = ag_strtab_0;
-    ag_s[0].str.len = UINT32_C(13);
-    rt_print_str(ag_s[0].str.ptr, ag_s[0].str.len);
+    rt_print_str(ag_strtab_0, UINT32_C(13));
 #line 5 "examples/tour/hello.agr"
     rt_print_nl();
 #line 6 "examples/tour/hello.agr"
-    ag_s[0].i32 = rt_bits_i32(0x00000000U);
-    return ag_s[0].i32;
-    rt_trap(RT_TRAP_R0000);
+    return 0;
 }
 
 static void ag_fn_1(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_2(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_3(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_4(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_5(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_6(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_7(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_8(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_9(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_10(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_11(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_12(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_13(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_14(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_15(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_16(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_17(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_18(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_19(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_20(ag_ty_14 ag_l0) {
+#line 53 "examples/tour/hello.agr"
+    if (!(ag_l0.tag == UINT32_C(0))) goto L9;
+    rt_str_release_fast(ag_l0.u.v0.f0.ptr, ag_l0.u.v0.f0.len);
+    return;
+L9: ;
+    return;
 }
 
 int main(int argc, char **argv) {
@@ -255,6 +193,7 @@ int main(int argc, char **argv) {
     (void)&ag_fn_17;
     (void)&ag_fn_18;
     (void)&ag_fn_19;
+    (void)&ag_fn_20;
     int32_t ag_rc = ag_fn_0();
     if (rt_exc_pending()) rt_exc_trap_uncaught();
     return (int)((uint32_t)ag_rc & 0xFFu);

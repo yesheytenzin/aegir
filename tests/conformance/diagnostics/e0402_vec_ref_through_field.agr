@@ -1,0 +1,12 @@
+// test: a Vec reached through a stored &mut is protected
+// expect-error: E0402
+// expect-error-span: 10:73-10:74
+import collections::vec;
+struct C { &mut Vec[i64] v; }
+i32 main() {
+    Vec[i64] v = vec_new[i64]();
+    vec_push[i64](&mut v, 1);
+    C c = C { v: &mut v };
+    match (vec_ref[i64](c.v, 0)) { Option::Some(p) => { vec_free[i64](c.v); print_i64(*p); } Option::None => { } }
+    return 0;
+}

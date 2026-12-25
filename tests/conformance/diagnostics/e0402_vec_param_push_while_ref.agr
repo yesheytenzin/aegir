@@ -1,0 +1,19 @@
+// test: a &mut Vec parameter cannot grow while its element is borrowed
+// expect-error: E0402
+// expect-error-span: 8:27-8:28
+import collections::vec;
+void grow(&mut Vec[str] v) {
+    match (vec_ref_mut[str](v, 0)) {
+        Option::Some(s) => {
+            vec_push[str](v, "b");
+            *s = "c";
+        }
+        Option::None => { }
+    }
+}
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    grow(&mut v);
+    return 0;
+}

@@ -1,0 +1,194 @@
+// Text helpers: characters, escaping and lines.
+import collections::vec;
+import text::string;
+
+pub str text_at(&Vec[str] v, i64 i) {
+    match (vec_get[str](v, i)) {
+        Option::Some(x) => {
+            return x;
+        }
+        Option::None => {
+            throw Error::Message($"internal error: line {i} does not exist");
+        }
+    }
+}
+
+pub i64 int_at(&Vec[i64] v, i64 i) {
+    return option_unwrap_or[i64](vec_get[i64](v, i), 0);
+}
+
+pub str rest_of(str text, i64 start) {
+    if (start >= str_len(text)) {
+        return "";
+    }
+    return str_slice(text, start, str_len(text) - start);
+}
+
+pub str between(str text, i64 start, i64 end) {
+    return str_slice(text, start, end - start);
+}
+
+pub bool is_space(i32 c) {
+    return c == 32 || c == 9 || c == 10 || c == 13;
+}
+
+pub bool is_digit(i32 c) {
+    return c >= 48 && c <= 57;
+}
+
+pub bool is_word(i32 c) {
+    return is_digit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c >= 128;
+}
+
+// The byte at `i`, or a space outside the text.
+pub i32 byte_at(str text, i64 i) {
+    if (i < 0 || i >= str_len(text)) {
+        return 32;
+    }
+    return text[i];
+}
+
+// How many times `c` is repeated at `i`.
+pub i64 run_length(str text, i64 i, i32 c) {
+    i64 end = i;
+    while (end < str_len(text) && text[end] == c) {
+        end += 1;
+    }
+    return end - i;
+}
+
+// Leading spaces. A tab counts as four.
+pub i64 indent_of(str line) {
+    i64 columns = 0;
+    for (i64 i = 0; i < str_len(line); i += 1) {
+        if (line[i] == 9) {
+            columns += 4;
+        } else if (line[i] == 32) {
+            columns += 1;
+        } else {
+            break;
+        }
+    }
+    return columns;
+}
+
+// Remove up to `columns` columns of leading space.
+pub str unindent(str line, i64 columns) {
+    i64 removed = 0;
+    i64 i = 0;
+    while (i < str_len(line) && removed < columns) {
+        if (line[i] == 9) {
+            removed += 4;
+        } else if (line[i] == 32) {
+            removed += 1;
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    return rest_of(line, i);
+}
+
+pub str escape_html(str text) {
+    str out = "";
+    i64 plain = 0;
+    for (i64 i = 0; i < str_len(text); i += 1) {
+        i32 c = text[i];
+        str entity = "";
+        if (c == 38) {
+            entity = "&amp;";
+        } else if (c == 60) {
+            entity = "&lt;";
+        } else if (c == 62) {
+            entity = "&gt;";
+        } else if (c == 34) {
+            entity = "&quot;";
+        }
+        if (str_len(entity) > 0) {
+            out = $"{out}{between(text, plain, i)}{entity}";
+            plain = i + 1;
+        }
+    }
+    if (plain == 0) {
+        return text;
+    }
+    return $"{out}{rest_of(text, plain)}";
+}
+
+// A name for links to a heading: lower case words joined by `-`.
+pub str slug_of(str title) {
+    str upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    str lower = "abcdefghijklmnopqrstuvwxyz";
+    str slug = "";
+    bool gap = false;
+    for (i64 i = 0; i < str_len(title); i += 1) {
+        i32 c = title[i];
+        // Letters outside ASCII are left out.
+        if (!is_word(c) || c >= 128) {
+            gap = str_len(slug) > 0;
+            continue;
+        }
+        if (gap) {
+            slug = $"{slug}-";
+            gap = false;
+        }
+        i64 letter = str_find_byte(upper, c);
+        if (letter >= 0) {
+            slug = $"{slug}{str_slice(lower, letter, 1)}";
+        } else {
+            slug = $"{slug}{str_slice(title, i, 1)}";
+        }
+    }
+    if (slug == "") {
+        return "section";
+    }
+    return slug;
+}
+
+// Lines of a document with their numbers in the source file.
+pub struct Lines {
+    &mut Vec[str] text;
+    &mut Vec[i64] number;
+}
+
+pub void lines_push(&mut Lines lines, str text, i64 number) {
+    vec_push[str](lines.text, text);
+    vec_push[i64](lines.number, number);
+}
+
+pub i64 lines_count(&Lines lines) {
+    return vec_len[str](lines.text);
+}
+
+pub str line_text(&Lines lines, i64 i) {
+    return text_at(lines.text, i);
+}
+
+pub i64 line_number(&Lines lines, i64 i) {
+    return int_at(lines.number, i);
+}
+
+pub bool is_blank(&Lines lines, i64 i) {
+    return str_trim(line_text(lines, i)) == "";
+}
+
+// Split `text` into lines without their line breaks.
+pub void split_lines(str text, &mut Lines lines) {
+    i64 start = 0;
+    i64 number = 1;
+    for (i64 i = 0; i <= str_len(text); i += 1) {
+        if (i < str_len(text) && text[i] != 10) {
+            continue;
+        }
+        if (i == str_len(text) && i == start) {
+            return;
+        }
+        i64 end = i;
+        if (end > start && text[end - 1] == 13) {
+            end -= 1;
+        }
+        lines_push(lines, between(text, start, end), number);
+        start = i + 1;
+        number += 1;
+    }
+}

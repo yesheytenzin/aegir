@@ -1,0 +1,88 @@
+// The write-ahead log.
+//
+// One record per line: sequence number, CRC-32, a flag and the payload.
+//
+//     3 5f0c1d22 + SET "name" "value" -1
+//     4 91e27a10 . DEL "other"
+//
+// `.` marks the last record of a transaction. The checksum covers the sequence
+// number, the flag and the payload, so moved and changed lines are both found.
+import collections::vec;
+import text::string;
+import util;
+
+pub struct Log {
+    &mut Vec[str] lines;
+}
+
+pub struct Record {
+    bool last;
+    str payload;
+}
+
+str body_of(str flag, str payload) {
+    return $"{flag} {payload}";
+}
+
+str checksum_of(i64 number, str body) {
+    u32 sum = crc32($"{number} {body}");
+    return $"{sum:08x}";
+}
+
+pub i64 log_length(&Log log) {
+    return vec_len[str](log.lines);
+}
+
+pub str log_line(&Log log, i64 i) {
+    return text_at(log.lines, i);
+}
+
+pub void log_append(&mut Log log, str payload, bool last) {
+    i64 number = vec_len[str](log.lines) + 1;
+    str flag = "+";
+    if (last) {
+        flag = ".";
+    }
+    str body = body_of(flag, payload);
+    str line = $"{number} {checksum_of(number, body)} {body}";
+    vec_push[str](log.lines, line);
+}
+
+pub void log_cut(&mut Log log, i64 length) {
+    cut_texts(log.lines, length);
+}
+
+// Lose the last `bytes` bytes, line breaks included, as a power failure would.
+pub void log_tear(&mut Log log, i64 bytes) {
+    i64 left = bytes;
+    while (left > 0 && vec_len[str](log.lines) > 0) {
+        str line = option_unwrap_or[str](vec_pop[str](log.lines), "");
+        if (str_len(line) + 1 > left) {
+            str kept = str_slice(line, 0, str_len(line) + 1 - left);
+            vec_push[str](log.lines, kept);
+            return;
+        }
+        left -= str_len(line) + 1;
+    }
+}
+
+// Check line `i` and return its record, or what is wrong with it.
+pub Result[Record, str] log_record(&Log log, i64 i) {
+    str line = log_line(log, i);
+    str number = $"{i + 1} ";
+    if (!str_starts_with(line, number)) {
+        return Result[Record, str]::Err("wrong sequence number");
+    }
+    i64 sum_at = str_len(number);
+    i64 body_at = sum_at + 9;
+    if (str_len(line) < body_at + 3) {
+        return Result[Record, str]::Err("record is cut short");
+    }
+    str body = str_slice(line, body_at, str_len(line) - body_at);
+    if (str_slice(line, sum_at, 9) != $"{checksum_of(i + 1, body)} ") {
+        return Result[Record, str]::Err("wrong checksum");
+    }
+    return Result[Record, str]::Ok(Record {
+        last: body[0] == 46, payload: str_slice(body, 2, str_len(body) - 2)
+    });
+}

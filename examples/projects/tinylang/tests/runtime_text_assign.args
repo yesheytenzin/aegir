@@ -1,0 +1,2 @@
+eval
+let t = "abc"; t[0] = "x";

@@ -8,6 +8,17 @@
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC optimize ("no-if-conversion", "no-unroll-loops")
 #endif
+#if defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wtype-limits"
+#pragma GCC diagnostic ignored "-Wtautological-compare"
+#endif
+#if defined(__clang__)
+#pragma GCC diagnostic ignored "-Wself-assign"
+#pragma GCC diagnostic ignored "-Wparentheses-equality"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#pragma GCC diagnostic ignored "-Wuninitialized"
+#endif
 
 typedef struct ag_str { const uint8_t *ptr; uint32_t len; } ag_str;
 _Static_assert(sizeof(ag_str) == 16u, "ag_str layout");
@@ -46,28 +57,6 @@ typedef struct ag_ty_15 {
 _Static_assert(sizeof(ag_ty_15) == 24u, "enum layout");
 _Static_assert(offsetof(ag_ty_15, tag) == 0u, "enum tag");
 
-typedef union ag_val {
-    bool b;
-    int32_t i32;
-    int64_t i64;
-    uint32_t u32;
-    uint64_t u64;
-    float f32;
-    double f64;
-    ag_str str;
-    ag_slice slice;
-    void *ptr;
-    RtChan *chan;
-    RtMutex *mutex;
-    RtAtomic *atomic;
-    RtThread *thread;
-    RtBuf *buf;
-    ag_fn c_fn;
-    ag_ty_14 a14;
-    ag_ty_15 a15;
-    ag_ty_16 a16;
-} ag_val;
-
 
 static int32_t ag_fn_0(ag_ty_14 * ag_l0);
 static int32_t ag_fn_1(void);
@@ -90,261 +79,148 @@ static void ag_fn_17(void);
 static void ag_fn_18(void);
 static void ag_fn_19(void);
 static void ag_fn_20(void);
+static void ag_fn_21(ag_ty_15 ag_l0);
 
 static int32_t ag_fn_0(ag_ty_14 * ag_l0) {
-    (void)ag_l0;
-    ag_val ag_s[2] = {0};
-    (void)ag_s;
-    int64_t ag_l1 = {0};
-    (void)ag_l1;
-    int32_t ag_l2 = {0};
-    (void)ag_l2;
-    int32_t ag_l3 = {0};
-    (void)ag_l3;
-    int64_t ag_l4 = {0};
-    (void)ag_l4;
+    int64_t ag_l1 = INT64_C(0);
+    int32_t ag_l2 = 0;
+    int32_t ag_l3 = 0;
 #line 6 "tests/golden/inputs/aggregate_array_access.agr"
-    ag_s[0].i64 = rt_bits_i64(UINT64_C(0x0000000000000000));
-    ag_l1 = ag_s[0].i64;
+    ag_l1 = INT64_C(0);
 #line 7 "tests/golden/inputs/aggregate_array_access.agr"
-    ag_s[0].i32 = rt_bits_i32(0x00000000U);
-    ag_l2 = ag_s[0].i32;
+    ag_l2 = 0;
 #line 8 "tests/golden/inputs/aggregate_array_access.agr"
 L4: ;
-    ag_s[0].i64 = ag_l1;
-    ag_s[1].i64 = rt_bits_i64(UINT64_C(0x0000000000000004));
-    ag_s[0].b = (ag_s[0].i64 < ag_s[1].i64);
-    if (!ag_s[0].b) goto L23;
+    if (!(ag_l1 < INT64_C(4))) goto L23;
 #line 9 "tests/golden/inputs/aggregate_array_access.agr"
-    ag_s[0].ptr = ag_l0;
-    { int64_t ag_i = ag_l1; int32_t ag_t = ((ag_ty_14 *)ag_s[0].ptr)->f0.d[ag_i]; ag_s[0].i32 = ag_t; }
-    ag_l3 = ag_s[0].i32;
-    ag_s[0].i32 = ag_l2;
-    ag_s[1].i32 = ag_l3;
-    ag_s[0].i32 = rt_add_i32(ag_s[0].i32, ag_s[1].i32);
-    ag_l2 = ag_s[0].i32;
+    ag_l3 = (*(ag_ty_14 *)ag_l0).f0.d[ag_l1];
+    ag_l2 = rt_add_i32(ag_l2, ag_l3);
 #line 10 "tests/golden/inputs/aggregate_array_access.agr"
-    ag_s[0].i64 = ag_l1;
-    ag_s[1].i64 = rt_bits_i64(UINT64_C(0x0000000000000001));
-    ag_s[0].i64 = (int64_t)((uint64_t)ag_s[0].i64 + (uint64_t)ag_s[1].i64);
-    ag_l1 = ag_s[0].i64;
+    ag_l1 = ((int64_t)((uint64_t)ag_l1 + (uint64_t)INT64_C(1)));
     goto L4;
 #line 12 "tests/golden/inputs/aggregate_array_access.agr"
 L23: ;
-    ag_s[0].i32 = ag_l2;
-    return ag_s[0].i32;
-    rt_trap(RT_TRAP_R0000);
+    return ag_l2;
 }
 
 static int32_t ag_fn_1(void) {
-    ag_val ag_s[4] = {0};
-    (void)ag_s;
     ag_ty_16 ag_l0 = {0};
-    (void)ag_l0;
     ag_ty_14 ag_l1 = {0};
-    (void)ag_l1;
-    void * ag_l2 = {0};
-    (void)ag_l2;
-    int64_t ag_l3 = {0};
-    (void)ag_l3;
-    int32_t ag_l4 = {0};
-    (void)ag_l4;
-    int32_t ag_l5 = {0};
-    (void)ag_l5;
-    int64_t ag_l6 = {0};
-    (void)ag_l6;
+    void * ag_l2 = NULL;
+    int64_t ag_l3 = INT64_C(0);
+    int32_t ag_l4 = 0;
+    int32_t ag_l5 = 0;
 #line 16 "tests/golden/inputs/aggregate_array_access.agr"
-    ag_s[0].i32 = rt_bits_i32(0x00000001U);
-    ag_s[1].i32 = rt_bits_i32(0x00000002U);
-    ag_s[2].i32 = rt_bits_i32(0x00000003U);
-    ag_s[3].i32 = rt_bits_i32(0x00000004U);
-    { ag_ty_16 ag_t = {0};
-      ag_t.d[0] = ag_s[0].i32;
-      ag_t.d[1] = ag_s[1].i32;
-      ag_t.d[2] = ag_s[2].i32;
-      ag_t.d[3] = ag_s[3].i32;
-      ag_s[0].a16 = ag_t; }
-    ag_l0 = ag_s[0].a16;
-    ag_s[0].a16 = ag_l0;
-    { ag_ty_14 ag_t = {0};
-      ag_t.f0 = ag_s[0].a16;
-      ag_s[0].a14 = ag_t; }
-    ag_l1 = ag_s[0].a14;
+    ag_l0 = ((ag_ty_16){ .d = { 1, 2, 3, 4 } });
+    ag_l1 = ((ag_ty_14){ ag_l0 });
 #line 17 "tests/golden/inputs/aggregate_array_access.agr"
-    ag_s[0].ptr = (void *)&ag_l1;
-    ag_l2 = ag_s[0].ptr;
+    ag_l2 = ((void *)&ag_l1);
 #line 6 "tests/golden/inputs/aggregate_array_access.agr"
-    ag_s[0].i64 = rt_bits_i64(UINT64_C(0x0000000000000000));
-    ag_l3 = ag_s[0].i64;
+    ag_l3 = INT64_C(0);
 #line 7 "tests/golden/inputs/aggregate_array_access.agr"
-    ag_s[0].i32 = rt_bits_i32(0x00000000U);
-    ag_l4 = ag_s[0].i32;
+    ag_l4 = 0;
 #line 8 "tests/golden/inputs/aggregate_array_access.agr"
 L15: ;
-    ag_s[0].i64 = ag_l3;
-    ag_s[1].i64 = rt_bits_i64(UINT64_C(0x0000000000000004));
-    ag_s[0].b = (ag_s[0].i64 < ag_s[1].i64);
-    if (!ag_s[0].b) goto L34;
+    if (!(ag_l3 < INT64_C(4))) goto L34;
 #line 9 "tests/golden/inputs/aggregate_array_access.agr"
-    ag_s[0].ptr = ag_l2;
-    { int64_t ag_i = ag_l3; int32_t ag_t = ((ag_ty_14 *)ag_s[0].ptr)->f0.d[ag_i]; ag_s[0].i32 = ag_t; }
-    ag_l5 = ag_s[0].i32;
-    ag_s[0].i32 = ag_l4;
-    ag_s[1].i32 = ag_l5;
-    ag_s[0].i32 = rt_add_i32(ag_s[0].i32, ag_s[1].i32);
-    ag_l4 = ag_s[0].i32;
+    ag_l5 = (*(ag_ty_14 *)ag_l2).f0.d[ag_l3];
+    ag_l4 = rt_add_i32(ag_l4, ag_l5);
 #line 10 "tests/golden/inputs/aggregate_array_access.agr"
-    ag_s[0].i64 = ag_l3;
-    ag_s[1].i64 = rt_bits_i64(UINT64_C(0x0000000000000001));
-    ag_s[0].i64 = (int64_t)((uint64_t)ag_s[0].i64 + (uint64_t)ag_s[1].i64);
-    ag_l3 = ag_s[0].i64;
+    ag_l3 = ((int64_t)((uint64_t)ag_l3 + (uint64_t)INT64_C(1)));
     goto L15;
 #line 12 "tests/golden/inputs/aggregate_array_access.agr"
 L34: ;
-    ag_s[0].i32 = ag_l4;
-    goto L36;
 #line 17 "tests/golden/inputs/aggregate_array_access.agr"
-L36: ;
-    rt_print_i32(ag_s[0].i32);
+    rt_print_i32(ag_l4);
 #line 18 "tests/golden/inputs/aggregate_array_access.agr"
     rt_print_nl();
 #line 19 "tests/golden/inputs/aggregate_array_access.agr"
-    ag_s[0].i32 = rt_bits_i32(0x00000000U);
-    return ag_s[0].i32;
-    rt_trap(RT_TRAP_R0000);
+    return 0;
 }
 
 static void ag_fn_2(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_3(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_4(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_5(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_6(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_7(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_8(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_9(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_10(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_11(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_12(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_13(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_14(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_15(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_16(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_17(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_18(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_19(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
 }
 
 static void ag_fn_20(void) {
-    ag_val ag_s[1] = {0};
-    (void)ag_s;
     return;
-    rt_trap(RT_TRAP_R0000);
+}
+
+static void ag_fn_21(ag_ty_15 ag_l0) {
+#line 53 "tests/golden/inputs/aggregate_array_access.agr"
+    if (!(ag_l0.tag == UINT32_C(0))) goto L9;
+    rt_str_release_fast(ag_l0.u.v0.f0.ptr, ag_l0.u.v0.f0.len);
+    return;
+L9: ;
+    return;
 }
 
 int main(int argc, char **argv) {
@@ -371,6 +247,7 @@ int main(int argc, char **argv) {
     (void)&ag_fn_18;
     (void)&ag_fn_19;
     (void)&ag_fn_20;
+    (void)&ag_fn_21;
     int32_t ag_rc = ag_fn_1();
     if (rt_exc_pending()) rt_exc_trap_uncaught();
     return (int)((uint32_t)ag_rc & 0xFFu);

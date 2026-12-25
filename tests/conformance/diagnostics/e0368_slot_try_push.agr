@@ -1,0 +1,8 @@
+// test: pushing to a raw buffer needs an unchecked block
+// expect-error: E0368
+// expect-error-span: 6:16-6:17
+i32 main() {
+    buf b = buf_new();
+    print_bool(slot_try_push[i32](b, 0, 1, 5));
+    return 0;
+}

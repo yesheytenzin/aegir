@@ -1,0 +1,15 @@
+// test: copying an element out needs a Copy type
+// expect-error: E0363
+// expect-error-span: 13:29-13:30
+import collections::vec;
+struct Res {
+    i64 id;
+}
+drop Res {
+    print_i64(self.id);
+}
+i32 main() {
+    Vec[Res] v = vec_new[Res]();
+    Option[Res] r = vec_get[Res](&v, 0);
+    return 0;
+}

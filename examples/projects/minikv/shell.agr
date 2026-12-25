@@ -1,0 +1,205 @@
+// Runs commands and prints their results.
+import collections::vec;
+import protocol;
+import store;
+import text::string;
+import util;
+import wal;
+
+void say(str text) {
+    print_str(text);
+    print_nl();
+}
+
+bool fail(str reason) {
+    say($"error: {reason}");
+    return false;
+}
+
+bool answer(Result[i64, str] result) {
+    match (result) {
+        Result::Ok(n) => {
+            say(str_from_i64(n));
+            return true;
+        }
+        Result::Err(reason) => {
+            return fail(reason);
+        }
+    }
+}
+
+i64 yes(bool condition) {
+    if (condition) {
+        return 1;
+    }
+    return 0;
+}
+
+pub void show_recovery(Recovery r) {
+    say($"recovered {r.transactions} transactions, {r.records} records");
+    if (r.problem != "") {
+        say($"dropped {r.lost} records: {r.problem}");
+    }
+}
+
+pub void show_state(&Store s) {
+    Vec[str] keys = vec_new[str]();
+    store_keys(s, "", &mut keys);
+    for (i64 i = 0; i < vec_len[str](&keys); i += 1) {
+        str key = text_at(&keys, i);
+        str value = option_unwrap_or[str](store_get(s, key), "");
+        say($"{quote(key)} = {quote(value)}");
+    }
+    vec_free[str](&mut keys);
+}
+
+void show_keys(&Store s, str prefix) {
+    Vec[str] keys = vec_new[str]();
+    store_keys(s, prefix, &mut keys);
+    str line = "(none)";
+    for (i64 i = 0; i < vec_len[str](&keys); i += 1) {
+        if (i == 0) {
+            line = quote(text_at(&keys, i));
+        } else {
+            line = $"{line} {quote(text_at(&keys, i))}";
+        }
+    }
+    vec_free[str](&mut keys);
+    say(line);
+}
+
+i64 count(&Store s) {
+    Vec[str] keys = vec_new[str]();
+    store_keys(s, "", &mut keys);
+    i64 n = vec_len[str](&keys);
+    vec_free[str](&mut keys);
+    return n;
+}
+
+// Checksum of the visible keys, their values and expiry times.
+u32 fingerprint(&Store s) {
+    Vec[str] keys = vec_new[str]();
+    store_keys(s, "", &mut keys);
+    u32 sum = 0;
+    for (i64 i = 0; i < vec_len[str](&keys); i += 1) {
+        str key = text_at(&keys, i);
+        str value = option_unwrap_or[str](store_get(s, key), "");
+        sum = crc32($"{sum} {quote(key)} {quote(value)} {store_time_left(s, key)}");
+    }
+    vec_free[str](&mut keys);
+    return sum;
+}
+
+// Rebuild the store from its log and check that nothing changed.
+bool verify(&mut Store s) {
+    u32 before = fingerprint(s);
+    Recovery r = store_recover(s);
+    u32 after = fingerprint(s);
+    if (before != after || r.problem != "") {
+        return fail("verify: the log does not match the store");
+    }
+    say($"verified {r.records} records");
+    return true;
+}
+
+// Run one command. Returns false if it failed.
+bool execute(&mut Store s, Command command) {
+    match (command) {
+        Command::Nothing => {
+            return true;
+        }
+        Command::Set(key, value) => {
+            store_set(s, key, value);
+            say("ok");
+        }
+        Command::Get(key) => {
+            match (store_get(s, key)) {
+                Option::Some(value) => {
+                    say(quote(value));
+                }
+                Option::None => {
+                    say("nil");
+                }
+            }
+        }
+        Command::Delete(key) => {
+            say(str_from_i64(yes(store_delete(s, key))));
+        }
+        Command::Increment(key, by) => {
+            return answer(store_increment(s, key, by));
+        }
+        Command::Append(key, more) => {
+            say(str_from_i64(store_append(s, key, more)));
+        }
+        Command::Expire(key, ticks) => {
+            say(str_from_i64(yes(store_expire(s, key, ticks))));
+        }
+        Command::TimeLeft(key) => {
+            say(str_from_i64(store_time_left(s, key)));
+        }
+        Command::Tick(ticks) => {
+            return answer(store_tick(s, ticks));
+        }
+        Command::Keys(prefix) => {
+            show_keys(s, prefix);
+        }
+        Command::Count => {
+            say(str_from_i64(count(s)));
+        }
+        Command::Begin => {
+            say(str_from_i64(store_begin(s)));
+        }
+        Command::Commit => {
+            return answer(store_commit(s));
+        }
+        Command::Rollback => {
+            return answer(store_rollback(s));
+        }
+        Command::ShowLog => {
+            for (i64 i = 0; i < log_length(s.log); i += 1) {
+                say(log_line(s.log, i));
+            }
+        }
+        Command::Compact => {
+            return answer(store_compact(s));
+        }
+        Command::Crash(bytes) => {
+            log_tear(s.log, bytes);
+            show_recovery(store_recover(s));
+        }
+        Command::Verify => {
+            return verify(s);
+        }
+    }
+    return true;
+}
+
+// Run every line of `script`. Returns the number of failed commands.
+pub i64 run_script(&mut Store s, str script) {
+    i64 failed = 0;
+    i64 start = 0;
+    for (i64 i = 0; i <= str_len(script); i += 1) {
+        if (i < str_len(script) && script[i] != 10) {
+            continue;
+        }
+        str line = str_slice(script, start, i - start);
+        start = i + 1;
+        if (str_trim(line) == "" || str_starts_with(line, "#")) {
+            continue;
+        }
+        say($"> {line}");
+        bool good = false;
+        match (parse_command(line)) {
+            Result::Ok(command) => {
+                good = execute(s, command);
+            }
+            Result::Err(reason) => {
+                good = fail(reason);
+            }
+        }
+        if (!good) {
+            failed += 1;
+        }
+    }
+    return failed;
+}

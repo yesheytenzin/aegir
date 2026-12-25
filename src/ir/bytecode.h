@@ -230,6 +230,13 @@ typedef enum BcOp {
     BC_CALL_INDIRECT,
     BC_MAKE_CLOSURE,
     BC_CALL_FN,
+    BC_SLOT_REF,     /* operand: element type, imm: 1 for &mut */
+    BC_FIELD_REF,    /* operand: struct type, imm: field << 32 | (1 for &mut) */
+    BC_SLOT_RESERVE, /* operand: element type */
+    BC_BOX_FREE,     /* operand: recursive struct/enum type */
+    BC_BOX_NONNULL,  /* operand: recursive struct/enum type -> bool */
+    BC_STR_RETAIN,   /* stack: (str) -> (str), retain heap str if owned */
+    BC_STR_RELEASE,  /* stack: (str) -> (), release heap str if owned */
     BC_OP_COUNT
 } BcOp;
 
@@ -324,6 +331,10 @@ typedef struct BcModule {
     uint32_t nfuncs;
     uint32_t init_index; /* hidden global initializer or UINT32_MAX */
     uint32_t fini_index; /* hidden global cleanup or UINT32_MAX */
+    /* Derived by bc_module_index_types, not serialized: the shared and mutable
+     * reference types of each type, or NULL. */
+    TypeId *ref_types; /* owned; 2 * nref_types entries */
+    uint32_t nref_types;
 } BcModule;
 
 typedef struct BcBuffer {
@@ -333,6 +344,13 @@ typedef struct BcBuffer {
 
 void bc_module_init(BcModule *mod);
 void bc_module_destroy(BcModule *mod);
+
+/* Prepare fast bc_ref_type lookups once the type table is complete. Lookups
+ * give the same answers without it. */
+void bc_module_index_types(BcModule *mod);
+
+/* First type that is a shared or mutable reference to base, or TID_INVALID. */
+TypeId bc_ref_type(const BcModule *mod, TypeId base, bool is_mut);
 
 const char *bc_op_name(BcOp op);
 
@@ -352,6 +370,10 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
  * a function. */
 bool bc_verify(const BcModule *mod, const char **err);
 bool bc_verify_library(const BcModule *mod, const char **err);
+/* Like the above, but skip the bodies of functions marked in unchanged, which
+ * the caller knows to be verified already. unchanged may be NULL. */
+bool bc_verify_except(const BcModule *mod, bool require_main,
+                      const bool *unchanged, const char **err);
 
 void bc_buffer_free(BcBuffer *buf);
 

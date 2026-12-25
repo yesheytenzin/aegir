@@ -1,0 +1,15 @@
+// test: freeing a Vec while an element reference is live
+// expect-error: E0402
+// expect-error-span: 9:19-9:20
+import collections::vec;
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    Option[&mut str] first = vec_ref_mut[str](&mut v, 0);
+    vec_free[str](&mut v);
+    match (first) {
+        Option::Some(s) => { *s = "b"; }
+        Option::None => { }
+    }
+    return 0;
+}

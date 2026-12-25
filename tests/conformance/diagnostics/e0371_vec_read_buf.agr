@@ -1,0 +1,10 @@
+// test: the buffer of a Vec cannot be read by its users
+// expect-error: E0371
+// expect-error-span: 8:20-8:21
+import collections::vec;
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    buf stolen = v.data;
+    return 0;
+}

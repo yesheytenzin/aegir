@@ -1,0 +1,18 @@
+// test: a borrow seen through a user function still protects the Vec
+// expect-error: E0402
+// expect-error-span: 12:19-12:20
+import collections::vec;
+Option[&T] first[T](&Vec[T] v) {
+    return vec_ref[T](v, 0);
+}
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    Option[&str] f = first[str](&v);
+    vec_push[str](&mut v, "b");
+    match (f) {
+        Option::Some(s) => { print_str(*s); }
+        Option::None => { }
+    }
+    return 0;
+}

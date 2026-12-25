@@ -32,17 +32,6 @@ static bool is_ptr_kind(const BcModule *mod, TypeId id) {
            mod->types[id].kind == (uint32_t)TY_PTR_MUT;
 }
 
-static TypeId find_ref_type(const BcModule *mod, TypeId base, bool is_mut) {
-    uint32_t i;
-    uint32_t want = is_mut ? (uint32_t)TY_REF_MUT : (uint32_t)TY_REF_SHARED;
-    for (i = 0; i < mod->ntypes; i++) {
-        if (mod->types[i].kind == want && mod->types[i].base == base) {
-            return (TypeId)i;
-        }
-    }
-    return TID_INVALID;
-}
-
 /* ------------------------------------------------------------------ */
 /* Stack analysis                                                      */
 /* ------------------------------------------------------------------ */
@@ -159,8 +148,14 @@ static bool ins_effect(const BcModule *mod, const BcFunction *fn,
         net = -1;
     } else if (op == BC_ARRAY_SET_LOCAL || op == BC_ARRAY_SET_LOCAL_NC) {
         net = -2;
-    } else if (op == BC_SLOT_LOAD) {
+    } else if (op == BC_SLOT_LOAD || op == BC_SLOT_REF) {
         net = -1;
+    } else if (op == BC_SLOT_RESERVE) {
+        net = -2;
+    } else if (op == BC_BOX_FREE || op == BC_STR_RELEASE) {
+        net = -1;
+    } else if (op == BC_BOX_NONNULL || op == BC_STR_RETAIN) {
+        net = 0;
     } else if (op == BC_SLOT_STORE) {
         net = -3;
     } else if (op == BC_SLOT_GET_OPT) {
@@ -211,6 +206,8 @@ static bool ins_effect(const BcModule *mod, const BcFunction *fn,
             net = -1;
         } else if (op == BC_CONTRACT_CHECK) {
             net = -1;
+        } else if (op == BC_FIELD_REF) {
+            net = 0;
         } else if (op == BC_MAKE_REF) {
             net = 1;
         } else if (op == BC_SPAWN) {
@@ -531,6 +528,46 @@ bool analyze_function(const BcModule *mod, const BcFunction *fn,
                     return false; }
                 nd -= 2;
                 scratch[nd++] = (TypeId)ins.operand;
+            } else if (op == BC_SLOT_RESERVE) {
+                if (nd < 2) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                nd -= 2;
+            } else if (op == BC_BOX_FREE || op == BC_STR_RELEASE) {
+                if (nd < 1) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                nd -= 1;
+            } else if (op == BC_BOX_NONNULL) {
+                if (nd < 1) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                scratch[nd - 1] = TID_BOOL;
+            } else if (op == BC_STR_RETAIN) {
+                if (nd < 1) { free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false; }
+                scratch[nd - 1] = TID_STR;
+            } else if (op == BC_SLOT_REF || op == BC_FIELD_REF) {
+                bool is_field = op == BC_FIELD_REF;
+                TypeId ref_ty = bc_ref_type(
+                    mod,
+                    is_field ? mod->types[ins.operand]
+                                   .field_types[(uint32_t)(ins.imm >> 32)]
+                             : (TypeId)ins.operand,
+                    (ins.imm & 1u) != 0);
+                if (ref_ty == TID_INVALID) {
+                    free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "missing reference type";
+                    return false;
+                }
+                if (nd < (is_field ? 1 : 2)) {
+                    free(scratch); free(next); free(queue2);
+                    analysis_free(out); *err = "type stack underflow";
+                    return false;
+                }
+                nd -= is_field ? 1 : 2;
+                scratch[nd++] = ref_ty;
             } else if (op == BC_SLOT_STORE) {
                 if (nd < 3) { free(scratch); free(next); free(queue2);
                     analysis_free(out); *err = "type stack underflow";
@@ -714,7 +751,7 @@ bool analyze_function(const BcModule *mod, const BcFunction *fn,
                     return false; }
                 scratch[nd - 1] = td->variants[variant].field_types[field];
             } else if (op == BC_MAKE_REF) {
-                TypeId ref_ty = find_ref_type(
+                TypeId ref_ty = bc_ref_type(
                     mod, fn->local_types[ins.operand], ins.imm != 0);
                 if (ref_ty == TID_INVALID) {
                     free(scratch); free(next); free(queue2);
@@ -729,7 +766,7 @@ bool analyze_function(const BcModule *mod, const BcFunction *fn,
                     analysis_free(out); *err = "invalid global reference";
                     return false;
                 }
-                ref_ty = find_ref_type(mod, mod->globals[ins.operand].type,
+                ref_ty = bc_ref_type(mod, mod->globals[ins.operand].type,
                                        ins.imm != 0);
                 if (ref_ty == TID_INVALID) {
                     free(scratch); free(next); free(queue2);

@@ -1,0 +1,146 @@
+// The page that is being converted: its HTML, headings, links and problems.
+import collections::vec;
+import text::string;
+import texts;
+
+pub struct Heading {
+    pub i64 level;
+    pub str title;
+    pub str id;
+}
+
+pub struct Link {
+    pub str target;
+    pub i64 line;
+}
+
+pub struct Page {
+    str path;
+    &mut Vec[str] html;
+    &mut Vec[Heading] headings;
+    &mut Vec[Link] links;
+    &mut Vec[str] problems;
+}
+
+pub void write(&mut Page page, str html) {
+    vec_push[str](page.html, html);
+}
+
+pub void report(&mut Page page, i64 line, str problem) {
+    str text = $"{page.path}:{line}: {problem}";
+    vec_push[str](page.problems, text);
+}
+
+bool id_taken(&Page page, str id) {
+    for (i64 i = 0; i < vec_len[Heading](page.headings); i += 1) {
+        if (vec_at[Heading](page.headings, i).id == id) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Record a heading and return its id, which is unique in the page.
+pub str add_heading(&mut Page page, i64 level, str title) {
+    str slug = slug_of(title);
+    str id = slug;
+    i64 copy = 1;
+    while (id_taken(page, id)) {
+        copy += 1;
+        id = $"{slug}-{copy}";
+    }
+    vec_push[Heading](page.headings, Heading {
+        level: level, title: title, id: id
+    });
+    return id;
+}
+
+pub bool is_external(str target) {
+    return str_contains(target, "://") || str_starts_with(target, "mailto:");
+}
+
+// Other schemes, such as `javascript:`, could run code in the page.
+bool is_allowed(str target) {
+    for (i64 i = 0; i < str_len(target); i += 1) {
+        i32 c = target[i];
+        if (c == 47 || c == 35 || c == 63) {
+            return true;
+        }
+        if (c == 58) {
+            str scheme = str_slice(target, 0, i);
+            return scheme == "http" || scheme == "https" || scheme == "mailto";
+        }
+    }
+    return true;
+}
+
+// `guide.md#setup` becomes `guide.html#setup`.
+str html_target(str target) {
+    i64 hash = str_find_byte(target, 35);
+    if (hash < 0) {
+        hash = str_len(target);
+    }
+    str file = str_slice(target, 0, hash);
+    if (!is_external(target) && str_ends_with(file, ".md")) {
+        return $"{str_slice(file, 0, hash - 3)}.html{rest_of(target, hash)}";
+    }
+    return target;
+}
+
+// Record a link and return the address to put in the HTML.
+pub str add_link(&mut Page page, i64 line, str target) {
+    if (!is_allowed(target)) {
+        report(page, line, "only http, https and mailto links are allowed");
+        return "#";
+    }
+    if (target == "") {
+        report(page, line, "link has no address");
+        return "#";
+    }
+    str address = html_target(target);
+    if (!is_external(target)) {
+        vec_push[Link](page.links, Link {
+            target: address, line: line
+        });
+    }
+    return address;
+}
+
+// Nested list of the headings below the page title.
+pub str contents_of(&Page page) {
+    str out = "";
+    i64 open = 0;
+    i64 top = 0;
+    for (i64 i = 0; i < vec_len[Heading](page.headings); i += 1) {
+        i64 level = vec_at[Heading](page.headings, i).level;
+        if (level == 1) {
+            continue;
+        }
+        if (top == 0 || level < top) {
+            top = level;
+        }
+        i64 wanted = level - top + 1;
+        if (wanted > open + 1) {
+            wanted = open + 1;
+        }
+        if (wanted <= open) {
+            out = $"{out}</li>\n";
+        }
+        while (open > wanted) {
+            out = $"{out}</ul>\n</li>\n";
+            open -= 1;
+        }
+        if (open < wanted) {
+            out = $"{out}\n<ul>\n";
+            open += 1;
+        }
+        str id = vec_at[Heading](page.headings, i).id;
+        str title = vec_at[Heading](page.headings, i).title;
+        out = $"{out}<li><a href=\"#{id}\">{escape_html(title)}</a>";
+    }
+    while (open > 0) {
+        out = $"{out}</li>\n</ul>\n";
+        open -= 1;
+    }
+    return out;
+}

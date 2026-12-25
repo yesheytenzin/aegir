@@ -1,0 +1,146 @@
+// Hash table from text keys to text values with an expiry time.
+//
+// Entries live in a vector and are chained per bucket. Removed entries go to a
+// free list and are used again.
+import collections::vec;
+import util;
+
+pub const NEVER: i64 = -1;
+const NONE: i64 = -1;
+const FIRST_BUCKETS: i64 = 8;
+
+pub struct Entry {
+    pub bool used;
+    pub str key;
+    pub str value;
+    pub i64 expires;
+    pub i64 next;
+}
+
+pub struct Table {
+    i64 live;
+    i64 free;
+    &mut Vec[i64] buckets;
+    &mut Vec[Entry] entries;
+}
+
+i64 bucket_of(&Table t, str key) {
+    u64 n = vec_len[i64](t.buckets) as u64;
+    return (hash_text(key) % n) as i64;
+}
+
+pub void table_clear(&mut Table t) {
+    vec_clear[i64](t.buckets);
+    vec_clear[Entry](t.entries);
+    for (i64 i = 0; i < FIRST_BUCKETS; i += 1) {
+        vec_push[i64](t.buckets, NONE);
+    }
+    t.live = 0;
+    t.free = NONE;
+}
+
+void set_next(&mut Entry e, i64 next) {
+    e.next = next;
+}
+
+void update_entry(&mut Entry e, str value, i64 expires) {
+    e.value = value;
+    e.expires = expires;
+}
+
+void link(&mut Table t, i64 slot) {
+    i64 bucket = bucket_of(t, vec_at[Entry](t.entries, slot).key);
+    i64 head = int_at(t.buckets, bucket);
+    set_next(vec_at_mut[Entry](t.entries, slot), head);
+    vec_set[i64](t.buckets, bucket, slot);
+}
+
+void grow(&mut Table t) {
+    i64 wanted = vec_len[i64](t.buckets) * 2;
+    vec_clear[i64](t.buckets);
+    for (i64 i = 0; i < wanted; i += 1) {
+        vec_push[i64](t.buckets, NONE);
+    }
+    for (i64 slot = 0; slot < vec_len[Entry](t.entries); slot += 1) {
+        if (vec_at[Entry](t.entries, slot).used) {
+            link(t, slot);
+        }
+    }
+}
+
+// The slot of `key`, or -1.
+pub i64 table_find(&Table t, str key) {
+    i64 slot = int_at(t.buckets, bucket_of(t, key));
+    while (slot != NONE && vec_at[Entry](t.entries, slot).key != key) {
+        slot = vec_at[Entry](t.entries, slot).next;
+    }
+    return slot;
+}
+
+pub str table_value(&Table t, i64 slot) {
+    return vec_at[Entry](t.entries, slot).value;
+}
+
+pub i64 table_expires(&Table t, i64 slot) {
+    return vec_at[Entry](t.entries, slot).expires;
+}
+
+pub void table_put(&mut Table t, str key, str value, i64 expires) {
+    i64 slot = table_find(t, key);
+    if (slot != NONE) {
+        update_entry(vec_at_mut[Entry](t.entries, slot), value, expires);
+        return;
+    }
+    if (t.live >= vec_len[i64](t.buckets)) {
+        grow(t);
+    }
+    if (t.free != NONE) {
+        slot = t.free;
+        t.free = vec_at[Entry](t.entries, slot).next;
+        vec_set[Entry](t.entries, slot, Entry {
+            used: true, key: key, value: value, expires: expires, next: NONE
+        });
+    } else {
+        slot = vec_len[Entry](t.entries);
+        vec_push[Entry](t.entries, Entry {
+            used: true, key: key, value: value, expires: expires, next: NONE
+        });
+    }
+    link(t, slot);
+    t.live += 1;
+}
+
+pub bool table_remove(&mut Table t, str key) {
+    i64 bucket = bucket_of(t, key);
+    i64 before = NONE;
+    i64 slot = int_at(t.buckets, bucket);
+    while (slot != NONE && vec_at[Entry](t.entries, slot).key != key) {
+        before = slot;
+        slot = vec_at[Entry](t.entries, slot).next;
+    }
+    if (slot == NONE) {
+        return false;
+    }
+    i64 after = vec_at[Entry](t.entries, slot).next;
+    if (before == NONE) {
+        vec_set[i64](t.buckets, bucket, after);
+    } else {
+        set_next(vec_at_mut[Entry](t.entries, before), after);
+    }
+    i64 next_free = t.free;
+    vec_set[Entry](t.entries, slot, Entry {
+        used: false, key: "", value: "", expires: NEVER, next: next_free
+    });
+    t.free = slot;
+    t.live -= 1;
+    return true;
+}
+
+// Append every key to `out`, in no particular order.
+pub void table_keys(&Table t, &mut Vec[str] out) {
+    for (i64 slot = 0; slot < vec_len[Entry](t.entries); slot += 1) {
+        if (vec_at[Entry](t.entries, slot).used) {
+            vec_push[str](out, vec_at[Entry](t.entries, slot).key);
+        }
+    }
+}

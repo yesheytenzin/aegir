@@ -1,0 +1,47 @@
+// test: an arm that binds no reference may change what the scrutinee borrowed
+// expect: 2
+// expect: 1
+// expect: 0
+// An arm that binds no reference may change what the scrutinee borrowed.
+import collections::map;
+import collections::vec;
+
+struct Tally {
+    Map[str, i64] counts;
+}
+
+void count(&mut Tally t, str word) {
+    match (map_ref_mut[str, i64](&mut t.counts, word)) {
+        Option::Some(n) => { *n = *n + 1; }
+        Option::None => { map_insert[str, i64](&mut t.counts, word, 1); }
+    }
+}
+
+i64 insert_and_size(&mut Vec[i64] v) {
+    vec_push[i64](v, 7);
+    return vec_len[i64](v);
+}
+
+i32 main() {
+    Tally t = Tally { counts: map_new[str, i64]() };
+    count(&mut t, "a");
+    count(&mut t, "b");
+    count(&mut t, "a");
+    print_i64(option_unwrap_or[i64](map_get[str, i64](&t.counts, "a"), 0)); print_nl();
+    Vec[i64] v = vec_new[i64]();
+    i64 n = match (vec_ref[i64](&v, 0)) {
+        Option::Some(p) => *p,
+        Option::None => insert_and_size(&mut v)
+    };
+    print_i64(n); print_nl();
+    match (vec_get[i64](&v, 0)) {
+        Option::Some(x) => { vec_push[i64](&mut v, x + 1); }
+        Option::None => { assert(false); }
+    }
+    match (*vec_at[i64](&v, 1)) {
+        8 => { vec_clear[i64](&mut v); }
+        _ => { print_str("unexpected"); }
+    }
+    print_i64(vec_len[i64](&v)); print_nl();
+    return 0;
+}

@@ -1,0 +1,28 @@
+> launch rockets
+error: unknown command "launch"
+> get
+error: get: wrong number of arguments
+> set onlykey
+error: set: wrong number of arguments
+> set a b c
+error: set: wrong number of arguments
+> get "unclosed
+error: quoted text is not closed
+> get "a\x"
+error: unknown escape in quoted text
+> get a"b
+error: a quote must start a word
+> get "a"b
+error: a space must follow quoted text
+> incr counter five
+error: incr: "five" is not a number
+> incr counter 99999999999999999999
+error: incr: "99999999999999999999" is not a number
+> expire counter 0
+error: expire: 0 is too small
+> tick -1
+error: tick: -1 is too small
+> crash many
+error: crash: "many" is not a number
+> get counter
+nil

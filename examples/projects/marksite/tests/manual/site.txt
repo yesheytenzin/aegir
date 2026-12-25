@@ -1,0 +1,4 @@
+# Pages in navigation order.
+site: Aegir & friends
+index.md
+guide.md

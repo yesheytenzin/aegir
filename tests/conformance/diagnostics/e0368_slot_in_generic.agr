@@ -1,0 +1,14 @@
+// test: a generic wrapper cannot reinterpret the slots of a buffer
+// expect-error: E0368
+// expect-error-span: 9:12-9:13
+U cast_slot[T, U](buf b, T value) {
+    unchecked "proof: one slot of T" {
+        buf_reserve[T](b, 1);
+        slot_store[T](b, 0, value);
+    }
+    return slot_load[U](b, 0);
+}
+i32 main() {
+    print_str(cast_slot[i64, str](buf_new(), 7));
+    return 0;
+}

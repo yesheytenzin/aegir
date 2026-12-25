@@ -1,0 +1,97 @@
+// test: raw slots hold any type and are destroyed by range
+// expect: 182 1.5 ~77 ~1 ~12 ~2 | ~10 ~0 
+// expect: 10 ~1 ~3 
+// expect: zyx
+// Raw slots of any type: moves in and out, references into slots, growth, and
+// ranged destruction. This is what the collections are built from.
+struct Res {
+    i64 id;
+}
+
+drop Res {
+    print_str("~"); print_i64(self.id); print_str(" ");
+}
+
+struct Pair {
+    Res a;
+    i32 n;
+    f32 w;
+    Res b;
+}
+
+enum Cell {
+    Empty,
+    Full(Res, i64)
+}
+
+void rename(&mut Res r, i64 id) {
+    r.id = id;
+}
+
+void retitle(&mut str s, str to) {
+    *s = to;
+}
+
+i64 peek(&Pair p) {
+    return p.a.id * 100 + p.b.id + (p.n as i64);
+}
+
+void slots() {
+    buf b = buf_new();
+    unchecked "proof: slots 0..3 are written before use and destroyed once" {
+        buf_reserve[Pair](b, 2);
+        for (i64 i = 0; i < 2; i = i + 1) {
+            slot_store[Pair](b, i, Pair { a: Res { id: i }, n: 5, w: 0.5, b: Res { id: i + 10 } });
+        }
+        buf_reserve[Pair](b, 40);
+        slot_store[Pair](b, 2, Pair { a: Res { id: 2 }, n: 6, w: 1.5, b: Res { id: 12 } });
+        rename(&mut slot_load[&mut Pair](b, 1).b, 77);
+        print_i64(peek(slot_load[&Pair](b, 1))); print_str(" ");
+        print_f32(slot_load[&Pair](b, 2).w); print_str(" ");
+        Pair _out = slot_load[Pair](b, 0);
+        slot_store[Pair](b, 0, slot_load[Pair](b, 2));
+        buf_free[Pair](b, 0, 2);
+        buf_free(b);
+        print_str("| ");
+    }
+}
+
+void cells() {
+    buf b = buf_new();
+    unchecked "proof: the two slots are written before use and destroyed once" {
+        buf_reserve[Cell](b, 2);
+        slot_store[Cell](b, 0, Cell::Full(Res { id: 1 }, 9));
+        slot_store[Cell](b, 1, Cell::Empty);
+        match (slot_load[Cell](b, 0)) {
+            Cell::Full(r, n) => { print_i64(r.id + n); print_str(" "); }
+            Cell::Empty => { print_str("empty "); }
+        }
+        slot_store[Cell](b, 0, Cell::Full(Res { id: 3 }, 0));
+        buf_free[Cell](b, 0, 2);
+        buf_free[Cell](b, 1, 1);
+        buf_free(b);
+    }
+}
+
+void words() {
+    buf b = buf_new();
+    unchecked "proof: slots 0..3 hold strings" {
+        buf_reserve[str](b, 3);
+        slot_store[str](b, 0, "x");
+        slot_store[str](b, 1, "y");
+        slot_store[str](b, 2, *slot_load[&str](b, 0));
+        retitle(slot_load[&mut str](b, 0), "z");
+        for (i64 i = 0; i < 3; i = i + 1) {
+            print_str(slot_load[str](b, i));
+        }
+        buf_free[str](b, 0, 3);
+        buf_free(b);
+    }
+}
+
+i32 main() {
+    slots(); print_nl();
+    cells(); print_nl();
+    words(); print_nl();
+    return 0;
+}

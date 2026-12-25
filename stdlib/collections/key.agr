@@ -1,0 +1,502 @@
+// @module collections::key
+// Key trait and hash index shared by `Map` and `Set`.
+//
+// A user-defined key type implements `MapKey`; every scalar type and `str`
+// already do. Allocation: `KeyTable` grows geometrically and releases its
+// buffers when it is dropped. No global state.
+//
+// Stability: stable.
+
+// What a type needs to be a key of `Map` or `Set`. Equal keys must have equal
+// hashes, and a key's hash must not change while it is stored; breaking either
+// rule loses entries but is never unsafe. Mark an implementation `pub` so that
+// the collection modules can see it.
+//
+// Stability: stable.
+pub trait MapKey {
+    u64 key_hash(&Self self);
+    bool key_eq(&Self self, &Self other);
+}
+
+pub impl MapKey for bool {
+    u64 key_hash(&bool self) {
+        if (*self) {
+            return 1;
+        }
+        return 0;
+    }
+
+    bool key_eq(&bool self, &bool other) {
+        return *self == *other;
+    }
+}
+
+pub impl MapKey for i32 {
+    u64 key_hash(&i32 self) {
+        return *self as u64;
+    }
+
+    bool key_eq(&i32 self, &i32 other) {
+        return *self == *other;
+    }
+}
+
+pub impl MapKey for i64 {
+    u64 key_hash(&i64 self) {
+        return *self as u64;
+    }
+
+    bool key_eq(&i64 self, &i64 other) {
+        return *self == *other;
+    }
+}
+
+pub impl MapKey for u32 {
+    u64 key_hash(&u32 self) {
+        return *self as u64;
+    }
+
+    bool key_eq(&u32 self, &u32 other) {
+        return *self == *other;
+    }
+}
+
+pub impl MapKey for u64 {
+    u64 key_hash(&u64 self) {
+        return *self;
+    }
+
+    bool key_eq(&u64 self, &u64 other) {
+        return *self == *other;
+    }
+}
+
+pub impl MapKey for f32 {
+    u64 key_hash(&f32 self) {
+        return hash_f64(*self as f64);
+    }
+
+    bool key_eq(&f32 self, &f32 other) {
+        return *self == *other;
+    }
+}
+
+pub impl MapKey for f64 {
+    u64 key_hash(&f64 self) {
+        return hash_f64(*self);
+    }
+
+    bool key_eq(&f64 self, &f64 other) {
+        return *self == *other;
+    }
+}
+
+pub impl MapKey for str {
+    u64 key_hash(&str self) {
+        return hash_str(*self);
+    }
+
+    bool key_eq(&str self, &str other) {
+        return *self == *other;
+    }
+}
+
+// Hash the bytes of a string. Useful to build the hash of a struct key.
+//
+// Stability: stable.
+// @param s string to hash
+// @returns a hash below 2^32
+// @cost O(length)
+// @example
+// ```agr
+// i32 main() {
+//     print_bool(hash_str("ab") == hash_str("ba")); print_nl(); // expect: false
+//     return 0;
+// }
+// ```
+pub u64 hash_str(str s) {
+    u64 h = 2166136261;
+    i64 n = str_len(s);
+    for (i64 i = 0; i < n; i = i + 1) {
+        h = ((h ^ (str_byte(s, i) as u64)) * 16777619) & 4294967295;
+    }
+    return h;
+}
+
+// Combine two hashes into one that depends on their order. Useful to build the
+// hash of a struct key from the hashes of its fields.
+//
+// Stability: stable.
+// @param a first hash
+// @param b second hash
+// @returns a hash below 2^32
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     print_bool(hash_mix(1, 2) == hash_mix(2, 1)); print_nl(); // expect: false
+//     return 0;
+// }
+// ```
+pub u64 hash_mix(u64 a, u64 b) {
+    u64 x = (hash_fold(a) * 31 + hash_fold(b)) & 4294967295;
+    return hash_fold(x * 2654435769);
+}
+
+// Squeeze a 64-bit hash into 32 bits.
+u64 hash_fold(u64 h) {
+    return (h ^ (h >> 32)) & 4294967295;
+}
+
+// Equal floats hash alike, including 0.0 and -0.0; NaN never equals anything.
+u64 hash_f64(f64 x) {
+    if (x != x) {
+        return 0;
+    }
+    while (x >= 4611686018427387904.0 || x <= -4611686018427387904.0) {
+        if (x == x / 2.0) {
+            return 1;
+        }
+        x = x / 4611686018427387904.0;
+    }
+    i64 whole = x as i64;
+    i64 part = ((x - (whole as f64)) * 4503599627370496.0) as i64;
+    return hash_mix(whole as u64, part as u64);
+}
+
+// Insertion-ordered table of distinct keys: the building block of `Map` and
+// `Set`. Keys sit in a dense array; above eight of them an open-addressing index
+// maps hashes to positions.
+//
+// Stability: stable.
+// @example
+// ```agr
+// i32 main() {
+//     KeyTable[i64] t = keys_new[i64]();
+//     keys_push[i64](&mut t, 7);
+//     print_i64(t.len); print_nl(); // expect: 1
+//     return 0;
+// }
+// ```
+pub struct KeyTable[K] {
+    buf items;
+    buf index;
+    i64 mask;
+    pub i64 len;
+    pub i64 cap;
+}
+
+// Destroy the keys, last first, and release the buffers.
+//
+// Stability: stable.
+pub drop[K] KeyTable[K] {
+    unchecked "invariant: slots 0..len of items hold keys this table owns" {
+        buf_free[K](self.items, 0, self.len);
+        buf_free[K](self.items);
+        buf_free[u64](self.index);
+    }
+}
+
+// The table owns its buffers, so it may go wherever its keys may.
+pub impl[K: Send] Send for KeyTable[K] {
+}
+
+pub impl[K: Share] Share for KeyTable[K] {
+}
+
+// Create an empty table.
+//
+// Stability: stable.
+// @returns a new empty table
+// @cost no allocation
+// @example
+// ```agr
+// i32 main() {
+//     KeyTable[i64] t = keys_new[i64]();
+//     print_i64(t.len); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
+pub KeyTable[K] keys_new[K: MapKey]() {
+    return KeyTable[K] {
+        items: buf_new(),
+        index: buf_new(),
+        mask: -1,
+        len: 0,
+        cap: 0
+    };
+}
+
+// An index entry is the spread hash in the high half and the key's position
+// plus one in the low half; zero is an empty entry.
+u64 key_spread[K: MapKey](&K key) {
+    u64 m = hash_fold(key.key_hash()) * 2654435769;
+    return (m ^ (m >> 29)) & 4294967295;
+}
+
+// Entry number of the key at position `at`, whose spread hash is `hash`.
+i64 index_entry_of[K](&KeyTable[K] self, u64 hash, i64 at) {
+    i64 mask = self.mask;
+    i64 e = (hash as i64) & mask;
+    u64 want = (hash << 32) | ((at + 1) as u64);
+    unchecked "invariant: table has mask + 1 initialized entries" {
+        while (slot_load[u64](self.index, e) != want) {
+            e = (e + 1) & mask;
+        }
+    }
+    return e;
+}
+
+// Put `entry` into the first empty index entry of its probe sequence.
+void index_add[K](&mut KeyTable[K] self, u64 entry) {
+    i64 mask = self.mask;
+    i64 e = ((entry >> 32) as i64) & mask;
+    unchecked "invariant: table has mask + 1 initialized entries and an empty one" {
+        while (slot_load[u64](self.index, e) != 0) {
+            e = (e + 1) & mask;
+        }
+        slot_store[u64](self.index, e, entry);
+    }
+}
+
+// Replace the index by an empty one of `size` entries, a power of two, and add
+// all keys again.
+void index_rebuild[K: MapKey](&mut KeyTable[K] self, i64 size) {
+    unchecked "invariant: the index has a single owner and only u64 entries" {
+        buf_free(self.index);
+        buf_reserve[u64](self.index, size);
+        for (i64 e = 0; e < size; e = e + 1) {
+            slot_store[u64](self.index, e, 0);
+        }
+    }
+    self.mask = size - 1;
+    for (i64 i = 0; i < self.len; i = i + 1) {
+        u64 hash = key_spread[K](keys_at[K](self, i));
+        index_add[K](self, (hash << 32) | ((i + 1) as u64));
+    }
+}
+
+// Return the position of `key`, or -1 when absent.
+//
+// Stability: stable.
+// @param self table to search
+// @param key key to look up
+// @returns zero-based position or -1
+// @cost O(1) expected
+// @example
+// ```agr
+// i32 main() {
+//     KeyTable[i64] t = keys_new[i64]();
+//     keys_push[i64](&mut t, 7);
+//     i64 key = 7;
+//     print_i64(keys_find[i64](&t, &key)); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
+pub i64 keys_find[K: MapKey](&KeyTable[K] self, &K key) {
+    i64 mask = self.mask;
+    if (mask < 0) {
+        for (i64 i = 0; i < self.len; i = i + 1) {
+            unchecked "invariant: slots 0..len of items hold keys this table owns" {
+                if (slot_load[&K](self.items, i).key_eq(key)) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+    u64 hash = key_spread[K](key);
+    i64 e = (hash as i64) & mask;
+    unchecked "invariant: the index has an empty entry and names live positions" {
+        while (true) {
+            u64 entry = slot_load[u64](self.index, e);
+            if (entry == 0) {
+                return -1;
+            }
+            if ((entry >> 32) == hash) {
+                i64 at = ((entry & 4294967295) as i64) - 1;
+                if (slot_load[&K](self.items, at).key_eq(key)) {
+                    return at;
+                }
+            }
+            e = (e + 1) & mask;
+        }
+    }
+    return -1;
+}
+
+// Borrow the key at `index`.
+//
+// Stability: stable.
+// @param self table to read
+// @param index zero-based position
+// @returns a reference to the key
+// @panics traps R0010 when `index` is out of range
+// @cost O(1)
+// @example
+// ```agr
+// i32 main() {
+//     KeyTable[i64] t = keys_new[i64]();
+//     keys_push[i64](&mut t, 7);
+//     print_i64(*keys_at[i64](&t, 0)); print_nl(); // expect: 7
+//     return 0;
+// }
+// ```
+pub &K keys_at[K](&KeyTable[K] self, i64 index) {
+    if (index >= self.len) {
+        index = -1;
+    }
+    unchecked "invariant: slots 0..len of items hold keys this table owns" {
+        return slot_load[&K](self.items, index);
+    }
+}
+
+// Append `key`, which must not be in the table yet.
+//
+// Stability: stable.
+// @param self table to mutate
+// @param key key to add
+// @panics traps R0012 if capacity growth would exceed 2^30 slots
+// @cost amortized O(1)
+// @example
+// ```agr
+// i32 main() {
+//     KeyTable[i64] t = keys_new[i64]();
+//     keys_push[i64](&mut t, 7);
+//     print_i64(t.len); print_nl(); // expect: 1
+//     return 0;
+// }
+// ```
+pub void keys_push[K: MapKey](&mut KeyTable[K] self, K key) {
+    i64 len = self.len;
+    if (len == self.cap) {
+        if (len > 1073741824) {
+            assert(false);
+        }
+        i64 next_cap = len * 2;
+        if (next_cap < 4) {
+            next_cap = 4;
+        }
+        unchecked "invariant: items only ever holds slots of K" {
+            buf_reserve[K](self.items, next_cap);
+        }
+        self.cap = next_cap;
+        if (next_cap > 8) {
+            index_rebuild[K](self, next_cap * 2);
+        }
+    }
+    if (self.mask >= 0) {
+        u64 hash = key_spread[K](&key);
+        index_add[K](self, (hash << 32) | ((len + 1) as u64));
+    }
+    unchecked "invariant: len < cap, so slot len exists and holds no key yet" {
+        slot_store[K](self.items, len, key);
+    }
+    self.len = len + 1;
+}
+
+// Remove and return the key at `index`; the last key takes its place.
+//
+// Stability: stable.
+// @param self table to mutate
+// @param index zero-based position
+// @returns the removed key
+// @panics traps R0010 when `index` is out of range
+// @cost O(1) expected
+// @example
+// ```agr
+// i32 main() {
+//     KeyTable[i64] t = keys_new[i64]();
+//     keys_push[i64](&mut t, 7);
+//     print_i64(keys_swap_remove[i64](&mut t, 0)); print_nl(); // expect: 7
+//     return 0;
+// }
+// ```
+pub K keys_swap_remove[K: MapKey](&mut KeyTable[K] self, i64 index) {
+    i64 last = self.len - 1;
+    i64 mask = self.mask;
+    if (index > last) {
+        index = -1;
+    }
+    if (mask >= 0) {
+        i64 hole = index_entry_of[K](self, key_spread[K](keys_at[K](self, index)), index);
+        unchecked "invariant: table has mask + 1 initialized entries" {
+            if (index != last) {
+                u64 moved = key_spread[K](keys_at[K](self, last));
+                i64 e = index_entry_of[K](self, moved, last);
+                slot_store[u64](self.index, e, (moved << 32) | ((index + 1) as u64));
+            }
+            i64 next = (hole + 1) & mask;
+            u64 entry = slot_load[u64](self.index, next);
+            while (entry != 0) {
+                i64 home = ((entry >> 32) as i64) & mask;
+                if (((next - home) & mask) >= ((next - hole) & mask)) {
+                    slot_store[u64](self.index, hole, entry);
+                    hole = next;
+                }
+                next = (next + 1) & mask;
+                entry = slot_load[u64](self.index, next);
+            }
+            slot_store[u64](self.index, hole, 0);
+        }
+    }
+    self.len = last;
+    unchecked "invariant: slots 0..len of items hold keys this table owns" {
+        K out = slot_load[K](self.items, index);
+        if (index != last) {
+            slot_store[K](self.items, index, slot_load[K](self.items, last));
+        }
+        return out;
+    }
+}
+
+// Destroy every key, last first, and keep the buffers.
+//
+// Stability: stable.
+// @param self table to clear
+// @cost O(capacity)
+// @example
+// ```agr
+// i32 main() {
+//     KeyTable[i64] t = keys_new[i64]();
+//     keys_push[i64](&mut t, 7);
+//     keys_clear[i64](&mut t);
+//     print_i64(t.len); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
+pub void keys_clear[K](&mut KeyTable[K] self) {
+    i64 old = self.len;
+    self.len = 0;
+    unchecked "invariant: slots 0..old hold owned keys; the index has mask + 1 entries" {
+        for (i64 e = 0; e <= self.mask; e = e + 1) {
+            slot_store[u64](self.index, e, 0);
+        }
+        buf_free[K](self.items, 0, old);
+    }
+}
+
+// Destroy the keys and release the buffers now. The table can be used again.
+//
+// Stability: stable.
+// @param self table to free
+// @cost frees both buffers
+// @example
+// ```agr
+// i32 main() {
+//     KeyTable[i64] t = keys_new[i64]();
+//     keys_push[i64](&mut t, 7);
+//     keys_free[i64](&mut t);
+//     print_i64(t.cap); print_nl(); // expect: 0
+//     return 0;
+// }
+// ```
+pub void keys_free[K](&mut KeyTable[K] self) {
+    keys_clear[K](self);
+    unchecked "invariant: keys_free is the single-owner buffer release boundary" {
+        buf_free(self.items);
+        buf_free(self.index);
+    }
+    self.mask = -1;
+    self.cap = 0;
+}

@@ -20,7 +20,7 @@ syn match aegirFunction +\<[A-Za-z_][A-Za-z0-9_]*\ze\s*(+
 syn match aegirOperator "<<=\|>>=\|->\|<<\|>>\|<=\|>=\|==\|!=\|&&\|||\|+=\|-=\|\*=\|/=\|%=\|&=\||=\|\^=\|=>\|[+\-*/%&|^~!<>=?:@]"
 
 syn region aegirString start=+"+ skip=+\\\\\|\\"+ end=+"+ contains=aegirEscape
-syn match aegirEscape +\\[nt\\"0]+ contained
+syn match aegirEscape +\\[ntr\\"0]+ contained
 
 syn keyword aegirTodo TODO FIXME XXX contained
 syn match aegirLineComment +//.*$+ contains=aegirTodo,@Spell

@@ -1,0 +1,478 @@
+// Tree-walking interpreter.
+import ast;
+import value;
+
+const MAX_CALLS: i64 = 200;
+
+// How a statement ended.
+const FLOW_NEXT: i32 = 0;
+const FLOW_BREAK: i32 = 1;
+const FLOW_CONTINUE: i32 = 2;
+const FLOW_RETURN: i32 = 3;
+
+struct Interp {
+    &mut Ast ast;
+    &mut Heap heap;
+    i64 calls;
+    // Value of the last `return`.
+    i32 returned_kind;
+    i64 returned_data;
+}
+
+void fail(i64 line, str reason) {
+    throw Error::Message($"runtime error at line {line}: {reason}");
+}
+
+// Run a parsed program.
+pub void interpret(&mut Ast ast, &mut Heap heap, i64 program) {
+    i64 globals = scope_new(heap, -1);
+    define_builtins(ast, heap, globals);
+    Interp in = Interp {
+        ast: ast,
+        heap: heap,
+        calls: 0,
+        returned_kind: KIND_NIL,
+        returned_data: 0
+    };
+    run_list(&mut in, program, globals);
+}
+
+void define_builtin(&mut Ast ast, &mut Heap heap, i64 env, str name, i64 id) {
+    Value v = value(KIND_BUILTIN, id);
+    assert(scope_define(heap, env, ast_intern(ast, name), &v));
+}
+
+void define_builtins(&mut Ast ast, &mut Heap heap, i64 env) {
+    define_builtin(ast, heap, env, "len", 0);
+    define_builtin(ast, heap, env, "push", 1);
+    define_builtin(ast, heap, env, "pop", 2);
+    define_builtin(ast, heap, env, "range", 3);
+    define_builtin(ast, heap, env, "str", 4);
+    define_builtin(ast, heap, env, "join", 5);
+}
+
+i32 run_list(&mut Interp in, i64 node, i64 env) {
+    while (node != NO_NODE) {
+        i32 flow = run_statement(in, node, env);
+        if (flow != FLOW_NEXT) {
+            return flow;
+        }
+        node = ast_next(in.ast, node);
+    }
+    return FLOW_NEXT;
+}
+
+i32 run_block(&mut Interp in, i64 node, i64 env) {
+    i64 inner = scope_new(in.heap, env);
+    i64 first = ast_a(in.ast, node);
+    return run_list(in, first, inner);
+}
+
+void run_assignment(&mut Interp in, i64 node, i64 env) {
+    i64 line = ast_line(in.ast, node);
+    i64 target = ast_a(in.ast, node);
+    i64 source = ast_b(in.ast, node);
+    Value v = evaluate(in, source, env);
+    if (ast_kind(in.ast, target) == NODE_NAME) {
+        i64 name = ast_a(in.ast, target);
+        i64 binding = scope_find(in.heap, env, name);
+        if (binding < 0) {
+            fail(line, $"undefined name '{ast_name(in.ast, name)}'");
+        }
+        binding_set(in.heap, binding, &v);
+        return;
+    }
+    i64 container = ast_a(in.ast, target);
+    i64 position = ast_b(in.ast, target);
+    Value list = evaluate(in, container, env);
+    Value index = evaluate(in, position, env);
+    i64 slot = check_index(in, line, &list, &index);
+    if (list.kind != KIND_LIST) {
+        fail(line, "text cannot be changed");
+    }
+    list_set(in.heap, &list, slot, &v);
+}
+
+i32 run_for(&mut Interp in, i64 node, i64 env) {
+    i64 name = ast_a(in.ast, node);
+    i64 source = ast_b(in.ast, node);
+    i64 body = ast_c(in.ast, node);
+    Value items = evaluate(in, source, env);
+    if (items.kind != KIND_LIST) {
+        fail(ast_line(in.ast, node), $"cannot loop over {kind_name(&items)}");
+    }
+    // The list may grow or shrink while the loop runs.
+    for (i64 i = 0; i < list_length(in.heap, &items); i += 1) {
+        Value item = list_get(in.heap, &items, i);
+        i64 inner = scope_new(in.heap, env);
+        scope_define(in.heap, inner, name, &item);
+        i32 flow = run_block(in, body, inner);
+        if (flow == FLOW_BREAK) {
+            break;
+        }
+        if (flow == FLOW_RETURN) {
+            return flow;
+        }
+    }
+    return FLOW_NEXT;
+}
+
+bool condition(&mut Interp in, i64 node, i64 env) {
+    Value v = evaluate(in, node, env);
+    return is_true(&v);
+}
+
+i32 run_statement(&mut Interp in, i64 node, i64 env) {
+    i64 kind = ast_kind(in.ast, node);
+    i64 a = ast_a(in.ast, node);
+    i64 b = ast_b(in.ast, node);
+    i64 c = ast_c(in.ast, node);
+    if (kind == NODE_EVALUATE) {
+        evaluate(in, a, env);
+    } else if (kind == NODE_LET) {
+        Value v = evaluate(in, b, env);
+        if (!scope_define(in.heap, env, a, &v)) {
+            fail(ast_line(in.ast, node), $"'{ast_name(in.ast, a)}' is already defined here");
+        }
+    } else if (kind == NODE_ASSIGN) {
+        run_assignment(in, node, env);
+    } else if (kind == NODE_PRINT) {
+        i64 item = a;
+        while (item != NO_NODE) {
+            Value v = evaluate(in, item, env);
+            print_str(show(in.heap, &v, 0));
+            item = ast_next(in.ast, item);
+            if (item != NO_NODE) {
+                print_str(" ");
+            }
+        }
+        print_nl();
+    } else if (kind == NODE_BLOCK) {
+        return run_block(in, node, env);
+    } else if (kind == NODE_IF) {
+        if (condition(in, a, env)) {
+            return run_block(in, b, env);
+        }
+        if (c != NO_NODE) {
+            return run_statement(in, c, env);
+        }
+    } else if (kind == NODE_WHILE) {
+        while (condition(in, a, env)) {
+            i32 flow = run_block(in, b, env);
+            if (flow == FLOW_BREAK) {
+                break;
+            }
+            if (flow == FLOW_RETURN) {
+                return flow;
+            }
+        }
+    } else if (kind == NODE_FOR) {
+        return run_for(in, node, env);
+    } else if (kind == NODE_BREAK) {
+        return FLOW_BREAK;
+    } else if (kind == NODE_CONTINUE) {
+        return FLOW_CONTINUE;
+    } else if (kind == NODE_RETURN) {
+        in.returned_kind = KIND_NIL;
+        in.returned_data = 0;
+        if (a != NO_NODE) {
+            Value v = evaluate(in, a, env);
+            in.returned_kind = v.kind;
+            in.returned_data = v.data;
+        }
+        return FLOW_RETURN;
+    } else {
+        fail(ast_line(in.ast, node), $"internal error: unknown statement {kind}");
+    }
+    return FLOW_NEXT;
+}
+
+// Check `container[index]` and return the index; negative ones count from the
+// end.
+i64 check_index(&Interp in, i64 line, &Value container, &Value index) {
+    if (container.kind != KIND_LIST && container.kind != KIND_TEXT) {
+        fail(line, $"cannot index {kind_name(container)}");
+    }
+    if (index.kind != KIND_NUMBER) {
+        fail(line, $"index must be a number, not {kind_name(index)}");
+    }
+    i64 n = 0;
+    if (container.kind == KIND_LIST) {
+        n = list_length(in.heap, container);
+    } else {
+        n = str_len(text_of(in.heap, container));
+    }
+    i64 i = index.data;
+    if (i < 0) {
+        i += n;
+    }
+    if (i < 0 || i >= n) {
+        fail(line, $"index {index.data} is outside a {kind_name(container)} of length {n}");
+    }
+    return i;
+}
+
+Value evaluate(&mut Interp in, i64 node, i64 env) {
+    i64 kind = ast_kind(in.ast, node);
+    i64 a = ast_a(in.ast, node);
+    i64 b = ast_b(in.ast, node);
+    if (kind == NODE_NUMBER) {
+        return number_value(a);
+    }
+    if (kind == NODE_TEXT) {
+        str text = ast_name(in.ast, a);
+        return text_value(in.heap, text);
+    }
+    if (kind == NODE_BOOL) {
+        return bool_value(a == 1);
+    }
+    if (kind == NODE_NIL) {
+        return nil_value();
+    }
+    if (kind == NODE_NAME) {
+        i64 binding = scope_find(in.heap, env, a);
+        if (binding < 0) {
+            fail(ast_line(in.ast, node), $"undefined name '{ast_name(in.ast, a)}'");
+        }
+        return binding_get(in.heap, binding);
+    }
+    if (kind == NODE_LIST) {
+        Value list = list_value(in.heap);
+        i64 item = a;
+        while (item != NO_NODE) {
+            Value v = evaluate(in, item, env);
+            list_push(in.heap, &list, &v);
+            item = ast_next(in.ast, item);
+        }
+        return list;
+    }
+    if (kind == NODE_FUNCTION) {
+        return function_value(in.heap, node, env);
+    }
+    if (kind == NODE_UNARY) {
+        return evaluate_unary(in, node, env);
+    }
+    if (kind == NODE_BINARY) {
+        return evaluate_binary(in, node, env);
+    }
+    if (kind == NODE_CALL) {
+        return evaluate_call(in, node, env);
+    }
+    Value container = evaluate(in, a, env);
+    Value index = evaluate(in, b, env);
+    i64 i = check_index(in, ast_line(in.ast, node), &container, &index);
+    if (container.kind == KIND_LIST) {
+        return list_get(in.heap, &container, i);
+    }
+    str letter = str_slice(text_of(in.heap, &container), i, 1);
+    return text_value(in.heap, letter);
+}
+
+Value evaluate_unary(&mut Interp in, i64 node, i64 env) {
+    str operator = ast_name(in.ast, ast_a(in.ast, node));
+    i64 operand = ast_b(in.ast, node);
+    Value v = evaluate(in, operand, env);
+    if (operator == "not") {
+        return bool_value(!is_true(&v));
+    }
+    if (v.kind != KIND_NUMBER) {
+        fail(ast_line(in.ast, node), $"cannot negate {kind_name(&v)}");
+    }
+    return number_value(-v.data);
+}
+
+Value evaluate_binary(&mut Interp in, i64 node, i64 env) {
+    str operator = ast_name(in.ast, ast_a(in.ast, node));
+    i64 line = ast_line(in.ast, node);
+    i64 left_node = ast_b(in.ast, node);
+    i64 right_node = ast_c(in.ast, node);
+    Value left = evaluate(in, left_node, env);
+    if (operator == "and" && !is_true(&left) || operator == "or" && is_true(&left)) {
+        return share(&left);
+    }
+    Value right = evaluate(in, right_node, env);
+    if (operator == "and" || operator == "or") {
+        return share(&right);
+    }
+    if (operator == "==") {
+        return bool_value(values_equal(in.heap, &left, &right));
+    }
+    if (operator == "!=") {
+        return bool_value(!values_equal(in.heap, &left, &right));
+    }
+    if (left.kind == KIND_TEXT && right.kind == KIND_TEXT) {
+        str x = text_of(in.heap, &left);
+        str y = text_of(in.heap, &right);
+        if (operator == "+") {
+            return text_value(in.heap, str_concat(x, y));
+        }
+        if (operator == "<") {
+            return bool_value(x < y);
+        }
+        if (operator == ">") {
+            return bool_value(x > y);
+        }
+    }
+    if (left.kind == KIND_LIST && right.kind == KIND_LIST && operator == "+") {
+        return concatenate(in.heap, &left, &right);
+    }
+    if (left.kind != KIND_NUMBER || right.kind != KIND_NUMBER) {
+        fail(line, $"cannot use '{operator}' on {kind_name(&left)} and {kind_name(&right)}");
+    }
+    return arithmetic(line, operator, left.data, right.data);
+}
+
+Value concatenate(&mut Heap heap, &Value a, &Value b) {
+    Value list = list_value(heap);
+    for (i64 i = 0; i < list_length(heap, a); i += 1) {
+        Value v = list_get(heap, a, i);
+        list_push(heap, &list, &v);
+    }
+    for (i64 i = 0; i < list_length(heap, b); i += 1) {
+        Value v = list_get(heap, b, i);
+        list_push(heap, &list, &v);
+    }
+    return list;
+}
+
+Value arithmetic(i64 line, str operator, i64 x, i64 y) {
+    if (operator == "+") {
+        return number_value(x + y);
+    }
+    if (operator == "-") {
+        return number_value(x - y);
+    }
+    if (operator == "*") {
+        return number_value(x * y);
+    }
+    if (operator == "<") {
+        return bool_value(x < y);
+    }
+    if (operator == "<=") {
+        return bool_value(x <= y);
+    }
+    if (operator == ">") {
+        return bool_value(x > y);
+    }
+    if (operator == ">=") {
+        return bool_value(x >= y);
+    }
+    if (y == 0) {
+        fail(line, "division by zero");
+    }
+    if (operator == "/") {
+        return number_value(x / y);
+    }
+    return number_value(x % y);
+}
+
+i64 count_nodes(&Ast ast, i64 node) {
+    i64 n = 0;
+    while (node != NO_NODE) {
+        n += 1;
+        node = ast_next(ast, node);
+    }
+    return n;
+}
+
+Value evaluate_call(&mut Interp in, i64 node, i64 env) {
+    i64 line = ast_line(in.ast, node);
+    i64 called = ast_a(in.ast, node);
+    Value callee = evaluate(in, called, env);
+    i64 argument = ast_b(in.ast, node);
+    i64 given = count_nodes(in.ast, argument);
+    if (callee.kind == KIND_BUILTIN) {
+        return call_builtin(in, line, callee.data, argument, given, env);
+    }
+    if (callee.kind != KIND_FUNCTION) {
+        fail(line, $"cannot call {kind_name(&callee)}");
+    }
+    i64 function = function_node(in.heap, &callee);
+    i64 parameter = ast_a(in.ast, function);
+    i64 wanted = count_nodes(in.ast, parameter);
+    if (given != wanted) {
+        fail(line, $"expected {wanted} arguments but got {given}");
+    }
+    if (in.calls >= MAX_CALLS) {
+        fail(line, "too many nested calls");
+    }
+    i64 body = ast_b(in.ast, function);
+    i64 outer = function_scope(in.heap, &callee);
+    i64 inner = scope_new(in.heap, outer);
+    while (parameter != NO_NODE) {
+        Value v = evaluate(in, argument, env);
+        i64 name = ast_a(in.ast, parameter);
+        if (!scope_define(in.heap, inner, name, &v)) {
+            fail(line, "two parameters have the same name");
+        }
+        parameter = ast_next(in.ast, parameter);
+        argument = ast_next(in.ast, argument);
+    }
+    in.calls += 1;
+    i32 flow = run_block(in, body, inner);
+    in.calls -= 1;
+    if (flow == FLOW_RETURN) {
+        return value(in.returned_kind, in.returned_data);
+    }
+    return nil_value();
+}
+
+void need(i64 line, bool ok, str what) {
+    if (!ok) {
+        fail(line, what);
+    }
+}
+
+Value call_builtin(&mut Interp in, i64 line, i64 id, i64 argument, i64 given, i64 env) {
+    // push and join take two arguments, the others one.
+    i64 wanted = 1;
+    if (id == 1 || id == 5) {
+        wanted = 2;
+    }
+    need(line, given == wanted, $"expected {wanted} arguments but got {given}");
+    i64 second = ast_next(in.ast, argument);
+    Value first = evaluate(in, argument, env);
+    if (id == 0) {
+        if (first.kind == KIND_TEXT) {
+            return number_value(str_len(text_of(in.heap, &first)));
+        }
+        need(line, first.kind == KIND_LIST, "len needs a list or text");
+        return number_value(list_length(in.heap, &first));
+    }
+    if (id == 1) {
+        need(line, first.kind == KIND_LIST, "push needs a list");
+        Value item = evaluate(in, second, env);
+        list_push(in.heap, &first, &item);
+        return share(&first);
+    }
+    if (id == 2) {
+        need(line, first.kind == KIND_LIST, "pop needs a list");
+        need(line, list_length(in.heap, &first) > 0, "pop from an empty list");
+        return list_pop(in.heap, &first);
+    }
+    if (id == 3) {
+        need(line, first.kind == KIND_NUMBER, "range needs a number");
+        Value list = list_value(in.heap);
+        for (i64 i = 0; i < first.data; i += 1) {
+            Value item = number_value(i);
+            list_push(in.heap, &list, &item);
+        }
+        return list;
+    }
+    if (id == 4) {
+        str text = show(in.heap, &first, 0);
+        return text_value(in.heap, text);
+    }
+    need(line, first.kind == KIND_LIST, "join needs a list");
+    Value separator = evaluate(in, second, env);
+    need(line, separator.kind == KIND_TEXT, "join needs a text separator");
+    str joined = "";
+    for (i64 i = 0; i < list_length(in.heap, &first); i += 1) {
+        if (i > 0) {
+            joined = str_concat(joined, text_of(in.heap, &separator));
+        }
+        Value item = list_get(in.heap, &first, i);
+        joined = str_concat(joined, show(in.heap, &item, 0));
+    }
+    return text_value(in.heap, joined);
+}

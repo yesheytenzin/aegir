@@ -107,6 +107,17 @@ static void pkg_err(PkgErr *e, const char *code, const char *fmt, ...) {
     va_end(ap);
 }
 
+/* Append text to a NUL-terminated buffer; false if it does not fit. */
+static bool text_append(char *buf, size_t cap, const char *text) {
+    size_t len = strlen(buf);
+    size_t n = strlen(text);
+    if (n >= cap - len) {
+        return false;
+    }
+    memcpy(buf + len, text, n + 1u);
+    return true;
+}
+
 static void pkg_err_print(const PkgErr *e, bool json) {
     if (json) {
         printf("{\"schema_version\":1,\"ok\":false,\"errors\":[{\"code\":\"%s\",\"message\":\"",
@@ -2097,13 +2108,50 @@ static bool res_fill_interface(Resolver *r, ResDep *rd, const char *name,
     return true;
 }
 
+/* Add each comma-separated requirement of `extra` that `list` does not already
+ * contain; false if the result does not fit. */
+static bool constraint_merge(char *list, size_t cap, const char *extra) {
+    const char *p = extra;
+    while (*p != '\0') {
+        char item[256];
+        size_t len = strcspn(p, ",");
+        const char *next = p[len] == ',' ? p + len + 1u : p + len;
+        const char *q = list;
+        bool found = false;
+        while (len > 0 && (*p == ' ' || *p == '\t')) {
+            p++;
+            len--;
+        }
+        while (len > 0 && (p[len - 1u] == ' ' || p[len - 1u] == '\t')) {
+            len--;
+        }
+        if (len >= sizeof(item)) {
+            return false;
+        }
+        memcpy(item, p, len);
+        item[len] = '\0';
+        p = next;
+        while (len > 0 && !found && *q != '\0') {
+            size_t n = strcspn(q, ",");
+            found = n == len && memcmp(q, item, len) == 0;
+            q += n;
+            q += strspn(q, ", ");
+        }
+        if (len > 0 && !found &&
+            ((list[0] != '\0' && !text_append(list, cap, ", ")) ||
+             !text_append(list, cap, item))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Record a dependent's requirement. Each registry package has one entry that
+ * holds every distinct requirement seen so far. */
 static bool res_note_constraint(Resolver *r, const char *name,
                                 const char *registry, const char *constraint,
                                 PkgErr *err) {
     size_t i;
-    char combined[256];
-    bool first = true;
-    combined[0] = '\0';
     for (i = 0; i < r->nconstraints; i++) {
         if (strcmp(r->constraints[i].name, name) == 0) {
             if (strcmp(r->constraints[i].registry, registry) != 0) {
@@ -2112,31 +2160,24 @@ static bool res_note_constraint(Resolver *r, const char *name,
                         name);
                 return false;
             }
-            if (strlen(combined) + strlen(r->constraints[i].constraint) + 4u >=
-                sizeof(combined)) {
-                pkg_err(err, "E0346", "version constraints too long for '%s'",
-                        name);
-                return false;
-            }
+            break;
         }
     }
-    for (i = 0; i < r->nconstraints; i++) {
-        if (strcmp(r->constraints[i].name, name) == 0 &&
-            strcmp(r->constraints[i].registry, registry) == 0) {
-            if (!first) strncat(combined, ", ", sizeof(combined) - strlen(combined) - 1u);
-            strncat(combined, r->constraints[i].constraint,
-                    sizeof(combined) - strlen(combined) - 1u);
-            first = false;
+    if (i == r->nconstraints) {
+        if (i == sizeof(r->constraints) / sizeof(r->constraints[0])) {
+            pkg_err(err, "E0346", "too many registry dependencies");
+            return false;
         }
-    }
-    if (!first) strncat(combined, ", ", sizeof(combined) - strlen(combined) - 1u);
-    strncat(combined, constraint[0] != '\0' ? constraint : "*",
-            sizeof(combined) - strlen(combined) - 1u);
-    if (r->nconstraints < sizeof(r->constraints) / sizeof(r->constraints[0])) {
-        snprintf(r->constraints[r->nconstraints].name, 64, "%s", name);
-        snprintf(r->constraints[r->nconstraints].registry, 512, "%s", registry);
-        snprintf(r->constraints[r->nconstraints].constraint, 256, "%s", combined);
+        snprintf(r->constraints[i].name, 64, "%s", name);
+        snprintf(r->constraints[i].registry, 512, "%s", registry);
+        r->constraints[i].constraint[0] = '\0';
         r->nconstraints++;
+    }
+    if (!constraint_merge(r->constraints[i].constraint,
+                          sizeof(r->constraints[i].constraint),
+                          constraint[0] != '\0' ? constraint : "*")) {
+        pkg_err(err, "E0346", "version constraints too long for '%s'", name);
+        return false;
     }
     return true;
 }
@@ -3037,6 +3078,7 @@ static bool resolve_all(const Manifest *m, bool offline, bool refresh,
     int iter;
     const char *env_key = getenv("AEGIR_REGISTRY_KEY");
     (void)compiler_version;
+    memset(out, 0, sizeof(*out)); /* callers free it on failure too */
     memset(&lock, 0, sizeof(lock));
     memset(&r, 0, sizeof(r));
     memset(pcon, 0, sizeof(pcon));
@@ -3098,18 +3140,16 @@ static bool resolve_all(const Manifest *m, bool offline, bool refresh,
                     if (k == npcon && npcon < sizeof(pcon) / sizeof(pcon[0])) {
                         pcon[npcon] = r.constraints[i];
                         npcon++;
-                    } else if (k < npcon) {
-                        if (strstr(pcon[k].constraint,
-                                   r.constraints[i].constraint) == NULL) {
-                            size_t cur = strlen(pcon[k].constraint);
-                            size_t add = strlen(r.constraints[i].constraint);
-                            if (cur + add + 3u < sizeof(pcon[k].constraint)) {
-                                pcon[k].constraint[cur++] = ',';
-                                pcon[k].constraint[cur++] = ' ';
-                                memcpy(pcon[k].constraint + cur,
-                                       r.constraints[i].constraint, add + 1u);
-                            }
-                        }
+                    } else if (k < npcon &&
+                               !constraint_merge(pcon[k].constraint,
+                                                 sizeof(pcon[k].constraint),
+                                                 r.constraints[i].constraint)) {
+                        pkg_err(err, "E0346",
+                                "version constraints too long for '%s'",
+                                pcon[k].name);
+                        resolver_free(&r);
+                        lock_data_free(&lock);
+                        return false;
                     }
                 }
                 for (i = 0; i < npcon; i++) {
@@ -3350,8 +3390,11 @@ static bool parse_feature_csv_validate(const Manifest *m, const char *req,
         }
     }
     for (i = 0; i < nseen; i++) {
-        if (i > 0) strncat(out, ",", out_cap - strlen(out) - 1u);
-        strncat(out, seen[i], out_cap - strlen(out) - 1u);
+        if ((i > 0 && !text_append(out, out_cap, ",")) ||
+            !text_append(out, out_cap, seen[i])) {
+            pkg_err(err, "E0346", "feature list too long");
+            return false;
+        }
     }
     return true;
 }
@@ -4063,12 +4106,38 @@ cleanup:
     return rc;
 }
 
+/* The path of the entry file below the package root, or NULL if the entry is
+   outside the root and so not part of the hashed source tree. */
+static char *entry_in_root(const PkgContext *ctx) {
+    char *entry = ctx->entry != NULL ? realpath(ctx->entry, NULL) : NULL;
+    char *root = ctx->root != NULL ? realpath(ctx->root, NULL) : NULL;
+    char *inside = NULL;
+    if (entry != NULL && root != NULL) {
+        size_t n = strlen(root);
+        while (n > 0 && root[n - 1] == '/') {
+            n--;
+        }
+        if (strncmp(entry, root, n) == 0 && entry[n] == '/') {
+            inside = xdup_p(entry + n + 1u);
+        }
+    }
+    free(entry);
+    free(root);
+    return inside;
+}
+
 bool pkg_compute_cache_key(PkgContext *ctx, const PkgOptions *opts,
                            const char *compiler_version) {
     PBuf b;
     Sha256 sh;
     uint8_t d[32];
     const char *env_cache;
+    char *entry = entry_in_root(ctx);
+    free(ctx->cache_key);
+    ctx->cache_key = NULL;
+    if (entry == NULL) {
+        return true;
+    }
     memset(&b, 0, sizeof(b));
     pb_fmt(&b, "version=%s\nir=%u\nabi=%u\ntarget=%s\nbackend=%s\nlto=%d\npgo_generate=%s\npgo_use=%s\npgo_id=%s\nopt=%d\nnative=%d\ncheck_elision=%d\ntrap_frames=%d\nconfig=%s\n",
            compiler_version, (unsigned)BC_VERSION,
@@ -4091,8 +4160,8 @@ bool pkg_compute_cache_key(PkgContext *ctx, const PkgOptions *opts,
                ? opts->cc_identity : "",
            (opts != NULL && opts->rt_header_identity[0] != '\0')
                ? opts->rt_header_identity : "");
-    pb_fmt(&b, "features=%s\ninput=%s\ndeps=%s\nlock=%s\n",
-           ctx->features_csv != NULL ? ctx->features_csv : "",
+    pb_fmt(&b, "entry=%s\nfeatures=%s\ninput=%s\ndeps=%s\nlock=%s\n",
+           entry, ctx->features_csv != NULL ? ctx->features_csv : "",
            ctx->input_hash != NULL ? ctx->input_hash : "",
            ctx->dep_interface_hash != NULL ? ctx->dep_interface_hash : "",
            ctx->lock_hash != NULL ? ctx->lock_hash : "");
@@ -4100,7 +4169,7 @@ bool pkg_compute_cache_key(PkgContext *ctx, const PkgOptions *opts,
     sha256_update(&sh, b.data != NULL ? b.data : "", b.len);
     sha256_final(&sh, d);
     free(b.data);
-    free(ctx->cache_key);
+    free(entry);
     ctx->cache_key = (char *)xmalloc_or_fatal(65);
     sha256_hex(d, ctx->cache_key);
     free(ctx->cache_dir);

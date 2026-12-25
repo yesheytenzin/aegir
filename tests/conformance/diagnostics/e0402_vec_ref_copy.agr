@@ -1,0 +1,14 @@
+// test: a copied element reference keeps the Vec borrowed after the first is cleared
+// expect-error: E0402
+// expect-error-span: 11:19-11:20
+import collections::vec;
+i32 main() {
+    Vec[i64] v = vec_new[i64]();
+    vec_push[i64](&mut v, 1);
+    Option[&i64] a = vec_ref[i64](&v, 0);
+    Option[&i64] b = a;
+    a = Option[&i64]::None;
+    vec_free[i64](&mut v);
+    match (b) { Option::Some(p) => { print_i64(*p); } Option::None => { } }
+    return 0;
+}

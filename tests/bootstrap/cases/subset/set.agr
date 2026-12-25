@@ -1,0 +1,98 @@
+// A set with linear lookup in the bootstrap subset. It exercises generics and raw slots in the
+// self-hosted compiler; the stdlib collections use generic destructors and slot
+// references, which are outside the subset (spec/bootstrap.md).
+
+pub struct Set[T] {
+    buf data;
+    i64 len;
+    i64 cap;
+}
+
+pub Set[T] set_new[T]() {
+    return Set[T] {
+        data: buf_new(),
+        len: 0,
+        cap: 0
+    };
+}
+
+pub i64 set_find_index[T](&Set[T] self, T value) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        for (i64 i = 0; i < self.len; i = i + 1) {
+            T current = slot_load[T](self.data, i);
+            if (current == value) {
+                return i;
+            }
+        }
+        return 0 - 1;
+    }
+}
+
+pub bool set_contains[T](&Set[T] self, T value) {
+    return set_find_index[T](self, value) >= 0;
+}
+
+pub bool set_insert[T](&mut Set[T] self, T value) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        for (i64 i = 0; i < self.len; i = i + 1) {
+            T current = slot_load[T](self.data, i);
+            if (current == value) {
+                return false;
+            }
+        }
+        if (self.len == self.cap) {
+            if (self.cap > 1073741824) {
+                assert(false);
+            }
+            i64 next_cap = self.cap * 2;
+            if (next_cap < 4) {
+                next_cap = 4;
+            }
+            buf_reserve(self.data, next_cap);
+            self.cap = next_cap;
+        }
+        slot_store[T](self.data, self.len, value);
+        self.len = self.len + 1;
+        return true;
+    }
+}
+
+pub bool set_remove[T](&mut Set[T] self, T value) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        i64 found = 0 - 1;
+        for (i64 i = 0; i < self.len; i = i + 1) {
+            T current = slot_load[T](self.data, i);
+            if (current == value) {
+                found = i;
+            }
+        }
+        if (found < 0) {
+            return false;
+        }
+        i64 last = self.len - 1;
+        if (found != last) {
+            T last_value = slot_load[T](self.data, last);
+            slot_store[T](self.data, found, last_value);
+        }
+        self.len = self.len - 1;
+        return true;
+    }
+}
+
+pub i64 set_len[T](&Set[T] self) {
+    return self.len;
+}
+
+pub void set_clear[T](&mut Set[T] self) {
+    self.len = 0;
+}
+
+pub void set_free[T](&mut Set[T] self) {
+    unchecked "invariant: every slot below len holds a value of the element type" {
+        unchecked "invariant: set_free is the single-owner buffer release boundary" {
+            buf_free(self.data);
+        }
+        self.len = 0;
+        self.cap = 0;
+    }
+}

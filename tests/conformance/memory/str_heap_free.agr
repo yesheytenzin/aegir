@@ -1,0 +1,107 @@
+// test: heap-allocated strings are freed automatically via atomic refcounting
+// expect: 2000
+// expect: abcd!
+// expect: bcd
+// expect: alpha|beta
+// expect: 3
+// expect: 2
+// expect: boom-7
+// expect: hello-fs
+import collections::vec;
+import collections::map;
+
+struct Pair {
+    str first;
+    str second;
+}
+
+void throw_heap(i32 n) {
+    throw Error::Message($"boom-{n}");
+}
+
+str echo_str(str s) {
+    return s;
+}
+
+str greet(Pair p) {
+    return str_concat(p.first, str_concat("|", p.second));
+}
+
+i32 main() {
+    // Tight loop with interpolated strings and reassignment
+    i64 i = 0;
+    i64 lens = 0;
+    while (i < 200) {
+        str s = $"item-{i}";
+        s = str_concat(s, "-ok");
+        if (str_len(s) > 0) {
+            lens += 10;
+        }
+        i += 1;
+    }
+    print_i64(lens); print_nl();
+
+    // Concat, self-assignment, slice, nested temp field
+    str base = str_concat("ab", "cd");
+    base = base;
+    base = str_concat(base, "!");
+    print_str(base); print_nl();
+    str sub = str_slice(base, 1, 3);
+    print_str(sub); print_nl();
+
+    // Struct with str fields (Copy + retained on read)
+    Pair p = Pair { first: str_concat("al", "pha"), second: str_concat("be", "ta") };
+    str g = greet(p);
+    print_str(g); print_nl();
+
+    // Vec[str] push, get, pop, overwrite, free
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, str_concat("one", "-1"));
+    vec_push[str](&mut v, str_concat("two", "-2"));
+    vec_push[str](&mut v, str_concat("three", "-3"));
+    vec_set[str](&mut v, 1, str_concat("TWO", "-2"));
+    print_i64(vec_len[str](&v)); print_nl();
+    vec_free[str](&mut v);
+
+    // Map[str, str] insert, overwrite, get, free
+    Map[str, str] m = map_new[str, str]();
+    map_insert[str, str](&mut m, str_concat("k", "1"), str_concat("v", "1"));
+    map_insert[str, str](&mut m, str_concat("k", "2"), str_concat("v", "2"));
+    map_insert[str, str](&mut m, str_concat("k", "1"), str_concat("v", "1b"));
+    Option[str] got = map_get[str, str](&m, str_concat("k", "1"));
+    match (got) {
+        Option::Some(val) if str_eq(val, "nope") => { print_str("bad"); print_nl(); }
+        Option::Some(val) => {
+            if (str_eq(val, "v1b")) {
+                print_i64(map_len[str, str](&m)); print_nl();
+            }
+        }
+        Option::None => { assert(false); }
+    }
+    map_free[str, str](&mut m);
+
+    // try/catch throwing a heap-allocated str
+    try {
+        throw_heap(7);
+    } catch (e) {
+        match (e) {
+            Error::Message(mtxt) => { print_str(mtxt); print_nl(); }
+            Error::Code(_) => { assert(false); }
+        }
+    }
+
+    // Array of str with element overwrite and fs_read_file
+    str[2] arr = [str_concat("a", "0"), str_concat("b", "0")];
+    arr[0] = echo_str(str_concat("x", "y"));
+    str tmp = str_concat("build/", "str_heap_free_tmp.txt");
+    bool ok = fs_write_file(tmp, str_concat("hello-", "fs"));
+    str content = str_concat("fallback-", "val");
+    if (ok && fs_read_file(tmp, &mut content)) {
+        // Missing file must keep existing owned content intact
+        bool miss = fs_read_file("__does_not_exist_aegir_str_test__.txt", &mut content);
+        if (!miss) {
+            print_str(content); print_nl();
+        }
+    }
+    return 0;
+}

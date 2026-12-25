@@ -1,0 +1,17 @@
+// test: a shared reference gives no &mut to a field
+// expect-error: E0404
+// expect-error-span: 11:9-11:10
+struct P {
+    i64 x;
+}
+void set(&mut i64 p) {
+    *p = 3;
+}
+void f(&P p) {
+    set(&mut p.x);
+}
+i32 main() {
+    P p = P { x: 1 };
+    f(&p);
+    return 0;
+}

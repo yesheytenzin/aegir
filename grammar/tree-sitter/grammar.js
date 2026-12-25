@@ -50,7 +50,7 @@ module.exports = grammar({
     struct_decl: $ => seq(optional($.attribute), "struct",
                           $.identifier, optional($.generic_params),
                           "{", repeat1($.field_decl), "}"),
-    field_decl: $ => seq($.type, $.identifier, ";"),
+    field_decl: $ => seq(optional("pub"), $.type, $.identifier, ";"),
 
     enum_decl: $ => seq("enum", $.identifier, optional($.generic_params),
                         "{", $.variant_decl,

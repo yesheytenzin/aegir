@@ -1,0 +1,23 @@
+// test: a match payload kept in a variable still borrows
+// expect-error: E0403
+// expect-error-span: 17:5-17:6
+struct P {
+    i64 x;
+}
+Option[&P] pick(&P h) {
+    return Option[&P]::Some(h);
+}
+i32 main() {
+    P h = P { x: 1 };
+    Option[&P] keep = Option[&P]::None;
+    match (pick(&h)) {
+        Option::Some(p) => { keep = Option[&P]::Some(p); }
+        Option::None => { }
+    }
+    h.x = 5;
+    match (keep) {
+        Option::Some(p) => { print_i64(p.x); }
+        Option::None => { }
+    }
+    return 0;
+}

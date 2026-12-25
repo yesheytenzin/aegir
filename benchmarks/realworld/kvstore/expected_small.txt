@@ -1,0 +1,4 @@
+hits 526 misses 1487 deleted 96 sum 7235381120026728299 log 37464
+store: live 900 scanned 900 nodes 46 height 3 sum 3218557403421598894
+applied 1784 recovered: live 900 scanned 900 nodes 46 height 3 sum 3218557403421598894
+applied 892 damaged: live 547 scanned 547 nodes 27 height 2 sum 12366104478806783839

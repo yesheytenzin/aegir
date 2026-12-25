@@ -1,0 +1,15 @@
+// test: a generic function cannot hand out the buffer of a Vec
+// expect-error: E0371
+// expect-error-span: 9:24-9:25
+import collections::vec;
+T same[T](T x) {
+    return x;
+}
+buf leak[T](&Vec[T] v) {
+    return same[buf](v.data);
+}
+i32 main() {
+    Vec[i64] v = vec_new[i64]();
+    buf b = leak[i64](&v);
+    return 0;
+}

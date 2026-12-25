@@ -1,0 +1,38 @@
+// Checksums and sorting.
+// expect: cbf43926
+// expect: 00000000
+// expect: ["" "Zebra" "apple" "apple" "banana" "fig" "pear"]
+// expect: sorted
+import collections::vec;
+import util;
+
+i32 main() {
+    print_str($"{crc32("123456789"):08x}\n");
+    print_str($"{crc32(""):08x}\n");
+    Vec[str] words = vec_new[str]();
+    vec_push[str](&mut words, "pear");
+    vec_push[str](&mut words, "apple");
+    vec_push[str](&mut words, "");
+    vec_push[str](&mut words, "fig");
+    vec_push[str](&mut words, "Zebra");
+    vec_push[str](&mut words, "banana");
+    vec_push[str](&mut words, "apple");
+    sort_texts(&mut words);
+    str line = "";
+    for (i64 i = 0; i < vec_len[str](&words); i += 1) {
+        line = $"{line} \"{text_at(&words, i)}\"";
+    }
+    print_str($"[{str_slice(line, 1, str_len(line) - 1)}]\n");
+    cut_texts(&mut words, 0);
+    u32 seed = 1;
+    for (i64 i = 0; i < 500; i += 1) {
+        seed = seed * 1664525 + 1013904223;
+        vec_push[str](&mut words, $"{seed >> 20:x}");
+    }
+    sort_texts(&mut words);
+    for (i64 i = 1; i < vec_len[str](&words); i += 1) {
+        assert(text_at(&words, i - 1) <= text_at(&words, i));
+    }
+    print_str("sorted\n");
+    return 0;
+}

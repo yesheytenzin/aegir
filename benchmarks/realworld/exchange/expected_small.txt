@@ -1,0 +1,13 @@
+limits 2495 markets 503 cancels 228 amends 98 stale 1676
+trades 2018 volume 68216 notional 138453856 tape 14404368912481085737
+open 574 audit true
+  ask  2034       77
+  ask  2043      170
+  ask  2044      341
+  ask  2045      313
+  ask  2046       73
+  bid  2026       37
+  bid  2024      128
+  bid  2021       78
+  bid  2017       77
+  bid  2013       37

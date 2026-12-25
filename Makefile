@@ -11,6 +11,7 @@
 #   make mutation            # deterministic conformance mutation harness + self-tests
 #   make mutation-full       # full-corpus mutation harness (nightly/optional)
 #   make bench               # transitional release benchmarks vs C/Rust + compile budgets
+#   make bench-realworld     # measure the real-world programs (Aegir, C, Rust, Go)
 #   make bench-strict        # enforce production runtime targets and compile budgets
 #   make tsan-test           # concurrency suite under ThreadSanitizer
 #   make run FILE=examples/tour/hello.agr
@@ -52,6 +53,19 @@ else
 $(error unknown CONFIG '$(CONFIG)' (expected debug, release, asan, or tsan))
 endif
 
+# The native backend links sanitizer builds without the compiler driver, so it
+# needs the full paths of the sanitizer runtimes (bare -l names with clang).
+sanitizer_lib = $(or $(filter /%,$(shell $(CC) -print-file-name=lib$(1).so)),-l$(1))
+ifneq ($(filter asan tsan,$(CONFIG)),)
+CPPFLAGS += -DAEGIR_SANITIZER_LIB='"$(call sanitizer_lib,$(CONFIG))"' \
+	-DAEGIR_UBSAN_LIB='"$(call sanitizer_lib,ubsan)"'
+endif
+
+# librt.a must link without libgcc's out-of-line atomic helpers.
+ifneq ($(findstring aarch64,$(shell $(CC) -dumpmachine)),)
+PROJECT_CFLAGS += -mno-outline-atomics
+endif
+
 OBJDIR := build/$(CONFIG)
 BIN := $(OBJDIR)/aegir
 LIBRT := $(OBJDIR)/librt.a
@@ -77,7 +91,7 @@ LINK = $(CC) $(CFLAGS) $(CONFIG_CFLAGS) $(LDFLAGS) $(CONFIG_LDFLAGS)
 	fuzz property mutation mutation-full golden-check optimizer-test test-ffi bench bench-report bench-strict tsan-test clean distclean help native-backend-test native-arm64-test \
 	verify security debug-test gate ci-local release-dry-run tools-test lsp-test docs-test \
 	stage0 stage1 stage2 fixpoint bootstrap selfhost-test stage0-update-pin \
-	compat-test fix-test agent-test onboarding-test lint-check platform-test release-test
+	bench-realworld realworld-test compat-test fix-test agent-test onboarding-test lint-check platform-test release-test
 
 all: $(BIN) $(LIBRT) ## Build the compiler binary and runtime library for $(CONFIG)
 
@@ -124,6 +138,8 @@ test: spec-check $(BIN) $(LIBRT) $(SECURITY_HARNESS) ## Run full M5 gates (parit
 	tests/security/run-security-tests.sh "$(BIN)" "$(SECURITY_HARNESS)"
 	tests/debug/run-debug-tests.sh "$(BIN)"
 	tests/examples/run-examples.sh "$(BIN)"
+	"$(PYTHON)" tests/examples/run_projects.py "$(BIN)"
+	"$(PYTHON)" tools/bench/run_realworld.py --aegir "$(BIN)" --check
 	tests/tools/run_tool_tests.sh "$(BIN)"
 	tests/lsp/run-lsp-tests.sh "$(BIN)"
 	tests/compat/run_compat_tests.sh "$(BIN)"
@@ -172,6 +188,7 @@ debug-test: $(BIN) ## Run debug-info/gdb/timing/JSON-diagnostic tests
 
 examples: $(BIN) $(LIBRT) ## Run all example programs through the conformance harness
 	tests/examples/run-examples.sh "$(BIN)"
+	"$(PYTHON)" tests/examples/run_projects.py "$(BIN)"
 
 docs-check: ## Check required docs and relative markdown links
 	scripts/check-docs.sh
@@ -260,6 +277,12 @@ bench-report: release ## Report release benchmark timings without failing thresh
 
 bench-strict: release ## Enforce production C/Rust runtime targets and compile budgets
 	"$(PYTHON)" tools/bench/run_bench.py --lang build/release/aegir --strict --compile
+
+bench-realworld: release ## Measure the real-world programs in Aegir, C, Rust, and Go
+	"$(PYTHON)" tools/bench/run_realworld.py --aegir build/release/aegir
+
+realworld-test: $(BIN) $(LIBRT) ## Run the real-world programs on small inputs with every engine
+	"$(PYTHON)" tools/bench/run_realworld.py --aegir "$(BIN)" --check
 
 tsan-test: ## Run concurrency conformance under ThreadSanitizer (VM and native)
 	@$(MAKE) CONFIG=tsan all

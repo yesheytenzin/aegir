@@ -1,0 +1,10 @@
+// test: the value buffer of a Map cannot be replaced
+// expect-error: E0371
+// expect-error-span: 8:7-8:8
+import collections::map;
+i32 main() {
+    Map[i64, i64] a = map_new[i64, i64]();
+    Map[i64, str] b = map_new[i64, str]();
+    a.vals = b.vals;
+    return 0;
+}

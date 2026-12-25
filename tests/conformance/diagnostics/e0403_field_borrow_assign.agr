@@ -1,0 +1,14 @@
+// test: a borrowed field protects its struct
+// expect-error: E0403
+// expect-error-span: 11:5-11:6
+struct P {
+    i64 x;
+    i64 y;
+}
+i32 main() {
+    P p = P { x: 1, y: 2 };
+    &i64 r = &p.x;
+    p.x = 5;
+    print_i64(*r);
+    return 0;
+}

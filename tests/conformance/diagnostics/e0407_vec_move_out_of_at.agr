@@ -1,0 +1,16 @@
+// test: an element cannot be moved out through a reference
+// expect-error: E0407
+// expect-error-span: 14:13-14:14
+import collections::vec;
+struct Res {
+    i64 id;
+}
+drop Res {
+    print_i64(self.id);
+}
+i32 main() {
+    Vec[Res] v = vec_new[Res]();
+    vec_push[Res](&mut v, Res { id: 1 });
+    Res r = *vec_at[Res](&v, 0);
+    return 0;
+}

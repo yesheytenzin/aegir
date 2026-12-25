@@ -62,10 +62,10 @@ status = "accepted"
 
 [[feature]]
 id = "lex.string_literals"
-summary = "Double-quoted string literals with escapes \\n \\t \\\\ \\\" \\0"
+summary = "Double-quoted string literals with escapes \\n \\t \\r \\\\ \\\" \\0"
 spec = ["01.7"]
 grammar_rules = ["string_literal", "string_char", "escape"]
-tests = ["tests/conformance/types/string_escapes.agr", "tests/conformance/types/string_max.agr"]
+tests = ["tests/conformance/types/string_escapes.agr", "tests/conformance/syntax/string_escape_cr.agr", "tests/conformance/types/string_max.agr"]
 status = "accepted"
 
 [[feature]]
@@ -354,7 +354,7 @@ id = "types.str"
 summary = "Immutable str values from string literals; assignment and print_str only"
 spec = ["03.1", "03.2", "07.1"]
 grammar_rules = []
-tests = ["tests/conformance/types/str.agr"]
+tests = ["tests/conformance/types/str.agr", "tests/conformance/memory/str_heap_free.agr"]
 status = "accepted"
 
 [[feature]]
@@ -642,7 +642,11 @@ id = "types.structs"
 summary = "Struct values with scalar/nested fields (including recursive definitions with terminating enum base cases), literals, field reads/writes, moves, returns"
 spec = ["03.9", "04.13", "06.8", "07.1"]
 grammar_rules = []
-tests = ["tests/conformance/types/structs.agr", "tests/conformance/memory/moves.agr"]
+tests = [
+  "tests/conformance/types/structs.agr",
+  "tests/conformance/memory/moves.agr",
+  "tests/conformance/types/generic_beside_recursive.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -703,10 +707,32 @@ status = "accepted"
 
 [[feature]]
 id = "memory.borrows"
-summary = "Shared/unique borrow conflicts, temporary and lexical borrow lifetimes, reborrow of reference parameters and reference fields/arrays, match scrutinee shared borrow, and stored-reference capability exchange"
+summary = "Shared/unique borrow conflicts, temporary and lexical borrow lifetimes, reborrow of reference parameters (including &mut as shared) and reference fields/arrays, match scrutinee shared borrow, and stored-reference capability exchange"
 spec = ["04.5", "04.15", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/memory/borrows.agr", "tests/conformance/memory/reference_storage.agr", "tests/conformance/diagnostics/e0402_borrow_conflict.agr", "tests/conformance/diagnostics/e0402_mut_borrow_twice.agr", "tests/conformance/diagnostics/reference_storage_mut_field_conflict.agr", "tests/conformance/diagnostics/reference_storage_mut_ref_copy.agr", "tests/conformance/diagnostics/reference_storage_consume_reuse.agr", "tests/conformance/diagnostics/reference_storage_match_mut_payload.agr", "tests/conformance/diagnostics/reference_storage_array_reborrow.agr", "tests/conformance/diagnostics/e0403_assignment_to_borrowed.agr", "tests/conformance/diagnostics/e0403_scalar_match_scrutinee.agr", "tests/conformance/diagnostics/e0405_borrow_ref_param.agr"]
+tests = [
+  "tests/conformance/memory/borrows.agr",
+  "tests/conformance/memory/shared_reborrow.agr",
+  "tests/conformance/memory/reference_storage.agr",
+  "tests/conformance/diagnostics/e0306_shared_as_mut.agr",
+  "tests/conformance/diagnostics/e0402_shared_reborrow_alias.agr",
+  "tests/conformance/diagnostics/e0402_borrow_conflict.agr",
+  "tests/conformance/diagnostics/e0402_mut_borrow_twice.agr",
+  "tests/conformance/diagnostics/reference_storage_mut_field_conflict.agr",
+  "tests/conformance/diagnostics/reference_storage_mut_ref_copy.agr",
+  "tests/conformance/diagnostics/reference_storage_consume_reuse.agr",
+  "tests/conformance/diagnostics/reference_storage_match_mut_payload.agr",
+  "tests/conformance/diagnostics/reference_storage_array_reborrow.agr",
+  "tests/conformance/diagnostics/e0403_assignment_to_borrowed.agr",
+  "tests/conformance/diagnostics/e0403_scalar_match_scrutinee.agr",
+  "tests/conformance/diagnostics/e0405_borrow_ref_param.agr",
+  "tests/conformance/memory/field_borrows.agr",
+  "tests/conformance/memory/match_arm_lifts_borrow.agr",
+  "tests/conformance/memory/match_through_reference.agr",
+  "tests/conformance/memory/shared_view_fields.agr",
+  "tests/conformance/diagnostics/e0402_shared_then_mut_field.agr",
+  "tests/conformance/diagnostics/e0404_mut_field_through_shared.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -871,7 +897,21 @@ id = "diag.E0302"
 summary = "Duplicate declaration in same scope or duplicate top-level function/builtin name"
 spec = ["09.2", "03.6"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0302_duplicate_declaration.agr", "tests/conformance/diagnostics/e0302_builtin_redeclare.agr", "tests/conformance/diagnostics/e0302_duplicate_function.agr", "tests/conformance/diagnostics/e0302_duplicate_type.agr", "tests/conformance/diagnostics/e0302_duplicate_field.agr", "tests/conformance/diagnostics/e0302_duplicate_literal_field.agr", "tests/conformance/diagnostics/e0302_const_duplicate.agr", "tests/conformance/diagnostics/e0302_block_const_duplicate.agr", "tests/conformance/diagnostics/e0302_duplicate_match_binding.agr", "tests/conformance/diagnostics/e0302_global_duplicate.agr", "tests/conformance/diagnostics/e0302_global_const_duplicate.agr", "tests/conformance/diagnostics/e0302_prototype_duplicate.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0302_duplicate_declaration.agr",
+  "tests/conformance/diagnostics/e0302_builtin_redeclare.agr",
+  "tests/conformance/diagnostics/e0302_duplicate_function.agr",
+  "tests/conformance/diagnostics/e0302_duplicate_type.agr",
+  "tests/conformance/diagnostics/e0302_duplicate_field.agr",
+  "tests/conformance/diagnostics/e0302_duplicate_literal_field.agr",
+  "tests/conformance/diagnostics/e0302_const_duplicate.agr",
+  "tests/conformance/diagnostics/e0302_block_const_duplicate.agr",
+  "tests/conformance/diagnostics/e0302_duplicate_match_binding.agr",
+  "tests/conformance/diagnostics/e0302_global_duplicate.agr",
+  "tests/conformance/diagnostics/e0302_global_const_duplicate.agr",
+  "tests/conformance/diagnostics/e0302_prototype_duplicate.agr",
+  "tests/conformance/diagnostics/e0302_copy_trait.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -983,7 +1023,11 @@ id = "diag.E0316"
 summary = "Function/builtin name used as value or assignment target"
 spec = ["09.2", "03.6"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0316_function_as_value.agr", "tests/conformance/diagnostics/e0316_assign_function.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0316_function_as_value.agr",
+  "tests/conformance/diagnostics/e0316_assign_function.agr",
+  "tests/conformance/diagnostics/e0316_slot_builtin_value.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -1095,7 +1139,24 @@ id = "diag.E0401"
 summary = "Use of moved value / outer value moved inside loop"
 spec = ["09.2", "07.1", "07.3"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0401_use_after_move.agr", "tests/conformance/diagnostics/e0401_loop_move.agr", "tests/conformance/diagnostics/e0401_loop_form_move.agr", "tests/conformance/diagnostics/e0401_do_cond_move.agr", "tests/conformance/diagnostics/e0401_match_arm_move.agr", "tests/conformance/diagnostics/e0401_field_move_use_after.agr", "tests/conformance/concurrency/e0401_double_join.agr", "tests/conformance/concurrency/e0401_thread_move.agr", "tests/conformance/diagnostics/e0401_global_move.agr", "tests/conformance/diagnostics/reference_storage_use_after_move.agr", "tests/conformance/diagnostics/e0401_combinator_move.agr", "tests/conformance/diagnostics/e0401_match_guard_move.agr", "tests/conformance/diagnostics/e0401_match_takes_drop_payload.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0401_use_after_move.agr",
+  "tests/conformance/diagnostics/e0401_loop_move.agr",
+  "tests/conformance/diagnostics/e0401_loop_form_move.agr",
+  "tests/conformance/diagnostics/e0401_do_cond_move.agr",
+  "tests/conformance/diagnostics/e0401_match_arm_move.agr",
+  "tests/conformance/diagnostics/e0401_field_move_use_after.agr",
+  "tests/conformance/concurrency/e0401_double_join.agr",
+  "tests/conformance/concurrency/e0401_thread_move.agr",
+  "tests/conformance/diagnostics/e0401_global_move.agr",
+  "tests/conformance/diagnostics/reference_storage_use_after_move.agr",
+  "tests/conformance/diagnostics/e0401_combinator_move.agr",
+  "tests/conformance/diagnostics/e0401_match_guard_move.agr",
+  "tests/conformance/diagnostics/e0401_match_takes_drop_payload.agr",
+  "tests/conformance/diagnostics/e0401_field_borrow_moved.agr",
+  "tests/conformance/diagnostics/e0401_lambda_loop_in_loop.agr",
+  "tests/conformance/diagnostics/e0401_vec_use_after_move.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -1103,7 +1164,54 @@ id = "diag.E0402"
 summary = "Borrow conflict"
 spec = ["09.2", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0402_borrow_conflict.agr", "tests/conformance/diagnostics/e0402_mut_borrow_twice.agr", "tests/conformance/diagnostics/e0402_reborrow_mut.agr", "tests/conformance/diagnostics/e0402_copy_mut_ref_local.agr", "tests/conformance/diagnostics/e0402_mut_borrow_local_conflict.agr", "tests/conformance/diagnostics/e0402_read_mut_borrowed_local.agr", "tests/conformance/diagnostics/e0402_shared_then_mut_local.agr", "tests/conformance/diagnostics/e0402_ref_return_borrow_active.agr", "tests/conformance/diagnostics/e0402_global_ref_target.agr", "tests/conformance/diagnostics/reference_storage_mut_ref_copy.agr", "tests/conformance/diagnostics/reference_storage_mut_field_conflict.agr", "tests/conformance/diagnostics/reference_storage_consume_reuse.agr", "tests/conformance/diagnostics/reference_storage_match_mut_payload.agr", "tests/conformance/diagnostics/reference_storage_array_reborrow.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0402_borrow_conflict.agr",
+  "tests/conformance/diagnostics/e0402_mut_borrow_twice.agr",
+  "tests/conformance/diagnostics/e0402_reborrow_mut.agr",
+  "tests/conformance/diagnostics/e0402_copy_mut_ref_local.agr",
+  "tests/conformance/diagnostics/e0402_mut_borrow_local_conflict.agr",
+  "tests/conformance/diagnostics/e0402_read_mut_borrowed_local.agr",
+  "tests/conformance/diagnostics/e0402_shared_then_mut_local.agr",
+  "tests/conformance/diagnostics/e0402_ref_return_borrow_active.agr",
+  "tests/conformance/diagnostics/e0402_global_ref_target.agr",
+  "tests/conformance/diagnostics/reference_storage_mut_ref_copy.agr",
+  "tests/conformance/diagnostics/reference_storage_mut_field_conflict.agr",
+  "tests/conformance/diagnostics/reference_storage_consume_reuse.agr",
+  "tests/conformance/diagnostics/reference_storage_match_mut_payload.agr",
+  "tests/conformance/diagnostics/reference_storage_array_reborrow.agr",
+  "tests/conformance/diagnostics/e0402_field_borrow_two_mut.agr",
+  "tests/conformance/diagnostics/e0402_map_insert_while_ref.agr",
+  "tests/conformance/diagnostics/e0402_map_key_ref_remove.agr",
+  "tests/conformance/diagnostics/e0402_map_remove_while_ref.agr",
+  "tests/conformance/diagnostics/e0402_match_value_in_call.agr",
+  "tests/conformance/diagnostics/e0402_set_insert_while_ref.agr",
+  "tests/conformance/diagnostics/e0402_vec_arg_order.agr",
+  "tests/conformance/diagnostics/e0402_vec_clear_while_ref.agr",
+  "tests/conformance/diagnostics/e0402_vec_field_of_call.agr",
+  "tests/conformance/diagnostics/e0402_vec_field_ref.agr",
+  "tests/conformance/diagnostics/e0402_vec_free_while_ref.agr",
+  "tests/conformance/diagnostics/e0402_vec_guard_frees.agr",
+  "tests/conformance/diagnostics/e0402_vec_in_struct_field.agr",
+  "tests/conformance/diagnostics/e0402_vec_match_value.agr",
+  "tests/conformance/diagnostics/e0402_vec_method_arg.agr",
+  "tests/conformance/diagnostics/e0402_vec_moved_while_ref.agr",
+  "tests/conformance/diagnostics/e0402_vec_nested_inner_ref.agr",
+  "tests/conformance/diagnostics/e0402_vec_owner_while_view.agr",
+  "tests/conformance/diagnostics/e0402_vec_param_push_while_ref.agr",
+  "tests/conformance/diagnostics/e0402_vec_pop_while_ref.agr",
+  "tests/conformance/diagnostics/e0402_vec_push_while_ref.agr",
+  "tests/conformance/diagnostics/e0402_vec_ref_and_mut_ref.agr",
+  "tests/conformance/diagnostics/e0402_vec_ref_array.agr",
+  "tests/conformance/diagnostics/e0402_vec_ref_copy.agr",
+  "tests/conformance/diagnostics/e0402_vec_ref_generic_struct.agr",
+  "tests/conformance/diagnostics/e0402_vec_ref_in_struct.agr",
+  "tests/conformance/diagnostics/e0402_vec_ref_stored_outside.agr",
+  "tests/conformance/diagnostics/e0402_vec_ref_through_field.agr",
+  "tests/conformance/diagnostics/e0402_vec_ref_through_wrapper.agr",
+  "tests/conformance/diagnostics/e0402_vec_shared_reborrow_live.agr",
+  "tests/conformance/diagnostics/e0402_vec_two_mut_refs.agr",
+  "tests/conformance/diagnostics/e0402_vec_wildcard_guard_frees.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -1111,7 +1219,17 @@ id = "diag.E0403"
 summary = "Assignment to borrowed value"
 spec = ["09.2", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0403_assignment_to_borrowed.agr", "tests/conformance/diagnostics/e0403_assign_shared_borrowed_local.agr", "tests/conformance/diagnostics/e0403_field_assign_borrowed_local.agr", "tests/conformance/diagnostics/e0403_scalar_match_scrutinee.agr", "tests/conformance/diagnostics/reference_storage_assign_borrowed.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0403_assignment_to_borrowed.agr",
+  "tests/conformance/diagnostics/e0403_assign_shared_borrowed_local.agr",
+  "tests/conformance/diagnostics/e0403_field_assign_borrowed_local.agr",
+  "tests/conformance/diagnostics/e0403_scalar_match_scrutinee.agr",
+  "tests/conformance/diagnostics/reference_storage_assign_borrowed.agr",
+  "tests/conformance/diagnostics/e0403_field_borrow_assign.agr",
+  "tests/conformance/diagnostics/e0403_match_payload_kept.agr",
+  "tests/conformance/diagnostics/e0403_match_payload_mutation.agr",
+  "tests/conformance/diagnostics/e0403_vec_replaced_while_ref.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -1119,7 +1237,15 @@ id = "diag.E0404"
 summary = "Mutation through immutable reference"
 spec = ["09.2", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0404_mutation_through_immutable_ref.agr", "tests/conformance/diagnostics/e0404_deref_shared_ref.agr", "tests/conformance/diagnostics/e0404_local_ref_field_assign.agr", "tests/conformance/diagnostics/reference_storage_shared_mut_field.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0404_mutation_through_immutable_ref.agr",
+  "tests/conformance/diagnostics/e0404_deref_shared_ref.agr",
+  "tests/conformance/diagnostics/e0404_local_ref_field_assign.agr",
+  "tests/conformance/diagnostics/reference_storage_shared_mut_field.agr",
+  "tests/conformance/diagnostics/e0404_field_borrow_shared.agr",
+  "tests/conformance/diagnostics/e0404_field_of_shared_call.agr",
+  "tests/conformance/diagnostics/e0404_vec_shared_element.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -1127,7 +1253,15 @@ id = "diag.E0405"
 summary = "Invalid borrow target"
 spec = ["09.2", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0405_invalid_borrow_target.agr", "tests/conformance/diagnostics/e0405_borrow_ref_param.agr", "tests/conformance/diagnostics/e0405_const_borrow.agr", "tests/conformance/diagnostics/e0405_block_const_borrow.agr", "tests/conformance/diagnostics/e0405_global_borrow.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0405_invalid_borrow_target.agr",
+  "tests/conformance/diagnostics/e0405_borrow_ref_param.agr",
+  "tests/conformance/diagnostics/e0405_const_borrow.agr",
+  "tests/conformance/diagnostics/e0405_block_const_borrow.agr",
+  "tests/conformance/diagnostics/e0405_global_borrow.agr",
+  "tests/conformance/diagnostics/e0405_field_of_call_value.agr",
+  "tests/conformance/diagnostics/e0405_field_of_global.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -1143,7 +1277,13 @@ id = "diag.E0407"
 summary = "Cannot move out of borrowed content"
 spec = ["09.2", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0407_move_out_of_borrowed.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0407_move_out_of_borrowed.agr",
+  "tests/conformance/diagnostics/e0407_match_ref_payload.agr",
+  "tests/conformance/diagnostics/e0407_move_out_of_ref_generic.agr",
+  "tests/conformance/diagnostics/e0407_vec_deref_mut_move.agr",
+  "tests/conformance/diagnostics/e0407_vec_move_out_of_at.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -1151,7 +1291,29 @@ id = "diag.E0408"
 summary = "Reference may outlive its target (escaping return or unprovable reference-local initializer)"
 spec = ["09.2", "07.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0408_return_borrow_local.agr", "tests/conformance/diagnostics/e0408_return_local_ref.agr", "tests/conformance/diagnostics/e0408_ref_local_call_init.agr", "tests/conformance/diagnostics/e0408_global_ref_local.agr", "tests/conformance/diagnostics/reference_storage_return_local.agr", "tests/conformance/diagnostics/reference_storage_return_local_var.agr", "tests/conformance/diagnostics/reference_storage_assign_outer.agr", "tests/conformance/diagnostics/reference_storage_through_ref.agr", "tests/conformance/diagnostics/reference_storage_generic_return.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0408_return_borrow_local.agr",
+  "tests/conformance/diagnostics/e0408_return_local_ref.agr",
+  "tests/conformance/diagnostics/e0408_ref_local_call_init.agr",
+  "tests/conformance/diagnostics/e0408_global_ref_local.agr",
+  "tests/conformance/diagnostics/reference_storage_return_local.agr",
+  "tests/conformance/diagnostics/reference_storage_return_local_var.agr",
+  "tests/conformance/diagnostics/reference_storage_assign_outer.agr",
+  "tests/conformance/diagnostics/reference_storage_through_ref.agr",
+  "tests/conformance/diagnostics/reference_storage_generic_return.agr",
+  "tests/conformance/diagnostics/e0408_conditional_external.agr",
+  "tests/conformance/diagnostics/e0408_field_borrow_outlives.agr",
+  "tests/conformance/diagnostics/e0408_loop_carried_field_ref.agr",
+  "tests/conformance/diagnostics/e0408_reassigned_inner_ref.agr",
+  "tests/conformance/diagnostics/e0408_vec_at_outlives.agr",
+  "tests/conformance/diagnostics/e0408_vec_goto_ref.agr",
+  "tests/conformance/diagnostics/e0408_vec_loop_param_payload.agr",
+  "tests/conformance/diagnostics/e0408_vec_loop_param_ref.agr",
+  "tests/conformance/diagnostics/e0408_vec_loop_ref.agr",
+  "tests/conformance/diagnostics/e0408_vec_loop_ref_struct.agr",
+  "tests/conformance/diagnostics/e0408_vec_ref_leaves_block.agr",
+  "tests/conformance/diagnostics/e0408_vec_ref_outlives.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -1208,7 +1370,18 @@ id = "diag.E0332"
 summary = "Spawn argument is not Send (reference, Thread, buf, or nested/generic aggregate containing a non-Send field)"
 spec = ["09.2", "03.13", "10.1"]
 grammar_rules = []
-tests = ["tests/conformance/concurrency/e0332_spawn_ref.agr", "tests/conformance/concurrency/e0332_spawn_thread_arg.agr", "tests/conformance/concurrency/e0332_spawn_buf_field.agr", "tests/conformance/concurrency/e0332_spawn_nested_buf.agr", "tests/conformance/concurrency/e0332_spawn_buf_enum_payload.agr", "tests/conformance/concurrency/e0332_spawn_generic_buf.agr", "tests/conformance/concurrency/e0332_spawn_recursive_nonsend.agr"]
+tests = [
+  "tests/conformance/concurrency/e0332_spawn_ref.agr",
+  "tests/conformance/concurrency/e0332_spawn_thread_arg.agr",
+  "tests/conformance/concurrency/e0332_spawn_buf_field.agr",
+  "tests/conformance/concurrency/e0332_spawn_nested_buf.agr",
+  "tests/conformance/concurrency/e0332_spawn_buf_enum_payload.agr",
+  "tests/conformance/concurrency/e0332_spawn_generic_buf.agr",
+  "tests/conformance/concurrency/e0332_spawn_recursive_nonsend.agr",
+  "tests/conformance/diagnostics/e0332_vec_of_buf.agr",
+  "tests/conformance/diagnostics/e0332_vec_of_unsendable.agr",
+  "tests/conformance/diagnostics/e0332_vec_of_unshareable.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -1302,7 +1475,7 @@ id = "concurrency.channels"
 summary = "Bounded/unbounded chan of i64: blocking send/recv, close and drain, wakeups"
 spec = ["10.2", "04.16", "11.1"]
 grammar_rules = []
-tests = ["tests/conformance/concurrency/chan_basic.agr", "tests/conformance/concurrency/chan_producer.agr", "tests/conformance/concurrency/chan_multiple.agr", "tests/conformance/concurrency/chan_close_worker.agr"]
+tests = ["tests/conformance/concurrency/chan_basic.agr", "tests/conformance/concurrency/chan_producer.agr", "tests/conformance/concurrency/chan_multiple.agr", "tests/conformance/concurrency/chan_close_worker.agr", "tests/conformance/concurrency/str_rc_threads.agr"]
 status = "accepted"
 
 [[feature]]
@@ -1587,7 +1760,18 @@ id = "types.recursive_aggregates"
 summary = "Recursive aggregate definitions (struct/enum/mutual/generic) with terminating enum base cases, boxed pointer-sized recursive layout, move/Send/drop rules, and E0328 rejection of uninhabited infinite cycles"
 spec = ["03.1", "03.9", "03.16", "07.1", "07.4", "07.8"]
 grammar_rules = []
-tests = ["tests/conformance/types/recursive_aggregates.agr", "tests/conformance/types/recursive_generic.agr", "tests/conformance/memory/recursive_moves.agr", "tests/conformance/concurrency/send_recursive.agr", "tests/conformance/diagnostics/e0328_recursive_enum_no_base.agr", "tests/conformance/diagnostics/e0328_generic_recursive_cycle.agr", "tests/conformance/concurrency/e0332_spawn_recursive_nonsend.agr", "tests/conformance/diagnostics/e0349_recursive_drop.agr", "tests/conformance/diagnostics/e0351_recursive_repr_c.agr"]
+tests = [
+  "tests/conformance/types/recursive_aggregates.agr",
+  "tests/conformance/types/recursive_generic.agr",
+  "tests/conformance/memory/recursive_moves.agr",
+  "tests/conformance/concurrency/send_recursive.agr",
+  "tests/conformance/diagnostics/e0328_recursive_enum_no_base.agr",
+  "tests/conformance/diagnostics/e0328_generic_recursive_cycle.agr",
+  "tests/conformance/concurrency/e0332_spawn_recursive_nonsend.agr",
+  "tests/conformance/diagnostics/e0349_recursive_drop.agr",
+  "tests/conformance/diagnostics/e0351_recursive_repr_c.agr",
+  "tests/conformance/memory/recursive_box_free.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -1595,7 +1779,14 @@ id = "memory.heap_buf"
 summary = "Explicit runtime slot-buffer heap primitives (buf_new/reserve/free, generic slot_load/slot_store/slot_get_opt/slot_try_push) with idempotent alias-safe free and string allocation"
 spec = ["07.7", "03.17"]
 grammar_rules = []
-tests = ["tests/conformance/runtime/trap_alloc.agr", "tests/conformance/stdlib/vec.agr", "tests/conformance/memory/buf_free_idempotent.agr"]
+tests = [
+  "tests/conformance/runtime/trap_alloc.agr",
+  "tests/conformance/stdlib/vec.agr",
+  "tests/conformance/memory/buf_free_idempotent.agr",
+  "tests/conformance/memory/owned_slots.agr",
+  "tests/conformance/memory/sealed_user_collection.agr",
+  "tests/conformance/memory/vec_owned_elements.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -1603,7 +1794,17 @@ id = "stdlib.modules"
 summary = "In-language stdlib modules: core, io, math, os, testing, text::string, collections::{vec,map,set}"
 spec = ["18.1", "18.3", "18.4"]
 grammar_rules = []
-tests = ["tests/conformance/stdlib/vec.agr", "tests/conformance/stdlib/map_set.agr", "tests/conformance/stdlib/string_math.agr", "tests/conformance/stdlib/io_testing.agr", "tests/conformance/stdlib/os_channels.agr"]
+tests = [
+  "tests/conformance/stdlib/vec.agr",
+  "tests/conformance/stdlib/map_set.agr",
+  "tests/conformance/stdlib/string_math.agr",
+  "tests/conformance/stdlib/io_testing.agr",
+  "tests/conformance/stdlib/os_channels.agr",
+  "tests/conformance/stdlib/graph_routes.agr",
+  "tests/conformance/stdlib/lru_cache.agr",
+  "tests/conformance/stdlib/map_owned_values.agr",
+  "tests/conformance/stdlib/order_book.agr",
+]
 status = "accepted"
 note = "Also exercised by tests/stdlib/stdlib_test.agr, aegir test --docs, and tools/docs/check_stdlib_dag.py."
 
@@ -1743,7 +1944,13 @@ id = "diag.E0343"
 summary = "Invalid array or aggregate type (bad array type/length, Thread stored in aggregate, generic depth)"
 spec = ["09.2", "03.15", "07.8"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0343_array_type.agr", "tests/conformance/diagnostics/e0343_nested_thread.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0343_array_type.agr",
+  "tests/conformance/diagnostics/e0343_nested_thread.agr",
+  "tests/conformance/diagnostics/e0343_slot_get_opt_not_copy.agr",
+  "tests/conformance/diagnostics/e0343_slot_ref_generic.agr",
+  "tests/conformance/diagnostics/e0343_slot_ref_struct.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -1777,7 +1984,16 @@ id = "diag.R0010"
 summary = "Array index out of bounds trap"
 spec = ["09.3", "04.17"]
 grammar_rules = []
-tests = ["tests/conformance/runtime/trap_array_oob.agr"]
+tests = [
+  "tests/conformance/runtime/trap_array_oob.agr",
+  "tests/conformance/runtime/trap_map_value_oob.agr",
+  "tests/conformance/runtime/trap_set_remove_at_oob.agr",
+  "tests/conformance/runtime/trap_vec_at_mut_negative.agr",
+  "tests/conformance/runtime/trap_vec_at_oob.agr",
+  "tests/conformance/runtime/trap_vec_insert_oob.agr",
+  "tests/conformance/runtime/trap_vec_remove_oob.agr",
+  "tests/conformance/runtime/trap_vec_swap_oob.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -1904,7 +2120,10 @@ id = "types.file_args_builtins"
 summary = "Bounded file and program-argument builtins (fs_read_file/fs_write_file/fs_exists/arg_count/arg_at) for the bootstrap lane"
 spec = ["03.2", "04.18", "12.4"]
 grammar_rules = []
-tests = ["tests/conformance/m5/file_args.agr"]
+tests = [
+  "tests/conformance/m5/file_args.agr",
+  "tests/conformance/stdlib/fs_read_missing_keeps_value.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -2131,7 +2350,13 @@ id = "concurrency.send_share_markers"
 summary = "Built-in marker traits Send/Share usable in generic bounds, explicit positive impls and negative opt-out (impl !Send/impl !Share), sound opt-in rules (raw-pointer aggregates allowed; refs/slices/buf/Thread rejected), coherence/conflict diagnostics E0439/E0440, and Send/Share-conscious spawn/scoped/async/generic-payload checks"
 spec = ["03.13", "03.22", "10.1", "09.2"]
 grammar_rules = []
-tests = ["tests/conformance/concurrency/send_share_opt_in.agr", "tests/conformance/concurrency/send_share_generic_impl.agr", "tests/conformance/concurrency/e0332_send_opt_out.agr", "tests/conformance/concurrency/e0332_scoped_share_opt_out.agr"]
+tests = [
+  "tests/conformance/concurrency/send_share_opt_in.agr",
+  "tests/conformance/concurrency/send_share_generic_impl.agr",
+  "tests/conformance/concurrency/e0332_send_opt_out.agr",
+  "tests/conformance/concurrency/e0332_scoped_share_opt_out.agr",
+  "tests/conformance/concurrency/vec_moves_to_threads.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -2384,7 +2609,14 @@ id = "diag.E0439"
 summary = "Invalid Send/Share trait implementation (method body, non-struct/enum target, or unsound positive opt-in containing references/slices/buf/Thread)"
 spec = ["09.2", "03.13", "03.22"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0439_send_opt_in_ref.agr", "tests/conformance/diagnostics/e0439_send_bad_target.agr", "tests/conformance/diagnostics/e0439_share_method.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0439_send_opt_in_ref.agr",
+  "tests/conformance/diagnostics/e0439_send_bad_target.agr",
+  "tests/conformance/diagnostics/e0439_share_method.agr",
+  "tests/conformance/diagnostics/e0439_send_buf_field.agr",
+  "tests/conformance/diagnostics/e0439_send_foreign_sealed.agr",
+  "tests/conformance/diagnostics/e0439_send_pub_buf.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -2577,7 +2809,19 @@ id = "diag.E0363"
 summary = "Unsatisfied trait bound (missing impl for concrete type argument, impl target bound implication failure, missing supertrait impl, or method receiver impl bounds)"
 spec = ["09.2", "03.22", "06.16", "04.23"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0363_missing_impl.agr", "tests/conformance/diagnostics/e0363_struct_bound.agr", "tests/conformance/diagnostics/e0363_impl_target_bound.agr", "tests/conformance/diagnostics/e0363_supertrait_missing.agr", "tests/conformance/diagnostics/e0363_method_bound.agr", "tests/conformance/diagnostics/e0363_receiver_bound.agr", "tests/conformance/diagnostics/e0363_send_opt_out_bound.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0363_missing_impl.agr",
+  "tests/conformance/diagnostics/e0363_struct_bound.agr",
+  "tests/conformance/diagnostics/e0363_impl_target_bound.agr",
+  "tests/conformance/diagnostics/e0363_supertrait_missing.agr",
+  "tests/conformance/diagnostics/e0363_method_bound.agr",
+  "tests/conformance/diagnostics/e0363_receiver_bound.agr",
+  "tests/conformance/diagnostics/e0363_send_opt_out_bound.agr",
+  "tests/conformance/diagnostics/e0363_copy_bound.agr",
+  "tests/conformance/diagnostics/e0363_map_get_not_copy.agr",
+  "tests/conformance/diagnostics/e0363_map_key_without_trait.agr",
+  "tests/conformance/diagnostics/e0363_vec_get_not_copy.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -2601,7 +2845,12 @@ id = "diag.E0366"
 summary = "Unsupported trait or generic constraint form (trait objects/traits as types or constructors, blanket implementation over a bare type parameter, negative impls for non-Send/Share traits); generic traits/From, associated types, HKT constructor params, inherent methods accepted"
 spec = ["09.2", "03.22", "06.16", "02.17"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0366_trait_as_type.agr", "tests/conformance/diagnostics/e0366_blanket_impl.agr", "tests/conformance/diagnostics/e0366_negative_impl_user_trait.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0366_trait_as_type.agr",
+  "tests/conformance/diagnostics/e0366_blanket_impl.agr",
+  "tests/conformance/diagnostics/e0366_negative_impl_user_trait.agr",
+  "tests/conformance/diagnostics/e0366_copy_impl.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -2641,7 +2890,25 @@ id = "diag.E0368"
 summary = "Raw pointer creation, dereference, store, arithmetic, and pointer/slice/string/callback FFI operations require a lexical unchecked boundary"
 spec = ["03.22", "05.14", "07.12", "09.2"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0368_pointer_cast_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_arith_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_deref_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_pointer_store_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_raw_alloc_outside_unchecked.agr", "tests/conformance/diagnostics/e0368_ffi_str_call.agr", "tests/conformance/diagnostics/e0368_ffi_pointer_call.agr", "tests/conformance/diagnostics/e0368_callback_call.agr", "tests/conformance/diagnostics/e0368_callback_ref.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0368_pointer_cast_outside_unchecked.agr",
+  "tests/conformance/diagnostics/e0368_pointer_arith_outside_unchecked.agr",
+  "tests/conformance/diagnostics/e0368_pointer_deref_outside_unchecked.agr",
+  "tests/conformance/diagnostics/e0368_pointer_store_outside_unchecked.agr",
+  "tests/conformance/diagnostics/e0368_raw_alloc_outside_unchecked.agr",
+  "tests/conformance/diagnostics/e0368_ffi_str_call.agr",
+  "tests/conformance/diagnostics/e0368_ffi_pointer_call.agr",
+  "tests/conformance/diagnostics/e0368_callback_call.agr",
+  "tests/conformance/diagnostics/e0368_callback_ref.agr",
+  "tests/conformance/diagnostics/e0368_buf_free.agr",
+  "tests/conformance/diagnostics/e0368_buf_reserve.agr",
+  "tests/conformance/diagnostics/e0368_slot_get_opt.agr",
+  "tests/conformance/diagnostics/e0368_slot_in_generic.agr",
+  "tests/conformance/diagnostics/e0368_slot_in_lambda.agr",
+  "tests/conformance/diagnostics/e0368_slot_load.agr",
+  "tests/conformance/diagnostics/e0368_slot_store.agr",
+  "tests/conformance/diagnostics/e0368_slot_try_push.agr",
+]
 status = "accepted"
 
 [[feature]]
@@ -2657,7 +2924,36 @@ id = "diag.E0371"
 summary = "Module-private declaration referenced outside its defining module (non-pub item or private type/const/global/trait/impl)"
 spec = ["09.2", "14.1"]
 grammar_rules = []
-tests = ["tests/conformance/diagnostics/e0371_private_fn.agr", "tests/conformance/diagnostics/e0371_private_type.agr", "tests/conformance/diagnostics/e0371_private_const.agr", "tests/conformance/diagnostics/e0371_private_global.agr", "tests/conformance/diagnostics/e0371_private_trait_bound.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0371_private_fn.agr",
+  "tests/conformance/diagnostics/e0371_private_type.agr",
+  "tests/conformance/diagnostics/e0371_private_const.agr",
+  "tests/conformance/diagnostics/e0371_private_global.agr",
+  "tests/conformance/diagnostics/e0371_private_trait_bound.agr",
+  "tests/conformance/diagnostics/e0371_arena_storage.agr",
+  "tests/conformance/diagnostics/e0371_arena_used.agr",
+  "tests/conformance/diagnostics/e0371_map_keys.agr",
+  "tests/conformance/diagnostics/e0371_map_literal.agr",
+  "tests/conformance/diagnostics/e0371_map_values.agr",
+  "tests/conformance/diagnostics/e0371_set_foreign_drop.agr",
+  "tests/conformance/diagnostics/e0371_set_table.agr",
+  "tests/conformance/diagnostics/e0371_vec_assign_len.agr",
+  "tests/conformance/diagnostics/e0371_vec_assign_len_ref.agr",
+  "tests/conformance/diagnostics/e0371_vec_borrow_buf.agr",
+  "tests/conformance/diagnostics/e0371_vec_borrow_len_mut.agr",
+  "tests/conformance/diagnostics/e0371_vec_buf_fn_value.agr",
+  "tests/conformance/diagnostics/e0371_vec_buf_generic.agr",
+  "tests/conformance/diagnostics/e0371_vec_buf_lambda.agr",
+  "tests/conformance/diagnostics/e0371_vec_buf_method.agr",
+  "tests/conformance/diagnostics/e0371_vec_buf_returned_struct.agr",
+  "tests/conformance/diagnostics/e0371_vec_buf_variant.agr",
+  "tests/conformance/diagnostics/e0371_vec_compound_assign.agr",
+  "tests/conformance/diagnostics/e0371_vec_copy_buf.agr",
+  "tests/conformance/diagnostics/e0371_vec_literal.agr",
+  "tests/conformance/diagnostics/e0371_vec_read_buf.agr",
+  "tests/conformance/diagnostics/e0371_vec_read_buf_unchecked.agr",
+  "tests/conformance/diagnostics/e0371_vec_second_drop.agr",
+]
 status = "accepted"
 note = "Covered by cross-module privacy fixtures (helper modules live under tests/conformance/diagnostics/support, excluded from standalone conformance discovery) and host/reference differential diagnostics; package privacy and formatter/LSP tests cover positive exports."
 
@@ -2730,7 +3026,12 @@ id = "diag.E0411"
 summary = "Invalid lambda expression (capture of a block-scoped constant or of a non-Copy value such as an aggregate/reference/slice/pointer)"
 spec = ["09.2", "03.22", "04.2"]
 grammar_rules = ["lambda_expr"]
-tests = ["tests/conformance/diagnostics/e0411_capture_block_const.agr", "tests/conformance/diagnostics/e0411_capture_noncopy.agr"]
+tests = [
+  "tests/conformance/diagnostics/e0411_capture_block_const.agr",
+  "tests/conformance/diagnostics/e0411_capture_noncopy.agr",
+  "tests/conformance/diagnostics/e0411_capture_buf.agr",
+  "tests/conformance/diagnostics/e0411_capture_ref.agr",
+]
 status = "accepted"
 
 [[feature]]

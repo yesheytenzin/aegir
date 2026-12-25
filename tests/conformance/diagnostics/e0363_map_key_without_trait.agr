@@ -1,0 +1,12 @@
+// test: a Map key type must implement MapKey
+// expect-error: E0363
+// expect-error-span: 10:33-10:34
+import collections::map;
+struct Point {
+    i64 x;
+    i64 y;
+}
+i32 main() {
+    Map[Point, i64] m = map_new[Point, i64]();
+    return 0;
+}

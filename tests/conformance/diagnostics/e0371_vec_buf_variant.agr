@@ -1,0 +1,9 @@
+// test: an enum payload cannot take the buffer of a Vec
+// expect-error: E0371
+// expect-error-span: 7:41-7:42
+import collections::vec;
+i32 main() {
+    Vec[i64] v = vec_new[i64]();
+    Option[buf] b = Option[buf]::Some(v.data);
+    return 0;
+}

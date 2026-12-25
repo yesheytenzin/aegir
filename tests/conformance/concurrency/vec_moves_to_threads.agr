@@ -1,0 +1,112 @@
+// test: collections move into threads and are shared by scoped ones
+// expect: 210 210 210 210 210 1050
+// expect: 9128
+// expect: 1001 998001
+// expect: 332833786
+// Vectors and maps move into workers and are shared by scoped ones; each owner
+// frees its own elements exactly once.
+import collections::map;
+import collections::vec;
+
+struct Res {
+    i64 id;
+    atomic freed;
+}
+
+drop Res {
+    atomic_add(self.freed, self.id);
+}
+
+struct Word {
+    str text;
+    i64 count;
+}
+
+void sum_owned(Vec[Res] v, chan out) {
+    i64 sum = 0;
+    for (i64 i = 0; i < vec_len[Res](&v); i = i + 1) {
+        sum = sum + vec_at[Res](&v, i).id;
+    }
+    chan_send(out, sum);
+}
+
+void count_words(&Vec[str] words, i64 from, i64 to, chan out) {
+    Map[str, i64] seen = map_new[str, i64]();
+    for (i64 i = from; i < to; i = i + 1) {
+        str w = *vec_at[str](words, i);
+        match (map_ref_mut[str, i64](&mut seen, w)) {
+            Option::Some(n) => { *n = *n + 1; }
+            Option::None => { map_insert[str, i64](&mut seen, w, 1); }
+        }
+    }
+    i64 score = 0;
+    for (i64 i = 0; i < map_len[str, i64](&seen); i = i + 1) {
+        i64 n = *map_value_ref[str, i64](&seen, i);
+        score = score + n * n;
+    }
+    chan_send(out, score);
+}
+
+void fill(&mut Vec[i64] v, i64 n) {
+    for (i64 i = 0; i < n; i = i + 1) {
+        vec_push[i64](v, i * i);
+    }
+}
+
+void total(Map[str, Vec[i64]] m, chan out) {
+    i64 sum = 0;
+    for (i64 i = 0; i < map_len[str, Vec[i64]](&m); i = i + 1) {
+        for (i64 j = 0; j < vec_len[i64](map_value_ref[str, Vec[i64]](&m, i)); j = j + 1) {
+            sum = sum + *vec_at[i64](map_value_ref[str, Vec[i64]](&m, i), j);
+        }
+    }
+    chan_send(out, sum);
+}
+
+i64 next(chan c) {
+    i64 v = 0;
+    assert(chan_recv(c, &mut v));
+    return v;
+}
+
+i32 main() {
+    chan out = chan_create(16);
+    atomic freed = atomic_create(0);
+    for (i64 round = 0; round < 5; round = round + 1) {
+        Vec[Res] v = vec_new[Res]();
+        for (i64 i = 1; i <= 20; i = i + 1) {
+            vec_push[Res](&mut v, Res { id: i, freed: freed });
+        }
+        Thread t = spawn sum_owned(v, out);
+        join(t);
+        print_i64(next(out)); print_str(" ");
+    }
+    print_i64(atomic_load(freed)); print_nl();
+    Vec[str] words = vec_new[str]();
+    for (i64 i = 0; i < 400; i = i + 1) {
+        vec_push[str](&mut words, $"w{i * i % 17}");
+    }
+    scope {
+        Thread _a = spawn count_words(&words, 0, 200, out);
+        Thread _b = spawn count_words(&words, 200, 400, out);
+    }
+    i64 one = next(out);
+    i64 two = next(out);
+    print_i64(one + two); print_nl();
+    Vec[i64] squares = vec_new[i64]();
+    scope {
+        Thread _a = spawn fill(&mut squares, 1000);
+    }
+    vec_push[i64](&mut squares, 1);
+    print_i64(vec_len[i64](&squares)); print_str(" ");
+    print_i64(*vec_at[i64](&squares, 999)); print_nl();
+    Map[str, Vec[i64]] m = map_new[str, Vec[i64]]();
+    map_insert[str, Vec[i64]](&mut m, "a", squares);
+    Vec[i64] more = vec_new[i64]();
+    fill(&mut more, 10);
+    map_insert[str, Vec[i64]](&mut m, "b", more);
+    Thread t = spawn total(m, out);
+    join(t);
+    print_i64(next(out)); print_nl();
+    return 0;
+}

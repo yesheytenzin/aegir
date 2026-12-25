@@ -1,0 +1,18 @@
+// test: popping from a Vec while an element reference is live
+// expect-error: E0402
+// expect-error-span: 12:39-12:40
+import collections::vec;
+struct Item {
+    str name;
+}
+i32 main() {
+    Vec[Item] v = vec_new[Item]();
+    vec_push[Item](&mut v, Item { name: "a" });
+    Option[&Item] first = vec_ref[Item](&v, 0);
+    Option[Item] gone = vec_pop[Item](&mut v);
+    match (first) {
+        Option::Some(s) => { print_str(s.name); }
+        Option::None => { }
+    }
+    return 0;
+}

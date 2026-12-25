@@ -1,0 +1,12 @@
+231
+127
+18180
+109
+code 338 steps 910222
+error: division by zero
+error: stack overflow
+error: address -1 out of range
+error: unknown variable 'x'
+error: expected ')' before ';' at 26
+error: expected a name before 'end of script' at 22
+error: unknown function 'main'

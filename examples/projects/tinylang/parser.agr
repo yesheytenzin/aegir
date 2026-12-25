@@ -1,0 +1,362 @@
+// Recursive-descent parser: tokens to syntax tree.
+import ast;
+import lexer;
+
+struct Parser {
+    &mut Ast ast;
+    &mut Lexer lex;
+    i64 loops;
+    i64 functions;
+}
+
+// Collects nodes into a linked list.
+struct NodeList {
+    i64 first;
+    i64 last;
+}
+
+NodeList nodes_new() {
+    return NodeList {
+        first: NO_NODE,
+        last: NO_NODE
+    };
+}
+
+void nodes_push(&mut Parser p, &mut NodeList list, i64 node) {
+    if (list.first == NO_NODE) {
+        list.first = node;
+    } else {
+        ast_link(p.ast, list.last, node);
+    }
+    list.last = node;
+}
+
+// Parse a whole program; returns its first statement.
+pub i64 parse_program(&mut Ast ast, &mut Lexer lex) {
+    Parser p = Parser {
+        ast: ast,
+        lex: lex,
+        loops: 0,
+        functions: 0
+    };
+    NodeList list = nodes_new();
+    while (p.lex.kind != TOKEN_END) {
+        i64 node = parse_statement(&mut p);
+        nodes_push(&mut p, &mut list, node);
+    }
+    return list.first;
+}
+
+bool at(&Lexer lex, str text) {
+    return (lex.kind == TOKEN_SYMBOL || lex.kind == TOKEN_NAME) && lex.text == text;
+}
+
+bool accept(&mut Parser p, str text) {
+    if (!at(p.lex, text)) {
+        return false;
+    }
+    lexer_next(p.lex);
+    return true;
+}
+
+str describe(&Lexer lex) {
+    if (lex.kind == TOKEN_NUMBER) {
+        return $"number {lex.number}";
+    }
+    if (lex.kind == TOKEN_TEXT) {
+        return "text";
+    }
+    if (lex.kind == TOKEN_END) {
+        return "end of file";
+    }
+    return $"'{lex.text}'";
+}
+
+void expect(&mut Parser p, str text) {
+    if (!accept(p, text)) {
+        syntax_error(p.lex.line, $"expected '{text}' but found {describe(p.lex)}");
+    }
+}
+
+bool is_reserved(str name) {
+    return name == "let" || name == "fn" || name == "if" || name == "else" || name == "while" ||
+        name == "for" || name == "in" || name == "return" || name == "break" || name == "continue"
+        || name == "print" || name == "true" || name == "false" || name == "nil" || name == "and" ||
+        name == "or" || name == "not";
+}
+
+i64 parse_name(&mut Parser p) {
+    if (p.lex.kind != TOKEN_NAME || is_reserved(p.lex.text)) {
+        syntax_error(p.lex.line, $"expected a name but found {describe(p.lex)}");
+    }
+    str name = p.lex.text;
+    lexer_next(p.lex);
+    return ast_intern(p.ast, name);
+}
+
+i64 parse_block(&mut Parser p) {
+    i64 line = p.lex.line;
+    expect(p, "{");
+    NodeList list = nodes_new();
+    while (!at(p.lex, "}")) {
+        if (p.lex.kind == TOKEN_END) {
+            syntax_error(line, "block is not closed");
+        }
+        i64 node = parse_statement(p);
+        nodes_push(p, &mut list, node);
+    }
+    expect(p, "}");
+    return ast_add(p.ast, NODE_BLOCK, line, list.first, 0, 0);
+}
+
+i64 parse_loop_body(&mut Parser p) {
+    p.loops += 1;
+    i64 body = parse_block(p);
+    p.loops -= 1;
+    return body;
+}
+
+// Expressions separated by commas up to `close`, which is consumed.
+i64 parse_list(&mut Parser p, str close) {
+    NodeList list = nodes_new();
+    if (accept(p, close)) {
+        return NO_NODE;
+    }
+    loop {
+        i64 node = parse_expression(p);
+        nodes_push(p, &mut list, node);
+        if (!accept(p, ",")) {
+            break;
+        }
+    }
+    expect(p, close);
+    return list.first;
+}
+
+// Parameters and body of a function; the current token is "(".
+i64 parse_function(&mut Parser p, i64 line) {
+    NodeList parameters = nodes_new();
+    expect(p, "(");
+    if (!accept(p, ")")) {
+        loop {
+            i64 at_line = p.lex.line;
+            i64 name = parse_name(p);
+            i64 node = ast_add(p.ast, NODE_NAME, at_line, name, 0, 0);
+            nodes_push(p, &mut parameters, node);
+            if (!accept(p, ",")) {
+                break;
+            }
+        }
+        expect(p, ")");
+    }
+    i64 loops = p.loops;
+    p.loops = 0;
+    p.functions += 1;
+    i64 body = parse_block(p);
+    p.functions -= 1;
+    p.loops = loops;
+    return ast_add(p.ast, NODE_FUNCTION, line, parameters.first, body, 0);
+}
+
+i64 parse_if(&mut Parser p, i64 line) {
+    i64 condition = parse_expression(p);
+    i64 then = parse_block(p);
+    i64 otherwise = NO_NODE;
+    i64 else_line = p.lex.line;
+    if (accept(p, "else")) {
+        if (accept(p, "if")) {
+            otherwise = parse_if(p, else_line);
+        } else {
+            otherwise = parse_block(p);
+        }
+    }
+    return ast_add(p.ast, NODE_IF, line, condition, then, otherwise);
+}
+
+i64 parse_statement(&mut Parser p) {
+    i64 line = p.lex.line;
+    if (accept(p, "let")) {
+        i64 name = parse_name(p);
+        expect(p, "=");
+        i64 value = parse_expression(p);
+        expect(p, ";");
+        return ast_add(p.ast, NODE_LET, line, name, value, 0);
+    }
+    if (accept(p, "fn")) {
+        i64 name = parse_name(p);
+        i64 function = parse_function(p, line);
+        return ast_add(p.ast, NODE_LET, line, name, function, 0);
+    }
+    if (accept(p, "if")) {
+        return parse_if(p, line);
+    }
+    if (accept(p, "while")) {
+        i64 condition = parse_expression(p);
+        i64 body = parse_loop_body(p);
+        return ast_add(p.ast, NODE_WHILE, line, condition, body, 0);
+    }
+    if (accept(p, "for")) {
+        i64 name = parse_name(p);
+        expect(p, "in");
+        i64 items = parse_expression(p);
+        i64 body = parse_loop_body(p);
+        return ast_add(p.ast, NODE_FOR, line, name, items, body);
+    }
+    if (accept(p, "return")) {
+        if (p.functions == 0) {
+            syntax_error(line, "return outside a function");
+        }
+        i64 value = NO_NODE;
+        if (!at(p.lex, ";")) {
+            value = parse_expression(p);
+        }
+        expect(p, ";");
+        return ast_add(p.ast, NODE_RETURN, line, value, 0, 0);
+    }
+    if (at(p.lex, "break") || at(p.lex, "continue")) {
+        i64 kind = NODE_BREAK;
+        if (at(p.lex, "continue")) {
+            kind = NODE_CONTINUE;
+        }
+        if (p.loops == 0) {
+            syntax_error(line, $"{p.lex.text} outside a loop");
+        }
+        lexer_next(p.lex);
+        expect(p, ";");
+        return ast_add(p.ast, kind, line, 0, 0, 0);
+    }
+    if (accept(p, "print")) {
+        i64 values = parse_list(p, ";");
+        return ast_add(p.ast, NODE_PRINT, line, values, 0, 0);
+    }
+    if (at(p.lex, "{")) {
+        return parse_block(p);
+    }
+    i64 target = parse_expression(p);
+    if (accept(p, "=")) {
+        i64 kind = ast_kind(p.ast, target);
+        if (kind != NODE_NAME && kind != NODE_INDEX) {
+            syntax_error(line, "only names and list elements can be assigned");
+        }
+        i64 value = parse_expression(p);
+        expect(p, ";");
+        return ast_add(p.ast, NODE_ASSIGN, line, target, value, 0);
+    }
+    expect(p, ";");
+    return ast_add(p.ast, NODE_EVALUATE, line, target, 0, 0);
+}
+
+i64 parse_expression(&mut Parser p) {
+    return parse_binary(p, 1);
+}
+
+// Binding strength of a binary operator, or 0.
+i64 precedence(&Lexer lex) {
+    if (at(lex, "or")) {
+        return 1;
+    }
+    if (at(lex, "and")) {
+        return 2;
+    }
+    if (at(lex, "==") || at(lex, "!=")) {
+        return 3;
+    }
+    if (at(lex, "<") || at(lex, "<=") || at(lex, ">") || at(lex, ">=")) {
+        return 4;
+    }
+    if (at(lex, "+") || at(lex, "-")) {
+        return 5;
+    }
+    if (at(lex, "*") || at(lex, "/") || at(lex, "%")) {
+        return 6;
+    }
+    return 0;
+}
+
+i64 parse_binary(&mut Parser p, i64 lowest) {
+    i64 left = parse_unary(p);
+    loop {
+        i64 strength = precedence(p.lex);
+        if (strength == 0 || strength < lowest) {
+            break;
+        }
+        i64 line = p.lex.line;
+        str symbol = p.lex.text;
+        i64 operator = ast_intern(p.ast, symbol);
+        lexer_next(p.lex);
+        i64 right = parse_binary(p, strength + 1);
+        left = ast_add(p.ast, NODE_BINARY, line, operator, left, right);
+    }
+    return left;
+}
+
+i64 parse_unary(&mut Parser p) {
+    if (at(p.lex, "-") || at(p.lex, "not")) {
+        i64 line = p.lex.line;
+        str symbol = p.lex.text;
+        i64 operator = ast_intern(p.ast, symbol);
+        lexer_next(p.lex);
+        i64 operand = parse_unary(p);
+        return ast_add(p.ast, NODE_UNARY, line, operator, operand, 0);
+    }
+    return parse_postfix(p);
+}
+
+i64 parse_postfix(&mut Parser p) {
+    i64 node = parse_primary(p);
+    loop {
+        i64 line = p.lex.line;
+        if (accept(p, "(")) {
+            i64 arguments = parse_list(p, ")");
+            node = ast_add(p.ast, NODE_CALL, line, node, arguments, 0);
+        } else if (accept(p, "[")) {
+            i64 index = parse_expression(p);
+            expect(p, "]");
+            node = ast_add(p.ast, NODE_INDEX, line, node, index, 0);
+        } else {
+            break;
+        }
+    }
+    return node;
+}
+
+i64 parse_primary(&mut Parser p) {
+    i64 line = p.lex.line;
+    if (p.lex.kind == TOKEN_NUMBER) {
+        i64 value = p.lex.number;
+        lexer_next(p.lex);
+        return ast_add(p.ast, NODE_NUMBER, line, value, 0, 0);
+    }
+    if (p.lex.kind == TOKEN_TEXT) {
+        str text = p.lex.text;
+        i64 id = ast_intern(p.ast, text);
+        lexer_next(p.lex);
+        return ast_add(p.ast, NODE_TEXT, line, id, 0, 0);
+    }
+    if (accept(p, "(")) {
+        i64 inner = parse_expression(p);
+        expect(p, ")");
+        return inner;
+    }
+    if (accept(p, "[")) {
+        i64 items = parse_list(p, "]");
+        return ast_add(p.ast, NODE_LIST, line, items, 0, 0);
+    }
+    if (accept(p, "fn")) {
+        return parse_function(p, line);
+    }
+    if (accept(p, "true")) {
+        return ast_add(p.ast, NODE_BOOL, line, 1, 0, 0);
+    }
+    if (accept(p, "false")) {
+        return ast_add(p.ast, NODE_BOOL, line, 0, 0, 0);
+    }
+    if (accept(p, "nil")) {
+        return ast_add(p.ast, NODE_NIL, line, 0, 0, 0);
+    }
+    if (p.lex.kind != TOKEN_NAME || is_reserved(p.lex.text)) {
+        syntax_error(line, $"expected a value but found {describe(p.lex)}");
+    }
+    i64 name = parse_name(p);
+    return ast_add(p.ast, NODE_NAME, line, name, 0, 0);
+}

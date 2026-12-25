@@ -1,0 +1,15 @@
+// test: a returned struct cannot take the buffer of a Vec
+// expect-error: E0371
+// expect-error-span: 9:29-9:30
+import collections::vec;
+struct Stolen {
+    buf data;
+}
+Stolen steal(&Vec[i64] v) {
+    return Stolen { data: v.data };
+}
+i32 main() {
+    Vec[i64] v = vec_new[i64]();
+    Stolen s = steal(&v);
+    return 0;
+}

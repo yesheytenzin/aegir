@@ -1,0 +1,254 @@
+// A site: the list of pages, navigation, templates and link checking.
+import blocks;
+import collections::vec;
+import page;
+import text::string;
+import texts;
+
+pub struct Site {
+    str name;
+    &mut Vec[str] files;
+    &mut Vec[str] titles;
+    // Every address in the site that a link may use: pages and headings.
+    &mut Vec[str] addresses;
+    // Links to check: address, file and line.
+    &mut Vec[str] links;
+    &mut Vec[str] link_files;
+    &mut Vec[i64] link_lines;
+    &mut Vec[str] problems;
+}
+
+str directory_of(str path) {
+    for (i64 i = str_len(path) - 1; i >= 0; i -= 1) {
+        if (path[i] == 47) {
+            return str_slice(path, 0, i + 1);
+        }
+    }
+    return "";
+}
+
+str html_name(str file) {
+    return $"{str_slice(file, 0, str_len(file) - 3)}.html";
+}
+
+bool has(&Vec[str] list, str wanted) {
+    for (i64 i = 0; i < vec_len[str](list); i += 1) {
+        if (text_at(list, i) == wanted) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The value of `name: value`, or "" if the line has another name.
+str setting(str line, str name) {
+    if (str_starts_with(line, $"{name}:")) {
+        return str_trim(rest_of(line, str_len(name) + 1));
+    }
+    return "";
+}
+
+void complain(&mut Site site, str file, i64 line, str problem) {
+    str text = $"{file}:{line}: {problem}";
+    vec_push[str](site.problems, text);
+}
+
+// Read the settings between `---` lines at the start of a page. Returns the
+// title and leaves the other lines in `body`.
+str read_page(&mut Site site, str file, str source, &mut Lines body) {
+    Vec[str] text = vec_new[str]();
+    Vec[i64] number = vec_new[i64]();
+    Lines all = Lines {
+        text: &mut text,
+        number: &mut number
+    };
+    split_lines(source, &mut all);
+    i64 n = lines_count(&all);
+    i64 i = 0;
+    str title = "";
+    if (n > 0 && line_text(&all, 0) == "---") {
+        i = 1;
+        while (i < n && line_text(&all, i) != "---") {
+            str line = line_text(&all, i);
+            if (setting(line, "title") != "") {
+                title = setting(line, "title");
+            } else if (str_trim(line) != "") {
+                complain(site, file, i + 1, $"unknown setting `{str_trim(line)}`");
+            }
+            i += 1;
+        }
+        if (i == n) {
+            complain(site, file, 1, "page settings are not closed");
+            i = 0;
+        } else {
+            i += 1;
+        }
+    }
+    if (title == "") {
+        title = html_name(file);
+        complain(site, file, 1, "page has no title");
+    }
+    while (i < n) {
+        lines_push(body, line_text(&all, i), line_number(&all, i));
+        i += 1;
+    }
+    vec_free[str](all.text);
+    vec_free[i64](all.number);
+    return title;
+}
+
+// Convert one page and print it.
+void build_page(&mut Site site, str file, str source) {
+    Vec[str] body_text = vec_new[str]();
+    Vec[i64] body_number = vec_new[i64]();
+    Vec[str] html = vec_new[str]();
+    Vec[Heading] headings = vec_new[Heading]();
+    Vec[Link] links = vec_new[Link]();
+    Vec[str] problems = vec_new[str]();
+    Lines body = Lines {
+        text: &mut body_text,
+        number: &mut body_number
+    };
+    str title = read_page(site, file, source, &mut body);
+    Page page = Page {
+        path: file,
+        html: &mut html,
+        headings: &mut headings,
+        links: &mut links,
+        problems: &mut problems
+    };
+    render_blocks(&mut page, &body, false);
+    print_page(site, file, title, page.html);
+    str address = html_name(file);
+    vec_push[str](site.addresses, address);
+    for (i64 i = 0; i < vec_len[Heading](page.headings); i += 1) {
+        str heading = $"{address}#{vec_at[Heading](page.headings, i).id}";
+        vec_push[str](site.addresses, heading);
+    }
+    for (i64 i = 0; i < vec_len[Link](page.links); i += 1) {
+        str target = vec_at[Link](page.links, i).target;
+        i64 line = vec_at[Link](page.links, i).line;
+        if (str_starts_with(target, "#")) {
+            target = $"{address}{target}";
+        }
+        vec_push[str](site.links, target);
+        vec_push[str](site.link_files, file);
+        vec_push[i64](site.link_lines, line);
+    }
+    for (i64 i = 0; i < vec_len[str](page.problems); i += 1) {
+        vec_push[str](site.problems, text_at(page.problems, i));
+    }
+    vec_free[str](page.problems);
+    vec_free[str](body.text);
+    vec_free[i64](body.number);
+    vec_free[str](page.html);
+    vec_free[Heading](page.headings);
+    vec_free[Link](page.links);
+}
+
+void print_page(&Site site, str file, str title, &Vec[str] html) {
+    print_str($"--- {html_name(file)}\n<!doctype html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n");
+    print_str($"<title>{escape_html(title)} - {escape_html(site.name)}</title>\n</head>\n<body>\n<ul class=\"menu\">\n");
+    for (i64 i = 0; i < vec_len[str](site.files); i += 1) {
+        str entry = text_at(site.files, i);
+        str name = escape_html(text_at(site.titles, i));
+        if (entry == file) {
+            print_str($"<li><strong>{name}</strong></li>\n");
+        } else {
+            print_str($"<li><a href=\"{html_name(entry)}\">{name}</a></li>\n");
+        }
+    }
+    print_str("</ul>\n");
+    for (i64 i = 0; i < vec_len[str](html); i += 1) {
+        print_str(text_at(html, i));
+    }
+    print_str("</body>\n</html>\n");
+}
+
+void check_links(&mut Site site) {
+    for (i64 i = 0; i < vec_len[str](site.links); i += 1) {
+        str link = text_at(site.links, i);
+        str file = text_at(site.link_files, i);
+        i64 line = int_at(site.link_lines, i);
+        if (has(site.addresses, link)) {
+            continue;
+        }
+        i64 hash = str_find_byte(link, 35);
+        if (hash > 0 && has(site.addresses, str_slice(link, 0, hash))) {
+            complain(site, file, line, $"no heading for link `{link}`");
+        } else {
+            complain(site, file, line, $"no page for link `{link}`");
+        }
+    }
+}
+
+// Read the site description: `site: name` and one page file per line.
+bool read_description(&mut Site site, str path, str text) {
+    Vec[str] line_texts = vec_new[str]();
+    Vec[i64] numbers = vec_new[i64]();
+    Lines lines = Lines {
+        text: &mut line_texts,
+        number: &mut numbers
+    };
+    split_lines(text, &mut lines);
+    bool good = true;
+    for (i64 i = 0; i < lines_count(&lines); i += 1) {
+        str line = str_trim(line_text(&lines, i));
+        if (line == "" || str_starts_with(line, "#")) {
+            continue;
+        }
+        if (setting(line, "site") != "") {
+            site.name = setting(line, "site");
+        } else if (str_ends_with(line, ".md") && !has(site.files, line)) {
+            vec_push[str](site.files, line);
+        } else {
+            complain(site, path, i + 1, $"expected a new .md file but found `{line}`");
+            good = false;
+        }
+    }
+    vec_free[str](lines.text);
+    vec_free[i64](lines.number);
+    return good;
+}
+
+str title_in(str source) {
+    i64 start = 0;
+    for (i64 i = 0; i < str_len(source); i += 1) {
+        if (source[i] == 10) {
+            str value = setting(between(source, start, i), "title");
+            if (value != "") {
+                return value;
+            }
+            start = i + 1;
+        }
+    }
+    return "Untitled";
+}
+
+// Build every page of the site described by `path`. Pages go to standard
+// output, each after a `--- name` line. Returns the number of problems.
+pub i64 build_site(&mut Site site, str path, str description) {
+    str root = directory_of(path);
+    if (read_description(site, path, description)) {
+        Vec[str] sources = vec_new[str]();
+        for (i64 i = 0; i < vec_len[str](site.files); i += 1) {
+            str file = text_at(site.files, i);
+            str source = "";
+            if (!fs_read_file($"{root}{file}", &mut source)) {
+                complain(site, file, 1, "cannot read the file");
+            }
+            vec_push[str](&mut sources, source);
+            vec_push[str](site.titles, title_in(source));
+        }
+        for (i64 i = 0; i < vec_len[str](site.files); i += 1) {
+            str file = text_at(site.files, i);
+            build_page(site, file, text_at(&sources, i));
+        }
+        vec_free[str](&mut sources);
+        check_links(site);
+    }
+    for (i64 i = 0; i < vec_len[str](site.problems); i += 1) {
+        print_str($"problem: {text_at(site.problems, i)}\n");
+    }
+    return vec_len[str](site.problems);
+}

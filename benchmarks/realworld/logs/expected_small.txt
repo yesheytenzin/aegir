@@ -1,0 +1,31 @@
+hits (58)
+           192 /healthz
+            50 /api/v1/users/2
+            50 /docs/chapter11/index.html
+            48 /api/v1/users/19
+            45 /api/v1/users/16
+            45 /api/v1/users/5
+            43 /docs/chapter8/index.html
+            42 /api/v1/users/11
+bytes (58)
+       5064787 /healthz
+       1395660 /api/v1/users/2
+       1242732 /api/v1/users/19
+       1210788 /docs/chapter11/index.html
+       1177939 /api/v1/users/15
+clients (386)
+            24 10.0.0.39
+            22 10.0.0.29
+            19 10.0.0.25
+            19 10.0.0.31
+            19 10.0.0.36
+            18 10.0.0.37
+            17 10.0.0.28
+            17 10.0.0.54
+rejected (1)
+             5 date
+status 200 1605
+status 304 193
+status 404 134
+status 500 63
+posts 428 slowest 90088 total 90895282 peak 0 105

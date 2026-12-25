@@ -1,0 +1,394 @@
+// Run-time values and the heap that holds texts, lists, functions and scopes.
+//
+// Everything lives until the program ends; there is no garbage collector.
+import collections::vec;
+
+pub const KIND_NIL: i32 = 0;
+pub const KIND_BOOL: i32 = 1;
+pub const KIND_NUMBER: i32 = 2;
+pub const KIND_TEXT: i32 = 3;
+pub const KIND_LIST: i32 = 4;
+pub const KIND_FUNCTION: i32 = 5;
+pub const KIND_BUILTIN: i32 = 6;
+
+// `data` is a number, a truth value, or an index into the heap.
+pub struct Value {
+    i32 kind;
+    i64 data;
+}
+
+pub struct Function {
+    pub i64 node;
+    pub i64 env;
+}
+
+pub struct Scope {
+    pub i64 parent;
+    pub i64 first;
+}
+
+pub struct Binding {
+    pub i64 name;
+    pub i64 next;
+    pub Value value;
+}
+
+pub struct Heap {
+    &mut Vec[str] texts;
+    &mut Vec[Vec[Value]] lists;
+    &mut Vec[Function] functions;
+    &mut Vec[Scope] scopes;
+    &mut Vec[Binding] bindings;
+}
+
+void bad_index(i64 id) {
+    throw Error::Message($"internal error: bad heap index {id}");
+}
+
+pub Value value(i32 kind, i64 data) {
+    return Value {
+        kind: kind,
+        data: data
+    };
+}
+
+pub Value nil_value() {
+    return value(KIND_NIL, 0);
+}
+
+pub Value bool_value(bool b) {
+    if (b) {
+        return value(KIND_BOOL, 1);
+    }
+    return value(KIND_BOOL, 0);
+}
+
+pub Value number_value(i64 n) {
+    return value(KIND_NUMBER, n);
+}
+
+pub Value text_value(&mut Heap heap, str text) {
+    vec_push[str](heap.texts, text);
+    return value(KIND_TEXT, vec_len[str](heap.texts) - 1);
+}
+
+// A second handle to the same value. Structs move, and a value returned from
+// one branch counts as moved in the code after it, so copies are explicit.
+pub Value share(&Value v) {
+    return value(v.kind, v.data);
+}
+
+pub str text_of(&Heap heap, &Value v) {
+    return option_unwrap_or[str](vec_get[str](heap.texts, v.data), "");
+}
+
+pub bool is_true(&Value v) {
+    return v.kind != KIND_NIL && (v.kind != KIND_BOOL || v.data == 1);
+}
+
+pub str kind_name(&Value v) {
+    match (v.kind) {
+        0 => {
+            return "nil";
+        }
+        1 => {
+            return "bool";
+        }
+        2 => {
+            return "number";
+        }
+        3 => {
+            return "text";
+        }
+        4 => {
+            return "list";
+        }
+        _ => {
+            return "function";
+        }
+    }
+}
+
+// Lists.
+
+pub Value list_value(&mut Heap heap) {
+    i64 id = vec_len[Vec[Value]](heap.lists);
+    vec_push[Vec[Value]](heap.lists, vec_new[Value]());
+    return value(KIND_LIST, id);
+}
+
+pub i64 list_length(&Heap heap, &Value list) {
+    match (vec_ref[Vec[Value]](heap.lists, list.data)) {
+        Option::Some(items) => {
+            return vec_len[Value](items);
+        }
+        Option::None => {
+            bad_index(list.data);
+            return 0;
+        }
+    }
+}
+
+pub Value list_get(&Heap heap, &Value list, i64 i) {
+    match (vec_ref[Vec[Value]](heap.lists, list.data)) {
+        Option::Some(items) => {
+            match (vec_ref[Value](items, i)) {
+                Option::Some(v) => {
+                    return share(v);
+                }
+                Option::None => {
+                    bad_index(i);
+                    return nil_value();
+                }
+            }
+        }
+        Option::None => {
+            bad_index(list.data);
+            return nil_value();
+        }
+    }
+}
+
+pub void list_set(&mut Heap heap, &Value list, i64 i, &Value item) {
+    match (vec_ref_mut[Vec[Value]](heap.lists, list.data)) {
+        Option::Some(items) => {
+            assert(vec_set[Value](items, i, share(item)));
+        }
+        Option::None => {
+            bad_index(list.data);
+        }
+    }
+}
+
+pub void list_push(&mut Heap heap, &Value list, &Value item) {
+    match (vec_ref_mut[Vec[Value]](heap.lists, list.data)) {
+        Option::Some(items) => {
+            vec_push[Value](items, share(item));
+        }
+        Option::None => {
+            bad_index(list.data);
+        }
+    }
+}
+
+pub Value list_pop(&mut Heap heap, &Value list) {
+    match (vec_ref_mut[Vec[Value]](heap.lists, list.data)) {
+        Option::Some(items) => {
+            match (vec_pop[Value](items)) {
+                Option::Some(v) => {
+                    return v;
+                }
+                Option::None => {
+                    throw Error::Message("internal error: pop from empty list");
+                }
+            }
+        }
+        Option::None => {
+            bad_index(list.data);
+            return nil_value();
+        }
+    }
+}
+
+// Functions.
+
+pub Value function_value(&mut Heap heap, i64 node, i64 env) {
+    i64 id = vec_len[Function](heap.functions);
+    vec_push[Function](heap.functions, Function {
+        node: node, env: env
+    });
+    return value(KIND_FUNCTION, id);
+}
+
+pub i64 function_node(&Heap heap, &Value function) {
+    match (vec_ref[Function](heap.functions, function.data)) {
+        Option::Some(f) => {
+            return f.node;
+        }
+        Option::None => {
+            bad_index(function.data);
+            return 0;
+        }
+    }
+}
+
+pub i64 function_scope(&Heap heap, &Value function) {
+    match (vec_ref[Function](heap.functions, function.data)) {
+        Option::Some(f) => {
+            return f.env;
+        }
+        Option::None => {
+            bad_index(function.data);
+            return 0;
+        }
+    }
+}
+
+// Scopes.
+
+pub i64 scope_new(&mut Heap heap, i64 parent) {
+    i64 id = vec_len[Scope](heap.scopes);
+    vec_push[Scope](heap.scopes, Scope {
+        parent: parent, first: -1
+    });
+    return id;
+}
+
+i64 scope_first(&Heap heap, i64 env) {
+    match (vec_ref[Scope](heap.scopes, env)) {
+        Option::Some(s) => {
+            return s.first;
+        }
+        Option::None => {
+            bad_index(env);
+            return -1;
+        }
+    }
+}
+
+i64 scope_parent(&Heap heap, i64 env) {
+    match (vec_ref[Scope](heap.scopes, env)) {
+        Option::Some(s) => {
+            return s.parent;
+        }
+        Option::None => {
+            bad_index(env);
+            return -1;
+        }
+    }
+}
+
+// Binding of `name` in one scope, or -1.
+i64 find_binding(&Heap heap, i64 env, i64 name) {
+    i64 binding = scope_first(heap, env);
+    while (binding >= 0) {
+        match (vec_ref[Binding](heap.bindings, binding)) {
+            Option::Some(b) => {
+                if (b.name == name) {
+                    return binding;
+                }
+                binding = b.next;
+            }
+            Option::None => {
+                bad_index(binding);
+                return -1;
+            }
+        }
+    }
+    return binding;
+}
+
+// Binding of `name` in `env` or the scopes around it, or -1.
+pub i64 scope_find(&Heap heap, i64 env, i64 name) {
+    while (env >= 0) {
+        i64 binding = find_binding(heap, env, name);
+        if (binding >= 0) {
+            return binding;
+        }
+        env = scope_parent(heap, env);
+    }
+    return -1;
+}
+
+pub Value binding_get(&Heap heap, i64 binding) {
+    match (vec_ref[Binding](heap.bindings, binding)) {
+        Option::Some(b) => {
+            return share(&b.value);
+        }
+        Option::None => {
+            bad_index(binding);
+            return nil_value();
+        }
+    }
+}
+
+pub void binding_set(&mut Heap heap, i64 binding, &Value v) {
+    match (vec_ref_mut[Binding](heap.bindings, binding)) {
+        Option::Some(b) => {
+            b.value = share(v);
+        }
+        Option::None => {
+            bad_index(binding);
+        }
+    }
+}
+
+// Add a name to a scope; false when it is already there.
+pub bool scope_define(&mut Heap heap, i64 env, i64 name, &Value v) {
+    if (find_binding(heap, env, name) >= 0) {
+        return false;
+    }
+    i64 first = scope_first(heap, env);
+    i64 id = vec_len[Binding](heap.bindings);
+    vec_push[Binding](heap.bindings, Binding {
+        name: name, next: first, value: share(v)
+    });
+    match (vec_ref_mut[Scope](heap.scopes, env)) {
+        Option::Some(s) => {
+            s.first = id;
+        }
+        Option::None => {
+            bad_index(env);
+        }
+    }
+    return true;
+}
+
+// Compare two values; lists compare item by item.
+pub bool values_equal(&Heap heap, &Value a, &Value b) {
+    if (a.kind != b.kind) {
+        return false;
+    }
+    if (a.kind == KIND_TEXT) {
+        return text_of(heap, a) == text_of(heap, b);
+    }
+    if (a.kind == KIND_LIST) {
+        i64 n = list_length(heap, a);
+        if (n != list_length(heap, b)) {
+            return false;
+        }
+        for (i64 i = 0; i < n; i += 1) {
+            Value x = list_get(heap, a, i);
+            Value y = list_get(heap, b, i);
+            if (!values_equal(heap, &x, &y)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return a.data == b.data;
+}
+
+// Text form for print(). `depth` stops lists that contain themselves.
+pub str show(&Heap heap, &Value v, i64 depth) {
+    if (v.kind == KIND_NIL) {
+        return "nil";
+    }
+    if (v.kind == KIND_BOOL) {
+        return $"{v.data == 1}";
+    }
+    if (v.kind == KIND_NUMBER) {
+        return $"{v.data}";
+    }
+    if (v.kind == KIND_TEXT) {
+        if (depth > 0) {
+            return $"\"{text_of(heap, v)}\"";
+        }
+        return text_of(heap, v);
+    }
+    if (v.kind != KIND_LIST) {
+        return "<function>";
+    }
+    if (depth > 8) {
+        return "[...]";
+    }
+    str text = "[";
+    for (i64 i = 0; i < list_length(heap, v); i += 1) {
+        if (i > 0) {
+            text = str_concat(text, ", ");
+        }
+        Value item = list_get(heap, v, i);
+        text = str_concat(text, show(heap, &item, depth + 1));
+    }
+    return str_concat(text, "]");
+}

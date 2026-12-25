@@ -1,0 +1,13 @@
+// test: a returned element reference cannot name a local Vec
+// expect-error: E0408
+// expect-error-span: 8:12-8:13
+import collections::vec;
+&str first() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    return vec_at[str](&v, 0);
+}
+i32 main() {
+    print_str(*first());
+    return 0;
+}

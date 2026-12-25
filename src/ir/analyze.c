@@ -318,7 +318,8 @@ static bool op_effect(const BcModule *mod, const BcFunction *fn,
     case BC_NEG_I32: case BC_NEG_I64: case BC_NEG_F32: case BC_NEG_F64:
     case BC_NOT_BOOL: case BC_STR_FROM:
     case BC_FIELD_GET: case BC_ENUM_TAG: case BC_ENUM_PAYLOAD:
-    case BC_DEREF_LOAD: case BC_CAST:
+    case BC_DEREF_LOAD: case BC_CAST: case BC_FIELD_REF: case BC_BOX_NONNULL:
+    case BC_STR_RETAIN:
         *pops = 1; *pushes = 1; return true;
     case BC_ADD_I32: case BC_SUB_I32: case BC_MUL_I32:
     case BC_DIV_I32: case BC_MOD_I32:
@@ -455,8 +456,13 @@ static bool op_effect(const BcModule *mod, const BcFunction *fn,
     case BC_ARRAY_SET_LOCAL:
     case BC_ARRAY_SET_LOCAL_NC:
         *pops = 2; *pushes = 0; return true;
-    case BC_SLOT_LOAD:
+    case BC_SLOT_LOAD: case BC_SLOT_REF:
         *pops = 2; *pushes = 1; return true;
+    case BC_SLOT_RESERVE:
+        *pops = 2; *pushes = 0; return true;
+    case BC_BOX_FREE:
+    case BC_STR_RELEASE:
+        *pops = 1; *pushes = 0; return true;
     case BC_SLOT_STORE:
         *pops = 3; *pushes = 0; return true;
     case BC_SLOT_GET_OPT:
@@ -1885,34 +1891,18 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
         return push_val(w, val_top((TypeId)ins->operand), a->maxd);
     }
     case BC_MAKE_REF: {
-        TypeId found = (TypeId)TID_INVALID;
-        uint32_t i;
-        uint32_t want = (ins->imm & 1u) ? (uint32_t)TY_REF_MUT
-                                        : (uint32_t)TY_REF_SHARED;
+        TypeId found;
         if (ins->operand >= a->nloc) return false;
-        for (i = 0; i < mod->ntypes; i++) {
-            if (mod->types[i].kind == want &&
-                mod->types[i].base == fn->local_types[ins->operand]) {
-                found = (TypeId)i;
-                break;
-            }
-        }
+        found = bc_ref_type(mod, fn->local_types[ins->operand],
+                            (ins->imm & 1u) != 0u);
         if (found == (TypeId)TID_INVALID) return false;
         return push_val(w, val_top(found), a->maxd);
     }
     case BC_MAKE_GLOBAL_REF: {
-        TypeId found = (TypeId)TID_INVALID;
-        uint32_t i;
-        uint32_t want = (ins->imm & 1u) ? (uint32_t)TY_REF_MUT
-                                        : (uint32_t)TY_REF_SHARED;
+        TypeId found;
         if (ins->operand >= mod->nglobals) return false;
-        for (i = 0; i < mod->ntypes; i++) {
-            if (mod->types[i].kind == want &&
-                mod->types[i].base == mod->globals[ins->operand].type) {
-                found = (TypeId)i;
-                break;
-            }
-        }
+        found = bc_ref_type(mod, mod->globals[ins->operand].type,
+                            (ins->imm & 1u) != 0u);
         if (found == (TypeId)TID_INVALID) return false;
         return push_val(w, val_top(found), a->maxd);
     }
@@ -2073,6 +2063,32 @@ static bool exec_step(Analyzer *a, uint32_t pc, Work *w) {
         TypeId t = (TypeId)ins->operand;
         if (!pop_val(w, &rhs) || !pop_val(w, &lhs)) return false;
         return push_val(w, val_top(t), a->maxd);
+    }
+    case BC_SLOT_RESERVE:
+        return pop_val(w, &rhs) && pop_val(w, &lhs);
+    case BC_BOX_FREE:
+    case BC_STR_RELEASE:
+        return pop_val(w, &lhs);
+    case BC_BOX_NONNULL:
+        return pop_val(w, &lhs) && push_val(w, val_top(TID_BOOL), a->maxd);
+    case BC_STR_RETAIN:
+        return pop_val(w, &lhs) && push_val(w, val_top(TID_STR), a->maxd);
+    case BC_SLOT_REF: {
+        TypeId ref_ty = bc_ref_type(mod, (TypeId)ins->operand,
+                                    (ins->imm & 1u) != 0u);
+        if (ref_ty == (TypeId)TID_INVALID || !pop_val(w, &rhs) ||
+            !pop_val(w, &lhs)) {
+            return false;
+        }
+        return push_val(w, val_top(ref_ty), a->maxd);
+    }
+    case BC_FIELD_REF: {
+        TypeId ref_ty = bc_ref_type(
+            mod,
+            mod->types[ins->operand].field_types[(uint32_t)(ins->imm >> 32)],
+            (ins->imm & 1u) != 0u);
+        if (ref_ty == (TypeId)TID_INVALID || !pop_val(w, &lhs)) return false;
+        return push_val(w, val_top(ref_ty), a->maxd);
     }
     case BC_SLOT_STORE:
         if (!pop_val(w, &out) || !pop_val(w, &rhs) ||

@@ -9,8 +9,8 @@
 //
 // Stability: stable.
 
-// Growable RAII arena of `i64` slots. Fields are public; prefer the
-// functions below.
+// Growable RAII arena of `i64` slots. It owns its buffer; the counters are
+// read-only outside this module.
 //
 // Stability: stable.
 // @example
@@ -23,8 +23,8 @@
 // ```
 pub struct Arena {
     buf storage;
-    i64 used;
-    i64 cap;
+    pub i64 used;
+    pub i64 cap;
 }
 
 // Release the arena's backing buffer when the arena is dropped.
@@ -32,8 +32,15 @@ pub struct Arena {
 // Stability: stable.
 pub drop Arena {
     unchecked "invariant: Arena exclusively owns its backing buffer and frees it once on drop" {
-        buf_free(self.storage);
+        buf_free[i64](self.storage);
     }
+}
+
+// No other handle to the buffer exists, so an arena may change threads.
+pub impl Send for Arena {
+}
+
+pub impl Share for Arena {
 }
 
 // Create a new arena with capacity for at least `initial_cap` `i64` slots.
@@ -61,7 +68,9 @@ pub Arena arena_new(i64 initial_cap) {
         cap: 0
     };
     if (initial_cap > 0) {
-        buf_reserve(out.storage, initial_cap);
+        unchecked "invariant: storage only ever holds i64 slots" {
+            buf_reserve[i64](out.storage, initial_cap);
+        }
         out.cap = initial_cap;
     }
     return out;
@@ -94,11 +103,15 @@ pub i64 arena_alloc_i64(&mut Arena a, i64 value) {
         if (next_cap < 4) {
             next_cap = 4;
         }
-        buf_reserve(a.storage, next_cap);
+        unchecked "invariant: storage only ever holds i64 slots" {
+            buf_reserve[i64](a.storage, next_cap);
+        }
         a.cap = next_cap;
     }
     i64 idx = a.used;
-    slot_store[i64](a.storage, idx, value);
+    unchecked "invariant: used < cap, so slot used exists" {
+        slot_store[i64](a.storage, idx, value);
+    }
     a.used = idx + 1;
     return idx;
 }
@@ -124,7 +137,9 @@ pub i64 arena_get_i64(&Arena a, i64 idx) {
     if (idx < 0 || idx >= a.used) {
         assert(false);
     }
-    return slot_load[i64](a.storage, idx);
+    unchecked "invariant: idx < used, so the slot holds an i64" {
+        return slot_load[i64](a.storage, idx);
+    }
 }
 
 // Overwrite the `i64` value stored at slot `idx`.
@@ -149,7 +164,9 @@ pub void arena_set_i64(&mut Arena a, i64 idx, i64 value) {
     if (idx < 0 || idx >= a.used) {
         assert(false);
     }
-    slot_store[i64](a.storage, idx, value);
+    unchecked "invariant: idx < used, so the slot holds an i64" {
+        slot_store[i64](a.storage, idx, value);
+    }
 }
 
 // Number of live allocated slots in the arena.

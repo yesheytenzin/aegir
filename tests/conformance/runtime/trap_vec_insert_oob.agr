@@ -1,0 +1,9 @@
+// test: vec_insert past the end traps
+// expect-exit: 101
+// expect-stderr: runtime error[R0010]: array index out of bounds
+import collections::vec;
+i32 main() {
+    Vec[str] v = vec_with_capacity[str](8);
+    vec_insert[str](&mut v, 1, "a");
+    return 0;
+}

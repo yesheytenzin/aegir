@@ -1,0 +1,9 @@
+// test: the storage of an Arena cannot be reached
+// expect-error: E0371
+// expect-error-span: 7:15-7:16
+import collections::arena;
+i32 main() {
+    Arena a = arena_new(4);
+    buf b = a.storage;
+    return 0;
+}

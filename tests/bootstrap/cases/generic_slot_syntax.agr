@@ -2,13 +2,17 @@
 // expect: 2
 i32 main() {
     buf b = buf_new();
-    buf_reserve(b, 1);
-    slot_store[i64](b, 0, 7);
-    print_i64(slot_load[i64](b, 0));
+    unchecked "one i64 slot, written before it is read" {
+        buf_reserve(b, 1);
+        slot_store[i64](b, 0, 7);
+        print_i64(slot_load[i64](b, 0));
+    }
     print_nl();
     i32[2] a = [1, 2];
     print_i32(a[1]);
     print_nl();
-    buf_free(b);
+    unchecked "single owner" {
+        buf_free(b);
+    }
     return 0;
 }

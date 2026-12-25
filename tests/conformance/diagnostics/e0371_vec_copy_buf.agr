@@ -1,0 +1,12 @@
+// test: the buffer of one Vec cannot be given to another
+// expect-error: E0371
+// expect-error-span: 10:7-10:8
+import collections::vec;
+i32 main() {
+    Vec[i64] a = vec_new[i64]();
+    vec_push[i64](&mut a, 5);
+    Vec[str] b = vec_new[str]();
+    vec_push[str](&mut b, "x");
+    b.data = a.data;
+    return 0;
+}

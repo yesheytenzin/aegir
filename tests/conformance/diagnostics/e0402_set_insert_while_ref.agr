@@ -1,0 +1,13 @@
+// test: inserting into a Set while a value reference is live
+// expect-error: E0402
+// expect-error-span: 11:29-11:30
+import collections::set;
+bool put(&mut Set[str] s, &str v) {
+    return set_insert[str](s, *v);
+}
+i32 main() {
+    Set[str] s = set_new[str]();
+    set_insert[str](&mut s, "a");
+    put(&mut s, set_at[str](&s, 0));
+    return 0;
+}

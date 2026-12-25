@@ -872,7 +872,18 @@ static bool process_file(RenderCtx *x, StrBuf *out_md) {
         DeclEnt *ents = NULL;
         size_t nents = 0;
         size_t cap = 0;
+        bool exports = false; /* a module with `pub` items has private ones */
         for (i = 0; i < prog->nstructs; i++) {
+            if (prog->structs[i]->is_pub) exports = true;
+        }
+        for (i = 0; i < prog->nenums; i++) {
+            if (prog->enums[i]->is_pub) exports = true;
+        }
+        for (i = 0; i < prog->nfuncs; i++) {
+            if (prog->funcs[i]->is_pub) exports = true;
+        }
+        for (i = 0; i < prog->nstructs; i++) {
+            if (exports && !prog->structs[i]->is_pub) continue;
             if (nents == cap) { cap = cap == 0 ? 16 : cap * 2; ents = (DeclEnt *)xrealloc_or_fatal(ents, cap * sizeof(DeclEnt)); }
             ents[nents].offset = prog->structs[i]->name_offset;
             ents[nents].kind = 0;
@@ -880,6 +891,7 @@ static bool process_file(RenderCtx *x, StrBuf *out_md) {
             nents++;
         }
         for (i = 0; i < prog->nenums; i++) {
+            if (exports && !prog->enums[i]->is_pub) continue;
             if (nents == cap) { cap = cap == 0 ? 16 : cap * 2; ents = (DeclEnt *)xrealloc_or_fatal(ents, cap * sizeof(DeclEnt)); }
             ents[nents].offset = prog->enums[i]->name_offset;
             ents[nents].kind = 1;
@@ -887,6 +899,7 @@ static bool process_file(RenderCtx *x, StrBuf *out_md) {
             nents++;
         }
         for (i = 0; i < prog->nfuncs; i++) {
+            if (exports && !prog->funcs[i]->is_pub) continue;
             if (nents == cap) { cap = cap == 0 ? 16 : cap * 2; ents = (DeclEnt *)xrealloc_or_fatal(ents, cap * sizeof(DeclEnt)); }
             ents[nents].offset = prog->funcs[i]->name_offset;
             ents[nents].kind = 2;

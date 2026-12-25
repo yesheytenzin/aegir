@@ -1,0 +1,10 @@
+// test: vec_at_mut with a negative index traps
+// expect-exit: 101
+// expect-stderr: runtime error[R0010]: array index out of bounds
+import collections::vec;
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    vec_push[str](&mut v, "a");
+    print_str(*vec_at_mut[str](&mut v, -1));
+    return 0;
+}

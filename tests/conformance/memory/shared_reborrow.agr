@@ -1,0 +1,142 @@
+// test: a mutable view passed as a shared parameter is reborrowed for the call
+// expect: 3
+// expect: 30
+// expect: 41
+// expect: 1,2,5,9,
+// expect: 17
+// expect: 17
+// expect: 12
+// expect: 13
+// expect: 26
+import collections::vec;
+
+struct Point {
+    i32 x;
+    i32 y;
+}
+
+struct View {
+    &mut Point p;
+    i32 n;
+}
+
+i32 read(&i32 p) {
+    return *p;
+}
+
+i32 total(&Point p) {
+    return p.x + p.y;
+}
+
+&i32 pick(&i32 p) {
+    return p;
+}
+
+void step(&mut i32 v) {
+    *v = read(v) + 1;
+    *v = *v + *pick(v);
+}
+
+i64 at(&Vec[i64] v, i64 i) {
+    return option_unwrap_or[i64](vec_get[i64](v, i), -1);
+}
+
+// Reads through `&T` helpers while holding the only `&mut T`.
+void insertion_sort(&mut Vec[i64] v) {
+    for (i64 i = 1; i < vec_len[i64](v); i += 1) {
+        i64 x = at(v, i);
+        i64 j = i - 1;
+        while (j >= 0 && at(v, j) > x) {
+            i64 moved = at(v, j);
+            vec_set[i64](v, j + 1, moved);
+            j -= 1;
+        }
+        vec_set[i64](v, j + 1, x);
+    }
+}
+
+i64 sum(&[i64] s) {
+    i64 acc = 0;
+    for (i64 i = 0; i < slice_len(s); i += 1) {
+        acc += s[i];
+    }
+    return acc;
+}
+
+i64 double_first(&mut [i64] s) {
+    s[0] = s[0] * 2;
+    return sum(s);
+}
+
+i32 both(&Point a, &Point b) {
+    return total(a) + b.x;
+}
+
+void through_field(&mut View v) {
+    print_i32(total(v.p));
+    print_nl();
+    v.p.x = 5;
+    print_i32(total(v.p) + v.n);
+    print_nl();
+    print_i32(both(v.p, v.p) + total(v.p) - v.p.x);
+    print_nl();
+}
+
+trait Reader {
+    i64 read_from(Self scale, &[i64] s);
+}
+
+impl Reader for i64 {
+    i64 read_from(i64 scale, &[i64] s) {
+        return scale * sum(s);
+    }
+}
+
+i64 method_arg(&mut [i64] s) {
+    i64 scale = 2;
+    return scale.read_from(s);
+}
+
+i32 main() {
+    i32 one = 1;
+    step(&mut one);
+    print_i32(one - 1);
+    print_nl();
+    Point p = Point {
+        x: 10,
+        y: 20
+    };
+    &mut Point r = &mut p;
+    print_i32(total(r));
+    print_nl();
+    r.x = 11;
+    print_i32(both(r, r) - 1);
+    print_nl();
+    Vec[i64] v = vec_new[i64]();
+    vec_push[i64](&mut v, 5);
+    vec_push[i64](&mut v, 9);
+    vec_push[i64](&mut v, 1);
+    vec_push[i64](&mut v, 2);
+    insertion_sort(&mut v);
+    for (i64 i = 0; i < vec_len[i64](&v); i += 1) {
+        print_i64(at(&v, i));
+        print_str(",");
+    }
+    print_nl();
+    vec_free[i64](&mut v);
+    i64[3] a = [3, 4, 5];
+    print_i64(double_first(&mut a) + 2);
+    print_nl();
+    print_i64(method_arg(&mut a) - 13);
+    print_nl();
+    Point q = Point {
+        x: 4,
+        y: 8
+    };
+    View w = View {
+        p: &mut q,
+        n: 0
+    };
+    through_field(&mut w);
+    return 0;
+}

@@ -1,0 +1,11 @@
+// test: a pushed value belongs to the Vec
+// expect-error: E0401
+// expect-error-span: 9:24-9:25
+import collections::vec;
+i32 main() {
+    Vec[i64] inner = vec_new[i64]();
+    Vec[Vec[i64]] outer = vec_new[Vec[i64]]();
+    vec_push[Vec[i64]](&mut outer, inner);
+    vec_push[i64](&mut inner, 1);
+    return 0;
+}

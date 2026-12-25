@@ -1,0 +1,11 @@
+nodes 3600 roads 6276
+dijkstra settled 3598 pushed 4313 unreachable 2 sum 14176787705625075692
+farthest 3590 cost 3164 hops 80
+route 2191 to 1669: cost 697 hops 16 settled 357
+route 3572 to 1934: cost 1439 hops 39 settled 1136
+route 595 to 342: cost 287 hops 7 settled 12
+route 1322 to 2505: cost 1550 hops 29 settled 1993
+route 1841 to 1412: cost 598 hops 16 settled 267
+route 1213 to 2905: cost 1588 hops 44 settled 2022
+route 3283 to 3347: cost 181 hops 5 settled 21
+route 2379 to 3257: cost 998 hops 26 settled 758

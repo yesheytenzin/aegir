@@ -1,0 +1,47 @@
+# Nested transactions, rollback and torn writes.
+set account:ann 100
+set account:bob 50
+begin
+incr account:ann -30
+incr account:bob 30
+begin
+set note "will be undone"
+del account:ann
+set account:bob 0
+keys
+rollback
+keys
+get account:bob
+commit
+log
+begin
+set temporary 1
+tick 5
+compact
+rollback
+get temporary
+rollback
+commit
+begin
+incr account:ann -70
+incr account:bob 70
+commit
+# The last record is damaged, so the whole transfer is lost.
+crash 3
+get account:ann
+get account:bob
+log
+begin
+set lost "the transaction is open when the power fails"
+crash 0
+get lost
+verify
+expire account:bob 3
+tick 2
+compact
+log
+verify
+crash 10000
+count
+set fresh start
+verify

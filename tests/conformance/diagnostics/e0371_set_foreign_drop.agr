@@ -1,0 +1,11 @@
+// test: a sealed struct gets its destructor from its defining module
+// expect-error: E0371
+// expect-error-span: 5:9-5:10
+import collections::set;
+drop[T] Set[T] {
+    print_i64(self.len);
+}
+i32 main() {
+    Set[i64] v = set_new[i64]();
+    return 0;
+}

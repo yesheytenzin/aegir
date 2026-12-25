@@ -245,12 +245,13 @@ use the separate object cache in `spec/tooling.md` §17.11:
   version, target identifier, backend (`c`/`llvm`), LTO flag, PGO generate/use
   paths and `--pgo-use` profile SHA-256, optimization level, native flag,
   check-elision flag, trap-frames flag, config (`release`/`debug`), sorted
-  requested features CSV, root package tree hash (all non-symlink files
+  requested features CSV, entry file path below the package root, root package
+  tree hash (all non-symlink files
   excluding `build`, `vendor`, `.git`, `lang.lock`), dependency-interface hash
   (sorted `name=interface` pairs), and lockfile hash. Every correctness-affecting input (compiler/CC/runtime
   header/IR/ABI/target/options/source tree/deps/lock/features) is included;
-  builds with `--link` inputs bypass the executable cache because link inputs
-  are not in the key.
+  builds with `--link` inputs, and builds of an entry file outside the package
+  root, bypass the executable cache because those files are not in the key.
 * **Location:** `<package-root>/build/<config>/cache/` by default, overridden
   by `$LANG_CACHE`. Files are `<key>.bin` (verified executable) and
   `<key>.meta` (`schema`, `key`, `sha256`). Reads and writes use `O_NOFOLLOW`

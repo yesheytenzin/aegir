@@ -1,0 +1,14 @@
+// test: a Vec cannot be built from a buffer that held another type
+// expect-error: E0371
+// expect-error-span: 11:18-11:19
+import collections::vec;
+i32 main() {
+    buf raw = buf_new();
+    unchecked "proof: one i64 slot" {
+        buf_reserve[i64](raw, 4);
+        slot_store[i64](raw, 0, 123456789012);
+    }
+    Vec[str] v = Vec[str] { data: raw, len: 1, cap: 4 };
+    print_str(option_unwrap_or[str](vec_get[str](&v, 0), ""));
+    return 0;
+}

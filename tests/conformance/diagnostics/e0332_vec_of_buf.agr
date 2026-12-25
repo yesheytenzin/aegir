@@ -1,0 +1,13 @@
+// test: a Vec of buffers stays on its thread
+// expect-error: E0332
+// expect-error-span: 10:28-10:29
+import collections::vec;
+void count(Vec[buf] v) {
+    print_i64(vec_len[buf](&v));
+}
+i32 main() {
+    Vec[buf] v = vec_new[buf]();
+    Thread t = spawn count(v);
+    join(t);
+    return 0;
+}

@@ -1,0 +1,20 @@
+// test: a Vec inside a struct is protected with the struct
+// expect-error: E0402
+// expect-error-span: 14:27-14:28
+import collections::vec;
+struct Bag {
+    Vec[str] items;
+    i64 count;
+}
+i32 main() {
+    Bag b = Bag { items: vec_new[str](), count: 0 };
+    vec_push[str](&mut b.items, "a");
+    match (vec_ref[str](&b.items, 0)) {
+        Option::Some(s) => {
+            vec_push[str](&mut b.items, "b");
+            print_str(*s);
+        }
+        Option::None => { }
+    }
+    return 0;
+}

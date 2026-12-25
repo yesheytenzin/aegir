@@ -1,0 +1,13 @@
+// test: a lambda cannot carry a raw slot read out of an unchecked block
+// expect-error: E0368
+// expect-error-span: 10:50-10:51
+i32 main() {
+    buf b = buf_new();
+    unchecked "proof: one i64 slot, written before it is read" {
+        buf_reserve[i64](b, 1);
+        slot_store[i64](b, 0, 7);
+    }
+    fn(buf) -> str f = fn(buf h) -> str { return slot_load[str](h, 0); };
+    print_str(f(b));
+    return 0;
+}

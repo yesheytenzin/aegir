@@ -1,0 +1,17 @@
+// test: a variable reassigned with an inner reference cannot leave the block
+// expect-error: E0408
+// expect-error-span: 12:13-12:14
+i32 main() {
+    i64 x = 1;
+    Option[&i64] j = Option[&i64]::None;
+    Option[&i64] m = Option[&i64]::Some(&x);
+    {
+        i64 y = 2;
+        Option[&i64] k = m;
+        k = Option[&i64]::Some(&y);
+        j = k;
+    }
+    { i64 z = 9; }
+    match (j) { Option::Some(p) => { print_i64(*p); } Option::None => { } }
+    return 0;
+}

@@ -1,0 +1,12 @@
+// test: the length of a Vec cannot be borrowed mutably
+// expect-error: E0371
+// expect-error-span: 10:16-10:17
+import collections::vec;
+void set(&mut i64 p, i64 value) {
+    *p = value;
+}
+i32 main() {
+    Vec[str] v = vec_with_capacity[str](4);
+    set(&mut v.len, 4);
+    return 0;
+}

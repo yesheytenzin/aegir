@@ -1,0 +1,14 @@
+// test: a reference to a field of a local cannot be returned
+// expect-error: E0408
+// expect-error-span: 9:12-9:13
+struct P {
+    i64 x;
+}
+&i64 f() {
+    P p = P { x: 1 };
+    return &p.x;
+}
+i32 main() {
+    print_i64(*f());
+    return 0;
+}

@@ -178,6 +178,13 @@ static const char *const OP_NAMES[BC_OP_COUNT] = {
     "call_indirect",
     "make_closure",
     "call_fn",
+    "slot_ref",
+    "field_ref",
+    "slot_reserve",
+    "box_free",
+    "box_nonnull",
+    "str_retain",
+    "str_release",
 };
 
 const char *bc_op_name(BcOp op) {
@@ -233,7 +240,48 @@ void bc_module_destroy(BcModule *mod) {
         }
     }
     free(mod->funcs);
+    free(mod->ref_types);
     memset(mod, 0, sizeof(*mod));
+}
+
+void bc_module_index_types(BcModule *mod) {
+    size_t n = (size_t)mod->ntypes * 2u;
+    size_t slot;
+    uint32_t i;
+    free(mod->ref_types);
+    mod->nref_types = 0;
+    mod->ref_types = (TypeId *)malloc((n == 0 ? 1u : n) * sizeof(TypeId));
+    if (mod->ref_types == NULL) {
+        return;
+    }
+    for (slot = 0; slot < n; slot++) {
+        mod->ref_types[slot] = TID_INVALID;
+    }
+    for (i = mod->ntypes; i-- > 0;) {
+        const BcTypeDef *td = &mod->types[i];
+        if ((td->kind == (uint32_t)TY_REF_SHARED ||
+             td->kind == (uint32_t)TY_REF_MUT) && td->base < mod->ntypes) {
+            slot = (size_t)td->base * 2u +
+                   (td->kind == (uint32_t)TY_REF_MUT ? 1u : 0u);
+            mod->ref_types[slot] = (TypeId)i;
+        }
+    }
+    mod->nref_types = mod->ntypes;
+}
+
+TypeId bc_ref_type(const BcModule *mod, TypeId base, bool is_mut) {
+    uint32_t want = is_mut ? (uint32_t)TY_REF_MUT : (uint32_t)TY_REF_SHARED;
+    uint32_t i;
+    if (mod->ref_types != NULL && mod->nref_types == mod->ntypes &&
+        base < mod->ntypes) {
+        return mod->ref_types[(size_t)base * 2u + (is_mut ? 1u : 0u)];
+    }
+    for (i = 0; i < mod->ntypes; i++) {
+        if (mod->types[i].kind == want && mod->types[i].base == base) {
+            return (TypeId)i;
+        }
+    }
+    return TID_INVALID;
 }
 
 static void put_u32(uint8_t *p, uint32_t v) {
@@ -541,7 +589,9 @@ bool bc_encode(const BcModule *mod, BcBuffer *out, const char **err) {
             *err = "runtime global has static initializer";
             goto fail;
         }
-        if ((g->flags & BC_GLOBAL_DROP) != 0 && gk != TY_STRUCT) {
+        if ((g->flags & BC_GLOBAL_DROP) != 0 &&
+            gk != TY_STRUCT && gk != TY_ENUM && gk != TY_ARRAY &&
+            gk != TY_STR) {
             *err = "drop global flag requires struct storage";
             goto fail;
         }
@@ -948,7 +998,9 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
                 ((gflags & BC_GLOBAL_STATIC) != 0 &&
                  !(gk == TY_BOOL || typekind_is_integer(gk))) ||
                 ((gflags & BC_GLOBAL_STATIC) == 0 && gbits != 0) ||
-                ((gflags & BC_GLOBAL_DROP) != 0 && gk != TY_STRUCT) ||
+                ((gflags & BC_GLOBAL_DROP) != 0 &&
+                 gk != TY_STRUCT && gk != TY_ENUM && gk != TY_ARRAY &&
+                 gk != TY_STR) ||
                 (gk == TY_BOOL && gbits > 1u) ||
                 ((gk == TY_I32 || gk == TY_U32) &&
                  gbits > UINT32_MAX)) {
@@ -1089,6 +1141,7 @@ bool bc_decode(const uint8_t *data, size_t len, BcModule *out, const char **err)
         *err = "trailing bytes after module";
         goto fail;
     }
+    bc_module_index_types(out);
     return true;
 
 fail:

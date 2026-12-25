@@ -1,0 +1,249 @@
+// Syntax tree storage shared by the parser and the interpreter.
+//
+// Nodes live in one growable table and refer to each other by index, because
+// a recursive enum can only be read by taking it apart.
+import collections::vec;
+
+pub struct Node {
+    pub i64 kind;
+    pub i64 line;
+    pub i64 a;
+    pub i64 b;
+    pub i64 c;
+    pub i64 next;
+}
+
+pub const NO_NODE: i64 = -1;
+
+// Expressions.
+pub const NODE_NUMBER: i64 = 1;
+pub const NODE_TEXT: i64 = 2;
+pub const NODE_BOOL: i64 = 3;
+pub const NODE_NIL: i64 = 4;
+pub const NODE_NAME: i64 = 5;
+pub const NODE_LIST: i64 = 6;
+pub const NODE_FUNCTION: i64 = 7;
+pub const NODE_UNARY: i64 = 8;
+pub const NODE_BINARY: i64 = 9;
+pub const NODE_CALL: i64 = 10;
+pub const NODE_INDEX: i64 = 11;
+
+// Statements.
+pub const NODE_LET: i64 = 20;
+pub const NODE_ASSIGN: i64 = 21;
+pub const NODE_IF: i64 = 22;
+pub const NODE_WHILE: i64 = 23;
+pub const NODE_FOR: i64 = 24;
+pub const NODE_RETURN: i64 = 25;
+pub const NODE_BREAK: i64 = 26;
+pub const NODE_CONTINUE: i64 = 27;
+pub const NODE_PRINT: i64 = 28;
+pub const NODE_EVALUATE: i64 = 29;
+pub const NODE_BLOCK: i64 = 30;
+
+pub struct Ast {
+    &mut Vec[Node] nodes;
+    // Interned identifiers, operators and string literals.
+    &mut Vec[str] names;
+}
+
+pub i64 ast_kind(&Ast ast, i64 node) {
+    match (vec_ref[Node](ast.nodes, node)) {
+        Option::Some(n) => {
+            return n.kind;
+        }
+        Option::None => {
+            throw Error::Message($"internal error: bad node {node}");
+        }
+    }
+}
+
+pub i64 ast_line(&Ast ast, i64 node) {
+    match (vec_ref[Node](ast.nodes, node)) {
+        Option::Some(n) => {
+            return n.line;
+        }
+        Option::None => {
+            throw Error::Message($"internal error: bad node {node}");
+        }
+    }
+}
+
+pub i64 ast_a(&Ast ast, i64 node) {
+    match (vec_ref[Node](ast.nodes, node)) {
+        Option::Some(n) => {
+            return n.a;
+        }
+        Option::None => {
+            throw Error::Message($"internal error: bad node {node}");
+        }
+    }
+}
+
+pub i64 ast_b(&Ast ast, i64 node) {
+    match (vec_ref[Node](ast.nodes, node)) {
+        Option::Some(n) => {
+            return n.b;
+        }
+        Option::None => {
+            throw Error::Message($"internal error: bad node {node}");
+        }
+    }
+}
+
+pub i64 ast_c(&Ast ast, i64 node) {
+    match (vec_ref[Node](ast.nodes, node)) {
+        Option::Some(n) => {
+            return n.c;
+        }
+        Option::None => {
+            throw Error::Message($"internal error: bad node {node}");
+        }
+    }
+}
+
+// Next node in the same list of statements, arguments or parameters.
+pub i64 ast_next(&Ast ast, i64 node) {
+    match (vec_ref[Node](ast.nodes, node)) {
+        Option::Some(n) => {
+            return n.next;
+        }
+        Option::None => {
+            throw Error::Message($"internal error: bad node {node}");
+        }
+    }
+}
+
+pub void ast_link(&mut Ast ast, i64 node, i64 next) {
+    match (vec_ref_mut[Node](ast.nodes, node)) {
+        Option::Some(n) => {
+            n.next = next;
+        }
+        Option::None => {
+            throw Error::Message($"internal error: bad node {node}");
+        }
+    }
+}
+
+pub i64 ast_add(&mut Ast ast, i64 kind, i64 line, i64 a, i64 b, i64 c) {
+    i64 id = vec_len[Node](ast.nodes);
+    vec_push[Node](ast.nodes, Node {
+        kind: kind, line: line, a: a, b: b, c: c, next: NO_NODE
+    });
+    return id;
+}
+
+pub str ast_name(&Ast ast, i64 id) {
+    return option_unwrap_or[str](vec_get[str](ast.names, id), "?");
+}
+
+pub i64 ast_intern(&mut Ast ast, str name) {
+    for (i64 i = 0; i < vec_len[str](ast.names); i += 1) {
+        if (ast_name(ast, i) == name) {
+            return i;
+        }
+    }
+    vec_push[str](ast.names, name);
+    return vec_len[str](ast.names) - 1;
+}
+
+// Print a node and its followers as nested lists, for `tinylang ast`.
+pub void ast_print_list(&Ast ast, i64 node, i64 depth) {
+    while (node != NO_NODE) {
+        ast_print(ast, node, depth);
+        node = ast_next(ast, node);
+    }
+}
+
+void open(str label, i64 depth) {
+    for (i64 i = 0; i < depth; i += 1) {
+        print_str("  ");
+    }
+    print_str(label);
+    print_nl();
+}
+
+str list_names(&Ast ast, i64 node) {
+    str text = "";
+    while (node != NO_NODE) {
+        text = $"{text} {ast_name(ast, ast_a(ast, node))}";
+        node = ast_next(ast, node);
+    }
+    return text;
+}
+
+void ast_print(&Ast ast, i64 node, i64 depth) {
+    i64 kind = ast_kind(ast, node);
+    i64 a = ast_a(ast, node);
+    i64 b = ast_b(ast, node);
+    i64 c = ast_c(ast, node);
+    i64 inner = depth + 1;
+    if (kind == NODE_NUMBER) {
+        open($"number {a}", depth);
+    } else if (kind == NODE_TEXT) {
+        open($"text \"{ast_name(ast, a)}\"", depth);
+    } else if (kind == NODE_BOOL) {
+        open($"bool {a == 1}", depth);
+    } else if (kind == NODE_NIL) {
+        open("nil", depth);
+    } else if (kind == NODE_NAME) {
+        open($"name {ast_name(ast, a)}", depth);
+    } else if (kind == NODE_LIST) {
+        open("list", depth);
+        ast_print_list(ast, a, inner);
+    } else if (kind == NODE_FUNCTION) {
+        open($"function{list_names(ast, a)}", depth);
+        ast_print_list(ast, b, inner);
+    } else if (kind == NODE_UNARY) {
+        open($"unary {ast_name(ast, a)}", depth);
+        ast_print(ast, b, inner);
+    } else if (kind == NODE_BINARY) {
+        open($"binary {ast_name(ast, a)}", depth);
+        ast_print(ast, b, inner);
+        ast_print(ast, c, inner);
+    } else if (kind == NODE_CALL) {
+        open("call", depth);
+        ast_print(ast, a, inner);
+        ast_print_list(ast, b, inner);
+    } else if (kind == NODE_INDEX) {
+        open("index", depth);
+        ast_print(ast, a, inner);
+        ast_print(ast, b, inner);
+    } else if (kind == NODE_LET) {
+        open($"let {ast_name(ast, a)}", depth);
+        ast_print(ast, b, inner);
+    } else if (kind == NODE_ASSIGN) {
+        open("assign", depth);
+        ast_print(ast, a, inner);
+        ast_print(ast, b, inner);
+    } else if (kind == NODE_IF) {
+        open("if", depth);
+        ast_print(ast, a, inner);
+        ast_print(ast, b, inner);
+        ast_print_list(ast, c, inner);
+    } else if (kind == NODE_WHILE) {
+        open("while", depth);
+        ast_print(ast, a, inner);
+        ast_print(ast, b, inner);
+    } else if (kind == NODE_FOR) {
+        open($"for {ast_name(ast, a)}", depth);
+        ast_print(ast, b, inner);
+        ast_print(ast, c, inner);
+    } else if (kind == NODE_RETURN) {
+        open("return", depth);
+        ast_print_list(ast, a, inner);
+    } else if (kind == NODE_BREAK) {
+        open("break", depth);
+    } else if (kind == NODE_CONTINUE) {
+        open("continue", depth);
+    } else if (kind == NODE_PRINT) {
+        open("print", depth);
+        ast_print_list(ast, a, inner);
+    } else if (kind == NODE_EVALUATE) {
+        open("evaluate", depth);
+        ast_print(ast, a, inner);
+    } else {
+        open("block", depth);
+        ast_print_list(ast, a, inner);
+    }
+}

@@ -1,0 +1,12 @@
+// test: a sealed struct with a public buffer cannot promise Send
+// expect-error: E0439
+// expect-error-span: 8:6-8:7
+struct Holder {
+    pub buf data;
+    i64 len;
+}
+impl Send for Holder {
+}
+i32 main() {
+    return 0;
+}

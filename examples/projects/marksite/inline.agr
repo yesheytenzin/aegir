@@ -1,0 +1,302 @@
+// Text inside blocks: emphasis, code, links, images and escapes.
+import page;
+import text::string;
+import texts;
+
+const STAR: i32 = 42;
+const UNDERSCORE: i32 = 95;
+const BACKTICK: i32 = 96;
+const BACKSLASH: i32 = 92;
+const TILDE: i32 = 126;
+
+bool is_punctuation(i32 c) {
+    return c > 32 && c < 127 && !is_word(c);
+}
+
+// The position after the code span at `i`, or -1.
+i64 code_end(str text, i64 i) {
+    i64 ticks = run_length(text, i, BACKTICK);
+    i64 at = i + ticks;
+    while (at < str_len(text)) {
+        i64 run = run_length(text, at, BACKTICK);
+        if (run == ticks) {
+            return at + run;
+        }
+        at += larger(run, 1);
+    }
+    return -1;
+}
+
+i64 larger(i64 a, i64 b) {
+    if (a > b) {
+        return a;
+    }
+    return b;
+}
+
+// The next position after an escape or a code span; plain text moves by one.
+i64 step_over(str text, i64 i) {
+    if (text[i] == BACKSLASH && i + 1 < str_len(text)) {
+        return i + 2;
+    }
+    if (text[i] == BACKTICK) {
+        i64 end = code_end(text, i);
+        if (end > 0) {
+            return end;
+        }
+        return i + run_length(text, i, BACKTICK);
+    }
+    return i + 1;
+}
+
+// Where the run of `count` marks that closes the one before `from` starts.
+i64 find_closer(str text, i64 from, i32 mark, i64 count) {
+    i64 i = from;
+    while (i < str_len(text)) {
+        if (text[i] != mark) {
+            i = step_over(text, i);
+            continue;
+        }
+        i64 run = run_length(text, i, mark);
+        bool closes = !is_space(byte_at(text, i - 1)) && i > from;
+        if (mark == UNDERSCORE && is_word(byte_at(text, i + run))) {
+            closes = false;
+        }
+        if (closes && (run == count || run == 3)) {
+            return i;
+        }
+        i += run;
+    }
+    return -1;
+}
+
+// The bracket that closes the one before `from`.
+i64 find_bracket(str text, i64 from, i32 open, i32 close) {
+    i64 depth = 1;
+    i64 i = from;
+    while (i < str_len(text)) {
+        if (text[i] == open) {
+            depth += 1;
+        } else if (text[i] == close) {
+            depth -= 1;
+            if (depth == 0) {
+                return i;
+            }
+        }
+        i = step_over(text, i);
+    }
+    return -1;
+}
+
+// The text without its markup, for headings and image descriptions.
+pub str plain_text(str text) {
+    str out = "";
+    i64 i = 0;
+    while (i < str_len(text)) {
+        i32 c = text[i];
+        if (c == BACKSLASH && is_punctuation(byte_at(text, i + 1))) {
+            out = $"{out}{str_slice(text, i + 1, 1)}";
+            i += 2;
+        } else if (c == 91) {
+            i64 end = find_bracket(text, i + 1, 91, 93);
+            i64 after = end + 1;
+            if (end > 0 && byte_at(text, after) == 40) {
+                out = $"{out}{plain_text(between(text, i + 1, end))}";
+                i64 close = find_bracket(text, after + 1, 40, 41);
+                if (close < 0) {
+                    return out;
+                }
+                i = close + 1;
+            } else {
+                out = $"{out}[";
+                i += 1;
+            }
+        } else if (c == STAR || c == BACKTICK || (c == TILDE && run_length(text, i, c) == 2)) {
+            i += run_length(text, i, c);
+        } else {
+            out = $"{out}{str_slice(text, i, 1)}";
+            i += 1;
+        }
+    }
+    return str_trim(out);
+}
+
+struct Span {
+    str html;
+    i64 end;
+}
+
+Span no_span() {
+    return Span {
+        html: "",
+        end: -1
+    };
+}
+
+// `[text](address "title")` or `![text](address)`, where `i` is the bracket.
+Span link_at(&mut Page page, i64 line, str text, i64 i, bool image) {
+    i64 label_end = find_bracket(text, i + 1, 91, 93);
+    if (label_end < 0 || byte_at(text, label_end + 1) != 40) {
+        return no_span();
+    }
+    i64 end = find_bracket(text, label_end + 2, 40, 41);
+    if (end < 0) {
+        report(page, line, "link address is not closed");
+        return no_span();
+    }
+    str label = between(text, i + 1, label_end);
+    str target = str_trim(between(text, label_end + 2, end));
+    str title = "";
+    i64 quote = str_find_byte(target, 34);
+    if (quote > 0 && str_ends_with(target, "\"") && quote < str_len(target) - 1) {
+        title =
+            $" title=\"{escape_html(plain_text(between(target, quote + 1, str_len(target) - 1)))}\"";
+        target = str_trim(str_slice(target, 0, quote));
+    }
+    str address = escape_html(add_link(page, line, target));
+    if (image) {
+        if (label == "") {
+            report(page, line, "image has no description");
+        }
+        return Span {
+            html: $"<img src=\"{address}\" alt=\"{escape_html(plain_text(label))}\"{title}>",
+            end: end + 1
+        };
+    }
+    str inner = render_inline(page, line, label);
+    return Span {
+        html: $"<a href=\"{address}\"{title}>{inner}</a>",
+        end: end + 1
+    };
+}
+
+Span code_at(str text, i64 i) {
+    i64 end = code_end(text, i);
+    if (end < 0) {
+        return no_span();
+    }
+    i64 ticks = run_length(text, i, BACKTICK);
+    str code = between(text, i + ticks, end - ticks);
+    // One space on both sides separates backticks inside the code.
+    if (str_len(code) > 2 && code[0] == 32 && code[str_len(code) - 1] == 32) {
+        code = str_slice(code, 1, str_len(code) - 2);
+    }
+    return Span {
+        html: $"<code>{escape_html(code)}</code>",
+        end: end
+    };
+}
+
+Span emphasis_at(&mut Page page, i64 line, str text, i64 i) {
+    i32 mark = text[i];
+    i64 count = run_length(text, i, mark);
+    i64 start = i + count;
+    if (count > 3 || is_space(byte_at(text, start))) {
+        return no_span();
+    }
+    if (mark == UNDERSCORE && is_word(byte_at(text, i - 1))) {
+        return no_span();
+    }
+    if (mark == TILDE && count != 2) {
+        return no_span();
+    }
+    i64 end = find_closer(text, start, mark, count);
+    if (end < 0) {
+        return no_span();
+    }
+    str inner = render_inline(page, line, between(text, start, end));
+    str html = $"<em>{inner}</em>";
+    if (mark == TILDE) {
+        html = $"<del>{inner}</del>";
+    } else if (count == 2) {
+        html = $"<strong>{inner}</strong>";
+    } else if (count == 3) {
+        html = $"<em><strong>{inner}</strong></em>";
+    }
+    return Span {
+        html: html,
+        end: end + count
+    };
+}
+
+// `<https://example.org>`
+Span address_at(str text, i64 i) {
+    i64 end = i + 1;
+    while (end < str_len(text) && text[end] != 62 && !is_space(text[end])) {
+        end += 1;
+    }
+    if (byte_at(text, end) != 62) {
+        return no_span();
+    }
+    str address = between(text, i + 1, end);
+    if (!str_starts_with(address, "http") || !is_external(address)) {
+        return no_span();
+    }
+    str shown = escape_html(address);
+    return Span {
+        html: $"<a href=\"{shown}\">{shown}</a>",
+        end: end + 1
+    };
+}
+
+// The markup that starts at `i`, if there is any.
+Span span_at(&mut Page page, i64 line, str text, i64 i) {
+    i32 c = text[i];
+    if (c == BACKSLASH && is_punctuation(byte_at(text, i + 1))) {
+        return Span {
+            html: escape_html(str_slice(text, i + 1, 1)),
+            end: i + 2
+        };
+    }
+    if (c == BACKTICK) {
+        return code_at(text, i);
+    }
+    if (c == STAR || c == UNDERSCORE || c == TILDE) {
+        return emphasis_at(page, line, text, i);
+    }
+    if (c == 91) {
+        return link_at(page, line, text, i, false);
+    }
+    if (c == 33 && byte_at(text, i + 1) == 91) {
+        return link_at(page, line, text, i + 1, true);
+    }
+    if (c == 60) {
+        return address_at(text, i);
+    }
+    return no_span();
+}
+
+// Convert text that starts on `line` of the source to HTML.
+pub str render_inline(&mut Page page, i64 line, str text) {
+    str out = "";
+    i64 plain = 0;
+    i64 i = 0;
+    i64 current = line;
+    while (i < str_len(text)) {
+        if (text[i] == 10) {
+            i64 spaces = 0;
+            while (i - spaces > plain && text[i - spaces - 1] == 32) {
+                spaces += 1;
+            }
+            out = $"{out}{escape_html(between(text, plain, i - spaces))}";
+            if (spaces >= 2) {
+                out = $"{out}<br>";
+            }
+            plain = i;
+            current += 1;
+            i += 1;
+            continue;
+        }
+        Span span = span_at(page, current, text, i);
+        if (span.end > 0) {
+            out = $"{out}{escape_html(between(text, plain, i))}{span.html}";
+            i = span.end;
+            plain = i;
+        } else if (text[i] == STAR || text[i] == UNDERSCORE || text[i] == BACKTICK) {
+            i += run_length(text, i, text[i]);
+        } else {
+            i += 1;
+        }
+    }
+    return $"{out}{escape_html(rest_of(text, plain))}";
+}

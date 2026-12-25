@@ -45,7 +45,10 @@ implicit synchronization in safe code.
   must be a declared struct/enum (`E0439`). Positive opt-ins are sound-gated:
   a target whose fields/payloads transitively contain a reference, slice,
   `buf`, or `Thread` leaf (or a nested explicit negative marker impl) cannot be
-  opted in (`E0439`), while structs containing raw pointers (the lock-free node
+  opted in (`E0439`), except that a sealed struct may opt in, in its own
+  module, although it has an unmarked `buf` field (§03.9): no other code can
+  reach that handle, so the buffer moves with its owner. `Vec[T]`, `Map[K, V]`
+  and `Set[T]` are Send or Share when their elements are. Likewise structs containing raw pointers (the lock-free node
   handle pattern) may be opted in; generic positive impls require a matching
   Send/Share bound on their type parameters (`E0439`). Overlapping duplicate
   positive/negative or positive-vs-negative impls for the same trait/target

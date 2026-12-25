@@ -1,0 +1,12 @@
+// test: the buffer of a Vec cannot be borrowed by its users
+// expect-error: E0371
+// expect-error-span: 10:23-10:24
+import collections::vec;
+buf handle(&buf b) {
+    return *b;
+}
+i32 main() {
+    Vec[str] v = vec_new[str]();
+    buf b = handle(&v.data);
+    return 0;
+}

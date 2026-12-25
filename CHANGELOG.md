@@ -11,8 +11,70 @@ All notable changes to Aegir are documented here. Versions use
   `lang.toml`, `lang.lock`, `lang.fmt.toml`, and the `LANG_*` environment
   variables keep their names. Entries below use the old command name.
 
+- Faster builds. Checking and lowering scale linearly with program size. The C
+  backend emits typed expressions and temporaries instead of a simulated
+  operand stack, divides large programs into C units compiled in parallel
+  (`-j N`, by default the number of processors, at most 8) with identical
+  output for every `-j`, and recompiles only the units an edit changes.
+  Optimized builds without trap frames use `cc -g1` (line tables, no variable
+  locations) and `-falign-loops=32`.
+- Buffers of 8 MiB and more ask Linux for huge pages.
+- Native backend (`--backend=native`) now lowers through an SSA-based NIR with
+  optimization passes and register allocation for both x86-64 and ARM64.
+  Real-world benchmark geometric mean dropped from `27.28x` to `2.66x` C CPU
+  time (`10.3x` faster), compiling at `0.21x` C.
+- `Vec[T]`, `Map[K, V]`, `Set[T]`, and `Arena` now accept arbitrary element
+  types (structs, enums, nested collections, and drop-managed types) instead of
+  only scalars and `str`. `Vec[T]` implements `Send` when `T: Send` and `Share`
+  when `T: Share`. All 12 parallel-vector workarounds in `benchmarks/realworld`
+  and `examples/projects` now use `Vec[Struct]` directly.
+
+### Fixed
+
+- Closed the raw slot/buffer type-confusion safety hole in safe code: raw buffer
+  and slot intrinsics are gated by `unchecked` and sealed behind the stdlib
+  collections; safe indexed lookup uses `slot_get_opt` / `vec_ref` / `vec_at`.
+- Recursive boxed enums and structs are now freed automatically when dropped,
+  including values held in `Vec` and matched by destructuring.
+- Heap-allocated `str` values are now freed automatically via a hidden atomic
+  reference count (`RT_STR_OWNED_BIT` / `RT_STR_LEN_MASK`), eliminating native
+  string leaks across all backends (VM, C, x86-64/ARM64 NIR, LLVM) and making
+  multi-threaded string refcount operations race-free. Real-world peak memory
+  geometric mean dropped from `5.48x` to `1.49x` C (`http` `458.7 MB` to
+  `1.7 MB`, `logs` `405.5 MB` to `53.1 MB`).
+- Fixed CI failures across amd64 and linux-arm64: package build crash (rc -11),
+  ASan native linking (`-lasan`), ARM64 `strncat` `-Werror` and
+  `-mno-outline-atomics`, and strict benchmark budgets (`json`, `vec`,
+  `strings`).
+- Fixed `bootstrap/codegen.agr` stderr output to mask `RT_STR_LEN_MASK` on
+  owned strings (`selfhost-test` 607/607 passing, byte-identical fixpoint).
+- A generic struct with a value of its own type parameter, used in a recursive
+  type (`Option[List]` beside `Box[i32]`), was wrongly rejected with `E0328`.
+- `--lto` package builds that link more than about 100 modules dropped some of
+  them; units with exports, closures or unused strings no longer fail.
+
 ### Added
 
+- `benchmarks/realworld`: twelve programs in Aegir, C, Rust and Go with
+  `make bench-realworld` (CPU and wall time, peak memory, compile time, binary
+  size) and a small-input mode in `make test`. `FINDINGS.md` there lists the
+  limits and slow spots they found.
+- `examples/projects`: a scripting language, a key-value store and a Markdown
+  site converter as multi-file packages, tested on every engine.
+- Fixed the package build cache: `aegir run --release a.agr` and `b.agr` in one
+  package shared a cache entry, so the second ran the first program. The key now
+  contains the entry file, and entries outside the package are not cached.
+- `aegir fmt` writes `&mut T` after a comment line, not `& mut T`.
+- `aegir test` compiles a test file where it is, so a test can import the
+  modules beside it, and in a directory only takes files with test directives
+  or a `_test.agr` name. Leading spaces in `// expect:` lines are compared.
+- `\r` (carriage return) is an escape in ordinary and interpolated string
+  literals. It was `E0104`, and no other expression could produce that byte.
+- A `&mut T` value is accepted where a `&T` parameter is expected; the callee
+  gets a shared view for the call. A `&mut` field may be viewed this way through
+  a shared holder, and several fields of one holder in one call. Passing a `&T`
+  as `&mut T` stays `E0306`, writing through a shared holder stays `E0404`, and
+  mixing `&mut` and `&` views in one call stays `E0402`.
 - Compositional and generic destructors (`memory.drop_raii`): structs and enums
   may store drop-managed values (`Option[Res]`, nested structs, generic
   containers) and become drop-managed themselves; fields and active payloads

@@ -40,7 +40,7 @@ def main() -> int:
         fail("BENCHMARKS list not found in tools/bench/run_bench.py")
     names = ast.literal_eval(m.group(1))
     dirs = sorted(p.name for p in (ROOT / "benchmarks").iterdir()
-                  if p.is_dir() and p.name != "results")
+                  if p.is_dir() and p.name not in ("results", "realworld"))
     if sorted(names) != dirs:
         fail(f"BENCHMARKS {sorted(names)} != benchmark dirs {dirs}")
     readme = (ROOT / "benchmarks/README.md").read_text(encoding="utf-8")

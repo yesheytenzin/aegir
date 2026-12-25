@@ -1,0 +1,14 @@
+// test: a loop cannot carry a reference to a value it changes
+// expect-error: E0408
+// expect-error-span: 11:16-11:17
+struct P { i64 x; }
+Option[&P] pick(&P p) { return Option[&P]::Some(p); }
+void f(&mut P v) {
+    Option[&P] last = Option[&P]::None;
+    for (i64 i = 0; i < 3; i = i + 1) {
+        v.x = i;
+        match (last) { Option::Some(s) => { print_i64(s.x); } Option::None => { } }
+        last = pick(v);
+    }
+}
+i32 main() { P p = P { x: 1 }; f(&mut p); return 0; }

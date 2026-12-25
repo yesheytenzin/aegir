@@ -1,0 +1,19 @@
+// test: a field borrowed out of a returned reference protects the Vec
+// expect-error: E0402
+// expect-error-span: 13:21-13:22
+import collections::vec;
+struct Item {
+    Vec[str] tags;
+}
+i32 main() {
+    Vec[Item] v = vec_new[Item]();
+    vec_push[Item](&mut v, Item { tags: vec_new[str]() });
+    vec_push[str](&mut vec_at_mut[Item](&mut v, 0).tags, "a");
+    Option[&Vec[str]] t = Option[&Vec[str]]::Some(&vec_at[Item](&v, 0).tags);
+    vec_clear[Item](&mut v);
+    match (t) {
+        Option::Some(tags) => { print_str(*vec_at[str](tags, 0)); }
+        Option::None => { }
+    }
+    return 0;
+}

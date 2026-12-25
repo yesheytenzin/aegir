@@ -138,8 +138,18 @@ or direct LLVM IR) and link them together. Options:
 | `--link <input>` | Append a C object/static library path to the host link (repeatable, up to 16; used by FFI tests). |
 | `--json` | Emit the versioned JSON diagnostics object on stdout on compile failure, or the empty diagnostics object on success. Cannot combine with `--emit`. Optimizer statistics with `-v` remain on stderr. |
 | `-v` | Stable-order stage timings to stderr; `--json -v` emits timings JSON on stderr after the optimizer-statistics JSON object (native builds). `-v` also prints deterministic optimizer total/per-function lines with `_elided` and `_retained` overflow/division/bounds check counts. |
-| `--locked`, `--offline`, `--features a,b`, `-j N` | Package resolution controls. `-j` schedules independent dependency package artifacts in parallel (default 1); keys/outputs remain deterministic across `-j` values. |
+| `--locked`, `--offline`, `--features a,b`, `-j N` | Package resolution controls. `-j` schedules independent dependency package artifacts (default 1) and the C units of a large program (default: the number of processors, at most 8) in parallel; keys/outputs remain deterministic across `-j` values. |
 | `--no-cache` | Bypass reads and writes of the package executable cache (`spec/packages.md` §15.4) and the single-file native object cache (below); the build still compiles and links normally. |
+
+### C units of large programs
+
+The C backend compiles a large program (from about 24000 bytecode instructions
+after optimization, or 80000 at `-O0`) as several C units, several at a time.
+The division depends only on the program, so binaries are identical for every
+`-j`. Small functions used by another unit are copied into it, so the C
+compiler can still inline them. Unit objects are cached one by one, for
+packages too, and an edit recompiles only units whose C text changed.
+`--emit=c` always prints one unit, and `--pgo-*` builds always compile one.
 
 ### Single-file native object cache
 
@@ -340,11 +350,14 @@ files or missing tags exit 1 with `path:line:col: doc error: ...` on stderr.
 `aegir test [paths...] [-run <regex>] [--docs] [--native] [--json]` runs
 self-describing `.agr` tests. Default discovery: recursive `.agr` files under
 `tests/conformance`, `tests/stdlib`, `examples` (deterministic sort); explicit
-file/directory paths restrict discovery. Directives: `// test:`, `// expect:`,
+file/directory paths restrict discovery. A file found in a directory is a test
+if a line starts with one of the directives below or its name ends in
+`_test.agr`; other files are modules or programs and are left out. Directives: `// test:`, `// expect:`,
 `// expect-exit: N`, `// expect-error: E####`,
 `// expect-error-span: L:C-C`, `// expect-stderr:`, `// expect-lint: W####`,
-`// no_run`, `// native-only`. Each test runs in an isolated temp directory
-with a per-test timeout (`LANG_TEST_TIMEOUT_MS`, default 20000 ms). `--docs`
+`// no_run`, `// native-only`. One space after `expect:` is a separator, the
+rest of the line is output. A test file is compiled where it is, so it can
+import the modules beside it, and runs in an empty temporary directory with a per-test timeout (`LANG_TEST_TIMEOUT_MS`, default 20000 ms). `--docs`
 instead extracts fenced `agr` blocks from `docs/**/*.md` and `README.md`;
 fragments without `main(` become skipped `no_run` unless they contain
 expectations; adjacent `Expected output:` `text` blocks are converted to

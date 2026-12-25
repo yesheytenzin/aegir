@@ -1,0 +1,605 @@
+// HTTP/1.1 request parser, trie router and handlers.
+//
+// Usage: bench <requests>. Each request is generated as text, parsed into
+// views, routed, answered, and the response bytes are hashed. Some requests are
+// malformed and must be rejected with the right error.
+import collections::vec;
+import math;
+import text::string;
+
+const LITERAL: i32 = 0;
+const PARAM: i32 = 1;
+const REST: i32 = 2;
+
+enum HttpError {
+    BadRequestLine,
+    BadVersion,
+    BadHeader,
+    BadLength,
+    BadEscape
+}
+
+struct Request {
+    str text;
+    i64 pos;
+    str method;
+    str path;
+    str query;
+    str body;
+    &mut Vec[str] names;
+    &mut Vec[str] values;
+}
+
+// Trie of path segments; the first level holds the methods.
+struct RouteNode {
+    str segment;
+    i32 kind;
+    i64 child;
+    i64 sibling;
+    i64 route;
+}
+
+struct Router {
+    &mut Vec[RouteNode] nodes;
+}
+
+struct Reply {
+    i64 status;
+    str kind;
+    str body;
+}
+
+i64 next_below(&mut Rng rng, i64 n) {
+    return (rng_next(rng) >> 33) as i64 % n;
+}
+
+str text_at(&Vec[str] v, i64 i) {
+    return option_unwrap_or[str](vec_get[str](v, i), "");
+}
+
+i64 int_at(&Vec[i64] v, i64 i) {
+    return option_unwrap_or[i64](vec_get[i64](v, i), -1);
+}
+
+str tail(str s, i64 from) {
+    return str_slice(s, from, str_len(s) - from);
+}
+
+// Position of `ch` at or after `from`, or -1.
+i64 find_from(str s, i32 ch, i64 from) {
+    i64 n = str_len(s);
+    for (i64 i = from; i < n; i += 1) {
+        if (s[i] == ch) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+str make_target(&mut Rng rng) {
+    i64 id = next_below(rng, 5000);
+    i64 kind = next_below(rng, 12);
+    if (kind < 3) {
+        return $"/api/users/{id}";
+    }
+    if (kind < 5) {
+        return $"/api/users/{id}/posts/{next_below(rng, 40)}";
+    }
+    if (kind < 8) {
+        str escape = "%C3%A9";
+        if (next_below(rng, 30) == 0) {
+            escape = "%G1";
+        }
+        return $"/api/search?q=caf{escape}+number%20{id}&page={next_below(rng, 9)}&sort=asc";
+    }
+    if (kind < 10) {
+        if (id % 2 == 0) {
+            return $"/static/css/theme-{id % 10}/main.css?v={id}";
+        }
+        return $"/static/js/app.{id % 100}.js";
+    }
+    if (kind == 10) {
+        return "/health";
+    }
+    return $"/unknown/{id}";
+}
+
+str make_request(&mut Rng rng) {
+    i64 roll = next_below(rng, 100);
+    str version = "HTTP/1.1";
+    if (roll == 0) {
+        version = "HTTP/3";
+    }
+    str host = "Host: shop.example.com\r\nUser-Agent: load/1.0 (x86_64)\r\nAccept: */*\r\n";
+    if (roll == 1) {
+        host = "Host shop.example.com\r\n";
+    }
+    if (roll < 20) {
+        str order = $"sku=A-{next_below(rng, 900)}&qty={next_below(rng, 12)}&note=gift";
+        if (roll < 4) {
+            order = "sku=missing";
+        }
+        i64 length = str_len(order);
+        if (roll == 5) {
+            length += 7;
+        }
+        return $"POST /api/orders {version}\r\n{host}content-length: {length}\r\n\r\n{order}";
+    }
+    str cookie = "";
+    if (roll % 3 == 0) {
+        cookie = $"Cookie: theme=dark; session=s{next_below(rng, 10000)}\r\n";
+    }
+    if (roll < 26) {
+        return $"DELETE /api/users/{next_below(rng, 5000)} {version}\r\n{host}{cookie}\r\n";
+    }
+    if (roll == 26) {
+        return $"GET\r\n{host}\r\n";
+    }
+    str tag = "";
+    if (roll % 5 == 0) {
+        tag = $"If-None-Match: \"{roll}\"\r\n";
+    }
+    return $"GET {make_target(rng)} {version}\r\n{host}{tag}{cookie}\r\n";
+}
+
+// Next line without its CRLF.
+Option[str] next_line(&mut Request r) {
+    i64 end = find_from(r.text, 13, r.pos);
+    if (end < 0 || end + 1 >= str_len(r.text) || r.text[end + 1] != 10) {
+        return Option[str]::None;
+    }
+    str line = str_slice(r.text, r.pos, end - r.pos);
+    r.pos = end + 2;
+    return Option[str]::Some(line);
+}
+
+Result[bool, HttpError] parse_request_line(&mut Request r) {
+    str line = option_unwrap_or[str](next_line(r), "");
+    i64 first = find_from(line, 32, 0);
+    if (first < 1) {
+        return Result[bool, HttpError]::Err(HttpError::BadRequestLine);
+    }
+    i64 second = find_from(line, 32, first + 1);
+    if (second < 0 || line[first + 1] != 47) {
+        return Result[bool, HttpError]::Err(HttpError::BadRequestLine);
+    }
+    if (tail(line, second + 1) != "HTTP/1.1") {
+        return Result[bool, HttpError]::Err(HttpError::BadVersion);
+    }
+    r.method = str_slice(line, 0, first);
+    str target = str_slice(line, first + 1, second - first - 1);
+    i64 mark = find_from(target, 63, 0);
+    if (mark < 0) {
+        r.path = target;
+        r.query = "";
+    } else {
+        r.path = str_slice(target, 0, mark);
+        r.query = tail(target, mark + 1);
+    }
+    return Result[bool, HttpError]::Ok(true);
+}
+
+Result[bool, HttpError] parse_headers(&mut Request r) {
+    vec_clear[str](r.names);
+    vec_clear[str](r.values);
+    loop {
+        match (next_line(r)) {
+            Option::None => {
+                return Result[bool, HttpError]::Err(HttpError::BadHeader);
+            }
+            Option::Some(line) => {
+                if (str_len(line) == 0) {
+                    break;
+                }
+                i64 colon = find_from(line, 58, 0);
+                if (colon < 1) {
+                    return Result[bool, HttpError]::Err(HttpError::BadHeader);
+                }
+                vec_push[str](r.names, str_slice(line, 0, colon));
+                vec_push[str](r.values, str_trim(tail(line, colon + 1)));
+            }
+        }
+    }
+    return Result[bool, HttpError]::Ok(true);
+}
+
+i32 lower(i32 c) {
+    if (c >= 65 && c <= 90) {
+        return c + 32;
+    }
+    return c;
+}
+
+bool same_ignoring_case(str a, str b) {
+    if (str_len(a) != str_len(b)) {
+        return false;
+    }
+    for (i64 i = 0; i < str_len(a); i += 1) {
+        if (lower(a[i]) != lower(b[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+Option[str] header(&mut Request r, str name) {
+    for (i64 i = 0; i < vec_len[str](r.names); i += 1) {
+        if (same_ignoring_case(text_at(r.names, i), name)) {
+            return Option[str]::Some(text_at(r.values, i));
+        }
+    }
+    return Option[str]::None;
+}
+
+Result[bool, HttpError] parse(&mut Request r) {
+    parse_request_line(r)?;
+    parse_headers(r)?;
+    str rest = tail(r.text, r.pos);
+    i64 length = 0;
+    match (header(r, "Content-Length")) {
+        Option::Some(value) => {
+            length = option_unwrap_or[i64](str_parse_i64(value), -1);
+        }
+        Option::None => {
+            length = 0;
+        }
+    }
+    if (length != str_len(rest)) {
+        return Result[bool, HttpError]::Err(HttpError::BadLength);
+    }
+    r.body = rest;
+    return Result[bool, HttpError]::Ok(true);
+}
+
+// Value of `key` in a form such as "a=1&b=2".
+Option[str] form_value(str form, str key) {
+    i64 begin = 0;
+    while (begin < str_len(form)) {
+        i64 end = find_from(form, 38, begin);
+        if (end < 0) {
+            end = str_len(form);
+        }
+        i64 equals = find_from(form, 61, begin);
+        if (equals >= 0 && equals < end && str_slice(form, begin, equals - begin) == key) {
+            return Option[str]::Some(str_slice(form, equals + 1, end - equals - 1));
+        }
+        begin = end + 1;
+    }
+    return Option[str]::None;
+}
+
+i64 hex_digit(i32 c) {
+    if (c >= 48 && c <= 57) {
+        return (c - 48) as i64;
+    }
+    i32 l = lower(c);
+    if (l >= 97 && l <= 102) {
+        return (l - 87) as i64;
+    }
+    return -1;
+}
+
+// Undo URL escaping; returns a checksum of the decoded bytes.
+Result[i64, HttpError] decoded_sum(str s) {
+    i64 sum = 0;
+    i64 i = 0;
+    while (i < str_len(s)) {
+        i64 c = s[i] as i64;
+        if (c == 43) {
+            c = 32;
+        } else if (c == 37) {
+            if (i + 2 >= str_len(s)) {
+                return Result[i64, HttpError]::Err(HttpError::BadEscape);
+            }
+            i64 high = hex_digit(s[i + 1]);
+            i64 low = hex_digit(s[i + 2]);
+            if (high < 0 || low < 0) {
+                return Result[i64, HttpError]::Err(HttpError::BadEscape);
+            }
+            c = high * 16 + low;
+            i += 2;
+        }
+        sum = (sum * 33 + c) % 1000003;
+        i += 1;
+    }
+    return Result[i64, HttpError]::Ok(sum);
+}
+
+void set_node_sibling(&mut RouteNode n, i64 sibling) {
+    n.sibling = sibling;
+}
+
+void set_node_child(&mut RouteNode n, i64 child) {
+    n.child = child;
+}
+
+void set_node_route(&mut RouteNode n, i64 route) {
+    n.route = route;
+}
+
+i64 add_node(&mut Router t, i64 parent, str segment) {
+    i64 last = -1;
+    if (parent >= 0) {
+        i64 n = vec_at[RouteNode](t.nodes, parent).child;
+        while (n >= 0) {
+            if (vec_at[RouteNode](t.nodes, n).segment == segment) {
+                return n;
+            }
+            last = n;
+            n = vec_at[RouteNode](t.nodes, n).sibling;
+        }
+    }
+    i64 id = vec_len[RouteNode](t.nodes);
+    i32 kind = LITERAL;
+    if (str_starts_with(segment, ":")) {
+        kind = PARAM;
+    } else if (str_starts_with(segment, "*")) {
+        kind = REST;
+    }
+    vec_push[RouteNode](t.nodes, RouteNode {
+        segment: segment, kind: kind, child: -1, sibling: -1, route: -1
+    });
+    if (last >= 0) {
+        set_node_sibling(vec_at_mut[RouteNode](t.nodes, last), id);
+    } else if (parent >= 0) {
+        set_node_child(vec_at_mut[RouteNode](t.nodes, parent), id);
+    }
+    return id;
+}
+
+void add_route(&mut Router t, str method, str path, i64 route) {
+    i64 node = add_node(t, 0, method);
+    i64 begin = 1;
+    while (begin <= str_len(path)) {
+        i64 end = find_from(path, 47, begin);
+        if (end < 0) {
+            end = str_len(path);
+        }
+        node = add_node(t, node, str_slice(path, begin, end - begin));
+        begin = end + 1;
+    }
+    set_node_route(vec_at_mut[RouteNode](t.nodes, node), route);
+}
+
+// Route for the path from `begin`, trying siblings in registration order.
+i64 find_route(&mut Router t, i64 parent, str path, i64 begin, &mut Vec[str] params) {
+    if (begin > str_len(path)) {
+        return vec_at[RouteNode](t.nodes, parent).route;
+    }
+    i64 end = find_from(path, 47, begin);
+    if (end < 0) {
+        end = str_len(path);
+    }
+    str segment = str_slice(path, begin, end - begin);
+    i64 n = vec_at[RouteNode](t.nodes, parent).child;
+    while (n >= 0) {
+        i32 kind = vec_at[RouteNode](t.nodes, n).kind;
+        if (kind == REST) {
+            vec_push[str](params, tail(path, begin));
+            return vec_at[RouteNode](t.nodes, n).route;
+        }
+        if (kind == PARAM || vec_at[RouteNode](t.nodes, n).segment == segment) {
+            if (kind == PARAM) {
+                vec_push[str](params, segment);
+            }
+            i64 found = find_route(t, n, path, end + 1, params);
+            if (found >= 0) {
+                return found;
+            }
+            if (kind == PARAM) {
+                Option[str] _last = vec_pop[str](params);
+            }
+        }
+        n = vec_at[RouteNode](t.nodes, n).sibling;
+    }
+    return -1;
+}
+
+i64 lookup(&mut Router t, &mut Request r, &mut Vec[str] params) {
+    vec_clear[str](params);
+    i64 n = vec_at[RouteNode](t.nodes, 0).child;
+    while (n >= 0) {
+        if (vec_at[RouteNode](t.nodes, n).segment == r.method) {
+            str path = r.path;
+            return find_route(t, n, path, 1, params);
+        }
+        n = vec_at[RouteNode](t.nodes, n).sibling;
+    }
+    return -1;
+}
+
+Reply reply(i64 status, str body) {
+    return Reply {
+        status: status,
+        kind: "application/json",
+        body: body
+    };
+}
+
+str content_type(str path) {
+    if (str_ends_with(path, ".css")) {
+        return "text/css";
+    }
+    if (str_ends_with(path, ".js")) {
+        return "text/javascript";
+    }
+    return "application/octet-stream";
+}
+
+i64 number(&Vec[str] params, i64 i) {
+    return option_unwrap_or[i64](str_parse_i64(text_at(params, i)), -1);
+}
+
+Reply handle(i64 route, &mut Request r, &Vec[str] params) {
+    i64 id = number(params, 0);
+    if (route == 0) {
+        return reply(200, "{\"status\":\"ok\"}");
+    }
+    if (route == 1) {
+        if (id % 7 == 0) {
+            return reply(404, "{\"error\":\"no such user\"}");
+        }
+        return reply(200,
+            $"{{\"id\":{id},\"name\":\"user-{id * 31 % 977}\",\"active\":{id % 2 == 0}}}");
+    }
+    if (route == 2) {
+        i64 post = number(params, 1);
+        return reply(200, $"{{\"user\":{id},\"post\":{post},\"likes\":{id * post % 113}}}");
+    }
+    if (route == 3) {
+        str session = option_unwrap_or[str](header(r, "cookie"), "");
+        if (!str_contains(session, "session=")) {
+            return reply(401, "{\"error\":\"sign in first\"}");
+        }
+        return reply(204, "");
+    }
+    if (route == 4) {
+        i64 quantity = option_unwrap_or[i64](str_parse_i64(option_unwrap_or[str](form_value(r.body,
+            "qty"), "")), 0);
+        str sku = option_unwrap_or[str](form_value(r.body, "sku"), "");
+        if (quantity < 1) {
+            return reply(422, $"{{\"error\":\"bad quantity\",\"sku\":\"{sku}\"}}");
+        }
+        return reply(201, $"{{\"sku\":\"{sku}\",\"qty\":{quantity},\"total\":{quantity * 1995}}}");
+    }
+    if (route == 5) {
+        i64 page = option_unwrap_or[i64](str_parse_i64(option_unwrap_or[str](form_value(r.query,
+            "page"), "")), 0);
+        match (decoded_sum(option_unwrap_or[str](form_value(r.query, "q"), ""))) {
+            Result::Ok(sum) => {
+                return reply(200,
+                    $"{{\"page\":{page},\"hits\":{sum % 50},\"token\":\"{sum:06x}\"}}");
+            }
+            Result::Err(e) => {
+                return reject(e);
+            }
+        }
+    }
+    if (route == 6) {
+        if (option_is_some[str](header(r, "if-none-match"))) {
+            return reply(304, "");
+        }
+        str file = text_at(params, 0);
+        return Reply {
+            status: 200,
+            kind: content_type(file),
+            body: $"/* {file} */"
+        };
+    }
+    return reply(404, $"{{\"error\":\"no route for {r.path}\"}}");
+}
+
+Reply reject(HttpError e) {
+    str reason = "bad escape";
+    match (e) {
+        HttpError::BadRequestLine => {
+            reason = "bad request line";
+        }
+        HttpError::BadVersion => {
+            return reply(505, "{\"error\":\"version not supported\"}");
+        }
+        HttpError::BadHeader => {
+            reason = "bad header";
+        }
+        HttpError::BadLength => {
+            reason = "bad length";
+        }
+        HttpError::BadEscape => {
+            reason = "bad escape";
+        }
+    }
+    return reply(400, $"{{\"error\":\"{reason}\"}}");
+}
+
+u64 hash_text(u64 h, str s) {
+    for (i64 i = 0; i < str_len(s); i += 1) {
+        h = (h ^ s[i] as u64) * 1099511628211;
+    }
+    return h;
+}
+
+void add_one(&mut Vec[i64] counts, i64 i) {
+    i64 n = int_at(counts, i) + 1;
+    vec_set[i64](counts, i, n);
+}
+
+void serve(i64 count, &mut Router t, &mut Request r, &mut Vec[str] params, &mut Vec[i64] statuses) {
+    Rng rng = rng_new(8080);
+    u64 h = 14695981039346656037;
+    i64 received = 0;
+    i64 sent = 0;
+    for (i64 i = 0; i < count; i += 1) {
+        r.text = make_request(&mut rng);
+        r.pos = 0;
+        received += str_len(r.text);
+        Reply out = reply(0, "");
+        match (parse(r)) {
+            Result::Ok(_) => {
+                i64 route = lookup(t, r, params);
+                out = handle(route, r, params);
+            }
+            Result::Err(e) => {
+                out = reject(e);
+            }
+        }
+        str head =
+            $"HTTP/1.1 {out.status}\r\nContent-Type: {out.kind}\r\nContent-Length: {str_len(out.body)}\r\n\r\n";
+        h = hash_text(hash_text(h, head), out.body);
+        sent += str_len(head) + str_len(out.body);
+        add_one(statuses, out.status);
+    }
+    print_str($"received {received} sent {sent} hash {h}");
+    print_nl();
+}
+
+i32 main() {
+    i64 count = 2000;
+    if (arg_count() > 0) {
+        count = option_unwrap_or[i64](str_parse_i64(arg_at(0)), count);
+    }
+    Vec[RouteNode] nodes = vec_new[RouteNode]();
+    Vec[str] names = vec_new[str]();
+    Vec[str] values = vec_new[str]();
+    Vec[str] params = vec_new[str]();
+    Vec[i64] statuses = vec_new[i64]();
+    for (i64 i = 0; i < 600; i += 1) {
+        vec_push[i64](&mut statuses, 0);
+    }
+    {
+        Router t = Router {
+            nodes: &mut nodes
+        };
+        add_node(&mut t, -1, "");
+        add_route(&mut t, "GET", "/health", 0);
+        add_route(&mut t, "GET", "/api/users/:id", 1);
+        add_route(&mut t, "GET", "/api/users/:id/posts/:post", 2);
+        add_route(&mut t, "DELETE", "/api/users/:id", 3);
+        add_route(&mut t, "POST", "/api/orders", 4);
+        add_route(&mut t, "GET", "/api/search", 5);
+        add_route(&mut t, "GET", "/static/*file", 6);
+        Request r = Request {
+            text: "",
+            pos: 0,
+            method: "",
+            path: "",
+            query: "",
+            body: "",
+            names: &mut names,
+            values: &mut values
+        };
+        serve(count, &mut t, &mut r, &mut params, &mut statuses);
+    }
+    for (i64 status = 0; status < 600; status += 1) {
+        i64 n = int_at(&statuses, status);
+        if (n > 0) {
+            print_str($"{status} {n}");
+            print_nl();
+        }
+    }
+    vec_free[RouteNode](&mut nodes);
+    vec_free[str](&mut names);
+    vec_free[str](&mut values);
+    vec_free[str](&mut params);
+    vec_free[i64](&mut statuses);
+    return 0;
+}

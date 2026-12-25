@@ -1,0 +1,10 @@
+// test: the key table of a Map cannot be taken apart from its values
+// expect-error: E0371
+// expect-error-span: 8:27-8:28
+import collections::map;
+import collections::key;
+i32 main() {
+    Map[i64, i64] a = map_new[i64, i64]();
+    keys_push[i64](&mut a.keys, 4);
+    return 0;
+}

@@ -1,0 +1,14 @@
+// test: a mutable element reference excludes a shared one
+// expect-error: E0402
+// expect-error-span: 12:62-12:63
+import collections::vec;
+i64 add_to(&mut i64 a, &i64 b) {
+    *a = *a + *b;
+    return *a;
+}
+i32 main() {
+    Vec[i64] v = vec_new[i64]();
+    vec_push[i64](&mut v, 1);
+    print_i64(add_to(vec_at_mut[i64](&mut v, 0), vec_at[i64](&v, 0)));
+    return 0;
+}

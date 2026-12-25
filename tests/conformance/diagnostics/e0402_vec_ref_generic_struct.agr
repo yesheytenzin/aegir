@@ -1,0 +1,14 @@
+// test: an element reference inside a generic struct keeps the Vec borrowed
+// expect-error: E0402
+// expect-error-span: 11:19-11:20
+import collections::vec;
+struct H[T] { T v; }
+H[T] wrap[T](T x) { return H[T] { v: x }; }
+i32 main() {
+    Vec[i64] v = vec_new[i64]();
+    vec_push[i64](&mut v, 1);
+    H[Option[&i64]] h = wrap[Option[&i64]](vec_ref[i64](&v, 0));
+    vec_free[i64](&mut v);
+    match (h.v) { Option::Some(p) => { print_i64(*p); } Option::None => { } }
+    return 0;
+}

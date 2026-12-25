@@ -1,0 +1,20 @@
+// test: a value cannot change while a match payload borrows it
+// expect-error: E0403
+// expect-error-span: 14:13-14:14
+struct P {
+    i64 x;
+}
+Option[&P] pick(&P h) {
+    return Option[&P]::Some(h);
+}
+i32 main() {
+    P h = P { x: 1 };
+    match (pick(&h)) {
+        Option::Some(p) => {
+            h.x = 4;
+            print_i64(p.x);
+        }
+        Option::None => { }
+    }
+    return 0;
+}

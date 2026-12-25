@@ -108,13 +108,20 @@ the VM; `aegir verify` extracts obligations from contracts before lowering
 `[codegen/emit_c]` lowers verified IR to C11 with `#line` directives and
 runtime calls (`ag_fn_N`, `ag_ty_N`, `ag_lN`, literal byte arrays, `_Static_assert`
 layout checks). `[driver/driver]` invokes `cc`/`$CC` with explicit argv
-(`-std=c11 -Wall -Wextra -Werror`, `-g`, normalized `-ffile-prefix-map`,
+(`-std=c11 -Wall -Wextra -Werror`, `-g` or `-g1`, normalized `-ffile-prefix-map`,
 config sanitizer flags, link inputs) into an atomic temp output, then installs
 the binary. For non-package builds, verified/optimized encoded IR plus
 compiler/toolchain/flags/runtime-header hashes key a content-addressed object
 cache (`<cwd>/build/<config>/cache/<key>.{o,meta}`, override `LANG_CACHE`):
 hits skip C emission and `cc -c`, then link the verified object fresh and
-atomically install it; misses compile and store atomically. Runtime
+atomically install it; misses compile and store atomically. Large programs are
+divided into units of neighbouring functions (`build_size_split_plan`), each
+declaring only the names its own text mentions, and compiled by up to `-j`
+child processes; each unit object has its own cache entry, keyed by its C text.
+`AEGIR_C_UNIT_CODE=<instructions>` lowers the unit size for tests. Within a
+function, pure operations become typed C expressions and calls, traps and
+memory effects become statements with single-assignment temporaries, in bytecode
+order. Runtime
 `[runtime/rt.c]` implements traps, printing, allocation/string/buffer
 primitives, threads/channels/mutex/atomics, threaded exception state and throw-site frame snapshots (`rt_exception`/`rt_exc_*`/`rt_exc_frames`, `rt_thread_*` exception transfer for join/await/scope/detached `R0015`), generic payload/select/scope/task/wait/wake runtime entry points, tracked closure-environment/box allocation, float/add IEEE helpers, and trap frames (ABI version 7).
 

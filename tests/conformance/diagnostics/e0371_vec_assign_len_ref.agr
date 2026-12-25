@@ -1,0 +1,12 @@
+// test: the length of a Vec is read-only through a mutable reference
+// expect-error: E0371
+// expect-error-span: 6:7-6:8
+import collections::vec;
+void stretch[T](&mut Vec[T] v) {
+    v.len = v.cap;
+}
+i32 main() {
+    Vec[str] v = vec_with_capacity[str](4);
+    stretch[str](&mut v);
+    return 0;
+}

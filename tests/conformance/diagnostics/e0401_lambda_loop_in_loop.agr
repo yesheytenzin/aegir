@@ -1,0 +1,24 @@
+// test: a loop inside a lambda does not lift the move rules of the loop around it
+// expect-error: E0401
+// expect-error-span: 21:17-21:18
+struct Res {
+    i64 id;
+}
+drop Res {
+    print_i64(self.id);
+}
+void consume(Res r) {
+}
+i32 main() {
+    Res r = Res { id: 1 };
+    for (i64 i = 0; i < 2; i = i + 1) {
+        fn(i64) -> i64 f = fn(i64 n) -> i64 {
+            while (n > 5) {
+                n = n - 1;
+            }
+            return n;
+        };
+        consume(r);
+    }
+    return 0;
+}

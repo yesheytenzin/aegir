@@ -107,7 +107,7 @@ global_decl    = "global" , identifier , ":" , type , "=" , expression , ";" ;
 extern_decl    = "extern" , string_literal , type , identifier ,
                  "(" , [ param_list ] , ")" , ";" ;
 struct_decl    = "struct" , identifier , "{" , field_decl , { field_decl } , "}" ;
-field_decl     = type , identifier , ";" ;
+field_decl     = [ "pub" ] , type , identifier , ";" ;
 enum_decl      = "enum" , identifier , "{" , variant_decl , { "," , variant_decl } , "}" ;
 variant_decl   = identifier , [ "(" , type , { "," , type } , ")" ] ;
 function_decl  = type , identifier , "(" , [ param_list ] , ")" ,

@@ -5,10 +5,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Minimal deterministic x86-64 assembler and ELF64 relocatable object writer
- * used by the direct machine-code backend. Only the fixed instruction subset
- * needed by emit_native.c is exposed; encodings are baseline x86-64 (SSE2),
- * PIC-safe (RIP-relative data references, relative calls/branches). */
+/* Deterministic object builder of the direct machine-code backend: section
+ * contents, labels, symbols, relocations, line rows, and the ELF64 writer, for
+ * both targets, with the x86-64 encodings that take no memory operand. Code is
+ * baseline x86-64 (SSE2) and position independent. */
 
 typedef enum XReg {
     XRAX = 0,
@@ -128,6 +128,9 @@ typedef struct X64Asm {
     X64Sym *syms;
     size_t nsyms;
     size_t syms_cap;
+    uint32_t *undef_index; /* undefined symbols by name: symbol id + 1 */
+    size_t undef_cap;
+    size_t nundef;
     X64Label *labels;
     size_t nlabels;
     size_t labels_cap;
@@ -142,9 +145,7 @@ typedef struct X64Asm {
     size_t lines_cap;
     char *debug_file;
     X64Machine machine;
-    uint32_t frame_size;  /* AArch64: open frame size below X29 */
     bool long_branches;   /* AArch64: see a64_set_long_branches */
-    bool flags_fp;        /* AArch64: last flag setter was FCMP */
     bool failed;
 } X64Asm;
 
@@ -183,6 +184,7 @@ void x64_add_reloc(X64Asm *a, size_t off, uint32_t sym, uint32_t type,
 void x64_emit_u8(X64Asm *a, uint8_t v);
 void x64_emit_u32(X64Asm *a, uint32_t v);
 void x64_emit_u64(X64Asm *a, uint64_t v);
+void x64_emit_bytes(X64Asm *a, const uint8_t *p, size_t n);
 size_t x64_text_len(const X64Asm *a);
 
 /* Control flow. */
@@ -192,72 +194,16 @@ void x64_call_label(X64Asm *a, uint32_t label);
 void x64_call_sym(X64Asm *a, uint32_t sym);
 void x64_call_reg(X64Asm *a, XReg reg);
 void x64_lea_label(X64Asm *a, XReg dst, uint32_t label);
-void x64_lea_sym(X64Asm *a, XReg dst, uint32_t sym);
 /* Compute the thread-local address of a TLS symbol into dst (local exec). */
 void x64_tls_addr(X64Asm *a, XReg dst, uint32_t sym);
 
-/* GPR / memory moves and arithmetic. Memory operands use [base + disp32]. */
+/* Fixed encodings; nir_x64.c composes everything with a memory operand. */
 void x64_push(X64Asm *a, XReg reg);
 void x64_pop(X64Asm *a, XReg reg);
-/* push rbp; mov rbp, rsp; sub rsp, frame_size */
-void x64_enter_frame(X64Asm *a, uint32_t frame_size);
-void x64_leave(X64Asm *a);
 void x64_ret(X64Asm *a);
-void x64_mov_rr(X64Asm *a, bool is64, XReg dst, XReg src);
 void x64_mov_ri64(X64Asm *a, XReg dst, uint64_t imm);
 void x64_mov_ri32(X64Asm *a, XReg dst, uint32_t imm);
-void x64_mov_rm(X64Asm *a, bool is64, XReg dst, XReg base, int32_t disp);
-void x64_mov_mr(X64Asm *a, bool is64, XReg base, int32_t disp, XReg src);
-void x64_mov_m8_ri8(X64Asm *a, XReg base, int32_t disp, uint8_t imm);
-void x64_mov_m32_ri32(X64Asm *a, XReg base, int32_t disp, uint32_t imm);
-void x64_mov_m64_ri32(X64Asm *a, XReg base, int32_t disp, int32_t imm);
-void x64_movzx_r32_m8(X64Asm *a, XReg dst, XReg base, int32_t disp);
-void x64_movsxd_r64_m32(X64Asm *a, XReg dst, XReg base, int32_t disp);
-void x64_mov_m8_r8(X64Asm *a, XReg base, int32_t disp, XReg src);
-void x64_lea(X64Asm *a, XReg dst, XReg base, int32_t disp);
-void x64_alu_rr(X64Asm *a, uint8_t opcode, bool is64, XReg dst, XReg src);
-void x64_alu_ri32(X64Asm *a, uint8_t ext, bool is64, XReg dst, int32_t imm);
-void x64_test_rr(X64Asm *a, bool is64, XReg a_reg, XReg b_reg);
-void x64_cmp_rr(X64Asm *a, bool is64, XReg lhs, XReg rhs);
-void x64_cmp_ri32(X64Asm *a, bool is64, XReg lhs, int32_t imm);
-void x64_cmp_m8_ri8(X64Asm *a, XReg base, int32_t disp, uint8_t imm);
-void x64_imul_rr(X64Asm *a, bool is64, XReg dst, XReg src);
-void x64_neg(X64Asm *a, bool is64, XReg reg);
-void x64_not(X64Asm *a, bool is64, XReg reg);
-void x64_shift_cl(X64Asm *a, uint8_t ext, bool is64, XReg dst);
-void x64_shift_imm8(X64Asm *a, uint8_t ext, bool is64, XReg dst, uint8_t imm);
 void x64_cdq(X64Asm *a);
 void x64_cqo(X64Asm *a);
-void x64_idiv(X64Asm *a, bool is64, XReg src);
-void x64_div(X64Asm *a, bool is64, XReg src);
-void x64_setcc(X64Asm *a, XCond cond, XReg dst8);
-void x64_mfence(X64Asm *a);
-void x64_ud2(X64Asm *a);
-void x64_rep_movsb(X64Asm *a);
-void x64_rep_stosb(X64Asm *a);
-void x64_cld(X64Asm *a);
-void x64_std(X64Asm *a);
-
-/* SSE / scalar float helpers. */
-void x64_movss_load(X64Asm *a, uint8_t xmm, XReg base, int32_t disp);
-void x64_movss_store(X64Asm *a, XReg base, int32_t disp, uint8_t xmm);
-void x64_movsd_load(X64Asm *a, uint8_t xmm, XReg base, int32_t disp);
-void x64_movsd_store(X64Asm *a, XReg base, int32_t disp, uint8_t xmm);
-void x64_movq_load(X64Asm *a, uint8_t xmm, XReg base, int32_t disp);
-void x64_movq_store(X64Asm *a, XReg base, int32_t disp, uint8_t xmm);
-void x64_movd_xmm_gpr(X64Asm *a, uint8_t xmm, XReg src);
-void x64_movd_gpr_xmm(X64Asm *a, XReg dst, uint8_t xmm);
-void x64_movq_xmm_gpr(X64Asm *a, uint8_t xmm, XReg src);
-void x64_movq_gpr_xmm(X64Asm *a, XReg dst, uint8_t xmm);
-void x64_sse_arith(X64Asm *a, uint8_t prefix, uint8_t opcode, uint8_t dst,
-                   uint8_t src);
-void x64_ucomiss(X64Asm *a, uint8_t lhs, uint8_t rhs);
-void x64_ucomisd(X64Asm *a, uint8_t lhs, uint8_t rhs);
-void x64_cvtsi2ss(X64Asm *a, bool is64, uint8_t xmm, XReg src);
-void x64_cvtsi2sd(X64Asm *a, bool is64, uint8_t xmm, XReg src);
-void x64_cvttss2si(X64Asm *a, bool is64, XReg dst, uint8_t xmm);
-void x64_cvttsd2si(X64Asm *a, bool is64, XReg dst, uint8_t xmm);
-void x64_cvtss2sd(X64Asm *a, uint8_t dst, uint8_t src);
-void x64_cvtsd2ss(X64Asm *a, uint8_t dst, uint8_t src);
 
 #endif

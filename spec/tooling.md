@@ -118,13 +118,17 @@ self-describing `.agr` tests and doc examples.
 
 * With no paths, discovers `.agr` files recursively under `tests/conformance`,
   `tests/stdlib`, and `examples` (sorted deterministically). With paths
-  (files or directories), all `.agr` files under them are collected; `-run
+  (files or directories), the `.agr` files under them are collected. A file
+  found in a directory is a test when one of its lines starts with a test
+  directive or its name ends in `_test.agr`; a file named on the command line
+  always is. `-run
   <regex>`/`--run` filters by path/name extended regex (invalid regex is usage
   error 2). `--docs` instead collects fenced `agr` blocks from `docs/` and
   `README.md` as synthetic tests (non-main illustrative fragments become
   `no_run` and report skipped).
-* Each test runs in an isolated temporary directory (copying source as
-  `test.agr` so relative paths are deterministic), with `// expect`,
+* Each test file is compiled in place, so it may import the modules beside it,
+  and runs in an isolated temporary directory. Doc examples are written there
+  as `test.agr`. Tests use the `// expect`,
   `// expect-exit`, `// expect-error`, `// expect-error-span`,
   `// expect-stderr`, `// expect-lint`, and `// no_run` directives parsed as
   in §00.8. Valid tests run via `aegir run` and compare stdout, stderr, exit

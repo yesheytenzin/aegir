@@ -1,0 +1,11 @@
+// test: a struct with a visible buffer cannot promise Send
+// expect-error: E0439
+// expect-error-span: 7:6-7:7
+struct Holder {
+    buf data;
+}
+impl Send for Holder {
+}
+i32 main() {
+    return 0;
+}

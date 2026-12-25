@@ -210,10 +210,10 @@ Spec: §01.4.
 **Base message:** `invalid escape sequence`
 
 **Meaning:** inside a string or interpolated literal chunk, `\` is followed
-by a byte other than `n`, `t`, `\`, `"`, or `0`. Reported at the `\`.
+by a byte other than `n`, `t`, `r`, `\`, `"`, or `0`. Reported at the `\`.
 
 **When it fires:** during lexing when a backslash in a string or
-interpolated literal chunk is followed by any byte other than the five allowed
+interpolated literal chunk is followed by any byte other than the six allowed
 escape characters (backslash followed by EOF/line end is E0102 instead).
 
 **Trigger:**
@@ -222,7 +222,7 @@ escape characters (backslash followed by EOF/line end is E0102 instead).
 i32 main() { print_str("\q"); return 0; }
 ```
 
-**Fix:** use one of the five allowed escapes; leave other characters
+**Fix:** use one of the six allowed escapes; leave other characters
 unescaped.
 
 ```agr
@@ -3062,7 +3062,9 @@ i32 main() {
     buf b = buf_new();
     // expect-exit: 101
     // expect-stderr: runtime error[R0013]: allocation failed
-    buf_reserve(b, 9223372036854775807);
+    unchecked "R0013 docs example" {
+        buf_reserve(b, 9223372036854775807);
+    }
     return 0;
 }
 ```
@@ -3072,10 +3074,12 @@ i32 main() {
 ```agr
 i32 main() {
     buf b = buf_new();
-    buf_reserve(b, 4);
-    slot_store[i64](b, 0, 9);
-    print_i64(slot_load[i64](b, 0)); print_nl(); // expect: 9
-    buf_free(b);
+    unchecked "R0013 docs example" {
+        buf_reserve(b, 4);
+        slot_store[i64](b, 0, 9);
+        print_i64(slot_load[i64](b, 0)); print_nl(); // expect: 9
+        buf_free(b);
+    }
     return 0;
 }
 ```

@@ -1147,6 +1147,17 @@ static void append_cc_feature_args(char *argv[], int *n, const BuildOptions *bo,
     }
 }
 
+/* Generated C carries full debug info when trap frames are on. Optimized code
+ * keeps line tables and functions only: tracking where its variables live
+ * takes C compilers up to 40% of their time and rarely finds them. */
+static const char *cc_debug_flag(const BuildOptions *bo) {
+    return bo != NULL && bo->opt_level > 0 && !bo->trap_frames ? "-g1" : "-g";
+}
+
+/* Without this a hot loop's speed depends on where it happens to land: the
+ * same machine code was measured 13% slower at some addresses. */
+#define CC_LOOP_ALIGN_FLAG "-falign-loops=32"
+
 static int invoke_cc_compile(const char *gen_c, const char *obj_path,
                              const BuildOptions *bo, const char *include_dir,
                              const char *tmpdir) {
@@ -1171,6 +1182,9 @@ static int invoke_cc_compile(const char *gen_c, const char *obj_path,
     argv[n++] = c_arg;
     argv[n++] = xstrdup("-std=c11");
     argv[n++] = opt;
+    if (opt_level >= 2) {
+        argv[n++] = xstrdup(CC_LOOP_ALIGN_FLAG);
+    }
     argv[n++] = xstrdup("-Wall");
     argv[n++] = xstrdup("-Wextra");
     argv[n++] = xstrdup("-Werror");
@@ -1180,7 +1194,7 @@ static int invoke_cc_compile(const char *gen_c, const char *obj_path,
           (bo->lto ||
            (bo->pgo_generate != NULL && bo->pgo_generate[0] != '\0') ||
            (bo->pgo_use != NULL && bo->pgo_use[0] != '\0')))) {
-        argv[n++] = xstrdup("-g");
+        argv[n++] = xstrdup(cc_debug_flag(bo));
     }
     argv[n++] = mapflag;
     argv[n++] = incflag;
@@ -1211,8 +1225,8 @@ static int invoke_cc_link(const char *const *objs, size_t nobjs,
                           const char *rt_lib, const char *rt_src,
                           const char *const *links, size_t nlinks,
                           const BuildOptions *bo, const char *tmpdir) {
-    enum { MAX_ARGS = 128 };
-    char *argv[MAX_ARGS];
+    char **argv = (char **)xmalloc_or_fatal((nobjs + nlinks + 32u) *
+                                            sizeof(char *));
     int n = 0;
     int i;
     int rc;
@@ -1227,7 +1241,7 @@ static int invoke_cc_link(const char *const *objs, size_t nobjs,
     argv[n++] = xstrdup("-fsanitize=thread");
 #endif
     append_cc_feature_args(argv, &n, bo, tmpdir, false);
-    for (i = 0; (size_t)i < nobjs && n < MAX_ARGS - 24; i++) {
+    for (i = 0; (size_t)i < nobjs; i++) {
         argv[n++] = path_absolute_copy(objs[i]);
     }
     if (rt_lib != NULL) {
@@ -1235,7 +1249,7 @@ static int invoke_cc_link(const char *const *objs, size_t nobjs,
     } else {
         argv[n++] = path_absolute_copy(rt_src);
     }
-    for (i = 0; (size_t)i < nlinks && n < MAX_ARGS - 6; i++) {
+    for (i = 0; (size_t)i < nlinks; i++) {
         argv[n++] = path_absolute_copy(links[i]);
     }
     argv[n++] = xstrdup("-pthread");
@@ -1246,6 +1260,7 @@ static int invoke_cc_link(const char *const *objs, size_t nobjs,
     for (i = 0; i < n; i++) {
         free(argv[i]);
     }
+    free(argv);
     return rc;
 }
 
@@ -1434,10 +1449,10 @@ static int invoke_ld_link(const char *obj_path, const char *out_path,
     argv[n++] = path_absolute_copy(lp.crt1);
     argv[n++] = path_absolute_copy(lp.crti);
 #ifdef AEGIR_CONFIG_ASAN
-    argv[n++] = xstrdup("-lasan");
+    argv[n++] = xstrdup(AEGIR_SANITIZER_LIB);
 #endif
 #ifdef AEGIR_CONFIG_TSAN
-    argv[n++] = xstrdup("-ltsan");
+    argv[n++] = xstrdup(AEGIR_SANITIZER_LIB);
 #endif
     argv[n++] = path_absolute_copy(obj_path);
     argv[n++] = path_absolute_copy(rt_lib);
@@ -1468,7 +1483,7 @@ static int invoke_ld_link(const char *obj_path, const char *out_path,
         }
     }
 #ifdef AEGIR_CONFIG_ASAN
-    argv[n++] = xstrdup("-lubsan");
+    argv[n++] = xstrdup(AEGIR_UBSAN_LIB);
 #endif
     argv[n++] = xstrdup("-lc");
     if (want_pthread) {
@@ -2469,6 +2484,8 @@ static void pkg_fill_cache_identity(PkgOptions *po) {
     free(selfd);
 }
 
+/* Key for an object built from mod, or with a NULL mod the part of the key all
+ * objects of one build share. */
 static bool native_cache_key_build(const BcModule *mod, const BuildOptions *bo,
                                    const char *include_dir, char key_hex[65]) {
     Sha256 sh;
@@ -2495,14 +2512,14 @@ static bool native_cache_key_build(const BcModule *mod, const BuildOptions *bo,
     bool ok = false;
 
     memset(&ir, 0, sizeof(ir));
-    if (mod == NULL || bo == NULL || include_dir == NULL) {
+    if (bo == NULL || include_dir == NULL) {
         return false;
     }
     have_build_id = self_build_id(build_id, &build_id_len);
     if (!have_build_id && !hash_file_path("/proc/self/exe", exe_digest)) {
         return false;
     }
-    if (!bc_encode(mod, &ir, NULL)) {
+    if (mod != NULL && !bc_encode(mod, &ir, NULL)) {
         return false;
     }
     rt_h = path_join(include_dir, "rt.h");
@@ -2568,6 +2585,9 @@ static bool native_cache_key_build(const BcModule *mod, const BuildOptions *bo,
     hash_field_str(&sh, "cc_flags");
     hash_field_str(&sh, "-std=c11");
     hash_field_str(&sh, cc_opt_flag(bo->opt_level));
+    if (bo->opt_level >= 2) {
+        hash_field_str(&sh, CC_LOOP_ALIGN_FLAG);
+    }
     hash_field_str(&sh, "-Wall");
     hash_field_str(&sh, "-Wextra");
     hash_field_str(&sh, "-Werror");
@@ -2578,7 +2598,7 @@ static bool native_cache_key_build(const BcModule *mod, const BuildOptions *bo,
         (bo->pgo_use != NULL && bo->pgo_use[0] != '\0')) {
         hash_field_str(&sh, "-g0");
     } else {
-        hash_field_str(&sh, "-g");
+        hash_field_str(&sh, cc_debug_flag(bo));
     }
     hash_field_str(&sh, "-ffile-prefix-map=<tmpdir>=aegir-build");
 #ifdef AEGIR_CONFIG_ASAN
@@ -2727,21 +2747,24 @@ static int run_vm_file_capture(const char *path, StageTimes *st, char **out,
     return rc;
 }
 
-typedef struct LtoSplitPlan {
+/* Division of a program into parts compiled as separate units. */
+typedef struct SplitPlan {
     size_t nunits;
     bool **defs; /* [nunits] arrays of mod->nfuncs ownership bits */
+    bool *shared; /* functions used outside their part; NULL when unknown */
     size_t entry_unit;
-} LtoSplitPlan;
+} SplitPlan;
 
-static void lto_split_plan_free(LtoSplitPlan *p) {
+static void split_plan_free(SplitPlan *p) {
     size_t i;
     if (p == NULL) {
         return;
     }
-    for (i = 0; i < p->nunits; i++) {
+    for (i = 0; p->defs != NULL && i < p->nunits; i++) {
         free(p->defs[i]);
     }
     free(p->defs);
+    free(p->shared);
     memset(p, 0, sizeof(*p));
 }
 
@@ -2750,7 +2773,7 @@ static void lto_split_plan_free(LtoSplitPlan *p) {
  * declares it (with generic origin / entry fallbacks); entry, init, and fini
  * functions stay in the entry unit. Returns nunits=0 when no split is useful. */
 static bool build_lto_split_plan(const BcModule *mod, const CompileResult *c,
-                                 LtoSplitPlan *out, const char **err) {
+                                 SplitPlan *out, const char **err) {
     const SourceMap *map;
     int32_t *func_mod = NULL;
     int32_t *unit_for_mod = NULL;
@@ -2848,7 +2871,7 @@ static bool build_lto_split_plan(const BcModule *mod, const CompileResult *c,
                 free(func_mod);
                 free(unit_for_mod);
                 free(used);
-                lto_split_plan_free(out);
+                split_plan_free(out);
                 *err = "out of memory planning LTO units";
                 return false;
             }
@@ -2867,6 +2890,354 @@ static bool build_lto_split_plan(const BcModule *mod, const CompileResult *c,
     free(unit_for_mod);
     free(used);
     return true;
+}
+
+/* Optimized C is compiled in parts of about this many bytecode instructions.
+ * A program below twice this size stays one unit. The division depends only on
+ * the program, so output is the same for every -j. */
+#define C_UNIT_CODE 12000u
+#define C_UNIT_CODE_O0 40000u
+#define C_UNIT_MAX 64u
+
+/* AEGIR_C_UNIT_CODE overrides the part size, so tests can split any program. */
+static size_t c_unit_code(int opt_level) {
+    const char *env = getenv("AEGIR_C_UNIT_CODE");
+    int size = 0;
+    if (env != NULL && parse_positive_int(env, &size)) {
+        return (size_t)size;
+    }
+    return opt_level > 0 ? C_UNIT_CODE : C_UNIT_CODE_O0;
+}
+
+/* The function an instruction refers to, or UINT32_MAX. */
+static uint32_t instr_function(const BcInstr *ins) {
+    switch ((BcOp)ins->op) {
+    case BC_CALL:
+    case BC_PUSH_FN:
+    case BC_SPAWN:
+    case BC_MAKE_CLOSURE:
+        return ins->operand;
+    default:
+        return UINT32_MAX;
+    }
+}
+
+/* Mark every function the finished program can run. Inlining leaves many
+ * originals behind that nothing calls any more. */
+static bool mark_live_functions(const BcModule *mod, bool *live) {
+    uint32_t *stack = (uint32_t *)malloc(((size_t)mod->nfuncs + 1u) *
+                                         sizeof(uint32_t));
+    size_t depth = 0;
+    uint32_t i;
+    if (stack == NULL) {
+        return false;
+    }
+    for (i = 0; i < mod->nfuncs; i++) {
+        if (i == mod->main_index || i == mod->init_index ||
+            i == mod->fini_index ||
+            (mod->funcs[i].flags & BC_FUNC_EXPORT) != 0) {
+            live[i] = true;
+            stack[depth++] = i;
+        }
+    }
+    while (depth > 0) {
+        const BcFunction *fn = &mod->funcs[stack[--depth]];
+        uint32_t pc;
+        if ((fn->flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        for (pc = 0; pc < fn->code_len; pc++) {
+            uint32_t callee = instr_function(&fn->code[pc]);
+            if (callee < mod->nfuncs && !live[callee]) {
+                live[callee] = true;
+                stack[depth++] = callee;
+            }
+        }
+    }
+    free(stack);
+    return true;
+}
+
+/* Fill in the plan's tables from the part each live function belongs to. */
+static bool split_plan_assign(const BcModule *mod, const uint32_t *owner,
+                              const bool *live, SplitPlan *out) {
+    size_t unit;
+    uint32_t i;
+    out->shared = (bool *)calloc(mod->nfuncs, sizeof(bool));
+    out->defs = (bool **)calloc(out->nunits, sizeof(bool *));
+    if (out->shared == NULL || out->defs == NULL) {
+        return false;
+    }
+    for (unit = 0; unit < out->nunits; unit++) {
+        out->defs[unit] = (bool *)calloc(mod->nfuncs, sizeof(bool));
+        if (out->defs[unit] == NULL) {
+            return false;
+        }
+    }
+    out->entry_unit = owner[mod->main_index];
+    for (i = 0; i < mod->nfuncs; i++) {
+        const BcFunction *fn = &mod->funcs[i];
+        uint32_t pc;
+        if (!live[i] || (fn->flags & BC_FUNC_EXTERN) != 0) {
+            continue;
+        }
+        out->defs[owner[i]][i] = true;
+        if ((i == mod->init_index || i == mod->fini_index) &&
+            owner[i] != out->entry_unit) {
+            out->shared[i] = true;
+        }
+        for (pc = 0; pc < fn->code_len; pc++) {
+            uint32_t callee = instr_function(&fn->code[pc]);
+            if (callee < mod->nfuncs && owner[callee] != owner[i]) {
+                out->shared[callee] = true;
+            }
+        }
+    }
+    return true;
+}
+
+/* Divide a large program into runs of neighbouring functions. A part ends at
+ * the end of a source module once it is half full, and otherwise only at every
+ * eighth function, so that a small edit rarely moves the later boundaries. */
+static bool build_size_split_plan(const BcModule *mod, const CompileResult *c,
+                                  int opt_level, SplitPlan *out,
+                                  const char **err) {
+    size_t limit = c_unit_code(opt_level);
+    size_t total = 0;
+    size_t filled = 0;
+    uint32_t unit = 0;
+    uint32_t *owner;
+    bool *live;
+    const SourceModule *last = NULL;
+    uint32_t i;
+    bool ok = false;
+    memset(out, 0, sizeof(*out));
+    for (i = 0; i < mod->nfuncs; i++) {
+        total += mod->funcs[i].code_len;
+    }
+    if (total < 2u * limit) {
+        return true;
+    }
+    owner = (uint32_t *)calloc(mod->nfuncs, sizeof(uint32_t));
+    live = (bool *)calloc(mod->nfuncs, sizeof(bool));
+    if (owner == NULL || live == NULL || !mark_live_functions(mod, live)) {
+        goto done;
+    }
+    total = 0;
+    for (i = 0; i < mod->nfuncs; i++) {
+        total += live[i] ? mod->funcs[i].code_len : 0u;
+    }
+    if (total < 2u * limit) {
+        ok = true;
+        goto done;
+    }
+    if (total / limit >= C_UNIT_MAX / 2u) {
+        limit = total / (C_UNIT_MAX / 2u) + 1u;
+    }
+    for (i = 0; i < mod->nfuncs; i++) {
+        const FunctionDecl *fd =
+            c->prog != NULL && i < c->prog->nfuncs ? c->prog->funcs[i] : NULL;
+        const SourceModule *sm = last;
+        size_t line = 0;
+        size_t col = 0;
+        if (!live[i]) {
+            continue;
+        }
+        if (fd != NULL && !source_map_lookup(&c->map, fd->name_offset, &line,
+                                             &col, &sm)) {
+            sm = last;
+        }
+        if ((filled >= limit / 2u && sm != last) ||
+            (filled >= limit && i % 8u == 0) || filled >= 2u * limit) {
+            unit++;
+            filled = 0;
+        }
+        last = sm;
+        filled += mod->funcs[i].code_len;
+        owner[i] = unit;
+    }
+    out->nunits = (size_t)unit + 1u;
+    ok = out->nunits < 2u || split_plan_assign(mod, owner, live, out);
+    if (out->nunits < 2u) {
+        out->nunits = 0;
+    }
+done:
+    if (!ok) {
+        *err = "out of memory planning units";
+    }
+    free(owner);
+    free(live);
+    return ok;
+}
+
+typedef struct UnitBuild {
+    const BcModule *mod;
+    const BuildOptions *bo;
+    const SplitPlan *plan;
+    const char *inc_dir;
+    const char *tmpdir;
+    char **src; /* paths of the generated units and their objects */
+    char **obj;
+    const char *cache_dir; /* NULL when objects are not cached */
+    const char *cache_base;
+    bool lto;
+} UnitBuild;
+
+enum { UNIT_REPORTED = 3 };
+
+/* Emit and compile one part. Returns the compiler's status, or UNIT_REPORTED
+ * after printing an error. */
+static int build_unit(const UnitBuild *u, size_t ui) {
+    const BuildOptions *bo = u->bo;
+    bool llvm = strcmp(backend_name_of(bo), "llvm") == 0;
+    bool entry = ui == u->plan->entry_unit;
+    char *text = NULL;
+    size_t len = 0;
+    const char *err = NULL;
+    char key[65] = {0};
+    bool ok;
+    int rc;
+    if (llvm) {
+        EmitLlvmOptions lo;
+        memset(&lo, 0, sizeof(lo));
+        lo.trap_frames = bo->trap_frames;
+        lo.source_path = bo->input;
+        lo.emit_defs = u->plan->defs[ui];
+        lo.emit_main = entry;
+        lo.define_globals = entry;
+        ok = emit_llvm_module(u->mod, &lo, &text, &len, &err);
+    } else {
+        EmitCOptions eo;
+        memset(&eo, 0, sizeof(eo));
+        eo.trap_frames = bo->trap_frames;
+        eo.source_path = bo->input;
+        eo.emit_defs = u->plan->defs[ui];
+        eo.shared = u->plan->shared;
+        eo.emit_main = entry;
+        eo.define_globals = entry;
+        eo.copy_small = !u->lto && bo->opt_level > 0;
+        ok = emit_c_module(u->mod, &eo, &text, &len, &err);
+    }
+    if (!ok) {
+        internal_error_report(err != NULL ? err
+                                          : llvm ? "LLVM IR emission failed"
+                                                 : "C emission failed");
+        return UNIT_REPORTED;
+    }
+    if (u->cache_dir != NULL) {
+        Sha256 sh;
+        uint8_t digest[32];
+        char *hit;
+        sha256_init(&sh);
+        hash_field_str(&sh, "aegir-unit-object-v1");
+        hash_field_str(&sh, u->cache_base);
+        hash_field_u32(&sh, (uint32_t)ui);
+        hash_field_bytes(&sh, text, len);
+        sha256_final(&sh, digest);
+        sha256_hex(digest, key);
+        hit = native_cache_lookup(u->cache_dir, key);
+        ok = hit != NULL && copy_binary_atomic(hit, u->obj[ui]);
+        free(hit);
+        if (ok) {
+            free(text);
+            return 0;
+        }
+    }
+    ok = llvm ? write_file(u->src[ui], text, len)
+              : write_generated_c_file(u->src[ui], text, len);
+    free(text);
+    if (!ok) {
+        err_str(llvm ? "aegir: error: cannot write generated LLVM IR\n"
+                     : "aegir: error: cannot write generated C\n");
+        return UNIT_REPORTED;
+    }
+    rc = llvm ? invoke_llvm_compile_ir(u->src[ui], u->obj[ui], bo, u->tmpdir)
+              : invoke_cc_compile(u->src[ui], u->obj[ui], bo, u->inc_dir,
+                                  u->tmpdir);
+    if (rc == 0 && u->cache_dir != NULL) {
+        (void)native_cache_store(u->cache_dir, key, u->obj[ui]);
+    }
+    return rc < 0 || rc > 255 ? 1 : rc;
+}
+
+/* Without -j, parts are compiled on every processor, up to a limit that keeps
+ * the memory use of the C compilers moderate. */
+static size_t unit_jobs(const BuildOptions *bo) {
+    long cpus;
+    if (bo->jobs > 0) {
+        return (size_t)bo->jobs;
+    }
+    cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    return cpus < 1 ? 1u : cpus > 8 ? 8u : (size_t)cpus;
+}
+
+/* Build every part, several at a time. Returns the status of the first part
+ * that failed. */
+static int build_units(const UnitBuild *u) {
+    size_t nunits = u->plan->nunits;
+    size_t max_jobs = unit_jobs(u->bo);
+    pid_t *pids;
+    size_t next = 0;
+    size_t active = 0;
+    size_t failed = nunits;
+    int fail_rc = 0;
+    if (max_jobs <= 1u) {
+        for (next = 0; next < nunits && fail_rc == 0; next++) {
+            fail_rc = build_unit(u, next);
+        }
+        return fail_rc;
+    }
+    pids = (pid_t *)calloc(nunits, sizeof(pid_t));
+    if (pids == NULL) {
+        err_str("aegir: error: out of memory compiling units\n");
+        return UNIT_REPORTED;
+    }
+    (void)fflush(NULL);
+    while ((next < nunits && fail_rc == 0) || active > 0) {
+        int status = 0;
+        pid_t pid;
+        size_t k;
+        while (active < max_jobs && next < nunits && fail_rc == 0) {
+            pid = fork();
+            if (pid < 0) {
+                if (active > 0) {
+                    break; /* retry once a running part has finished */
+                }
+                fail_rc = 1;
+                break;
+            }
+            if (pid == 0) {
+                _exit(build_unit(u, next));
+            }
+            pids[next++] = pid;
+            active++;
+        }
+        if (active == 0) {
+            break;
+        }
+        pid = waitpid(-1, &status, 0);
+        if (pid < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            fail_rc = 1;
+            break;
+        }
+        for (k = 0; k < next; k++) {
+            if (pids[k] == pid) {
+                int rc = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+                pids[k] = 0;
+                active--;
+                if (rc != 0 && k < failed) {
+                    failed = k;
+                    fail_rc = rc;
+                }
+                break;
+            }
+        }
+    }
+    free(pids);
+    return fail_rc;
 }
 
 static int build_native(BuildOptions *bo, bool run_after,
@@ -2898,7 +3269,7 @@ static int build_native(BuildOptions *bo, bool run_after,
     bool cache_hit = false;
     bool is_native;
     int result = 1;
-    LtoSplitPlan split_plan;
+    SplitPlan split_plan;
     bool have_split = false;
     size_t split_nunits = 0;
     char **unit_src = NULL;
@@ -2966,8 +3337,10 @@ static int build_native(BuildOptions *bo, bool run_after,
         goto done;
     }
     timing_add(st, STAGE_IR, t0);
+    /* Above -O0 the optimizer verifies the module it gets and the module it
+     * leaves behind, with nothing in between. */
     t0 = timing_now_ms();
-    if (!bc_verify(mod, &err)) {
+    if (bo->opt_level <= 0 && !bc_verify(mod, &err)) {
         timing_add(st, STAGE_VERIFY, t0);
         internal_error_report(err != NULL ? err : "verification failed");
         goto done;
@@ -2982,13 +3355,6 @@ static int build_native(BuildOptions *bo, bool run_after,
     }
     timing_add(st, STAGE_OPT, t0);
     optimizer_stats_output(mod, &stats, bo->verbose, bo->json);
-    t0 = timing_now_ms();
-    if (!bc_verify(mod, &err)) {
-        timing_add(st, STAGE_VERIFY, t0);
-        internal_error_report(err != NULL ? err : "verification failed");
-        goto done;
-    }
-    timing_add(st, STAGE_VERIFY, t0);
     if (bo->pkg != NULL && bo->pkg->active && bo->emit == NULL &&
         bo->pkg->artifact_key != NULL) {
         if (!pkg_record_root_artifact(bo->pkg, &c, mod) && bo->verbose) {
@@ -3226,9 +3592,18 @@ static int build_native(BuildOptions *bo, bool run_after,
                                                : "LTO unit planning failed");
             goto done;
         }
-        if (split_plan.nunits > 1) {
-            have_split = true;
+        have_split = split_plan.nunits > 1;
+    } else if (bo->emit == NULL && !bo->lto &&
+               strcmp(backend_name_of(bo), "c") == 0 &&
+               (bo->pgo_generate == NULL || bo->pgo_generate[0] == '\0') &&
+               (bo->pgo_use == NULL || bo->pgo_use[0] == '\0')) {
+        const char *perr = NULL;
+        if (!build_size_split_plan(mod, &c, bo->opt_level, &split_plan,
+                                   &perr)) {
+            internal_error_report(perr != NULL ? perr : "unit planning failed");
+            goto done;
         }
+        have_split = split_plan.nunits > 1;
     }
     if (bo->emit == NULL) {
         selfd = self_dir();
@@ -3240,7 +3615,14 @@ static int build_native(BuildOptions *bo, bool run_after,
             err_str("aegir: error: native backend requires prebuilt librt.a (run make)\n");
             goto done;
         }
-        if (bo->pkg == NULL && !bo->no_cache) {
+        if (have_split && !bo->no_cache && !bo->lto) {
+            /* Parts are cached one by one, so an edit recompiles few. */
+            if (native_cache_key_build(NULL, bo, inc_dir, cache_key)) {
+                cache_dir = bo->pkg != NULL && bo->pkg->cache_dir != NULL
+                                ? xstrdup(bo->pkg->cache_dir)
+                                : native_cache_dir(bo->config);
+            }
+        } else if (bo->pkg == NULL && !bo->no_cache) {
             if (native_cache_key_build(mod, bo, inc_dir, cache_key)) {
                 cache_dir = native_cache_dir(bo->config);
                 cache_obj = native_cache_lookup(cache_dir, cache_key);
@@ -3279,11 +3661,13 @@ static int build_native(BuildOptions *bo, bool run_after,
     }
     if (!cache_hit && !is_native) {
         if (have_split) {
+            UnitBuild ub;
+            bool llvm_backend = strcmp(backend_name_of(bo), "llvm") == 0;
             split_nunits = split_plan.nunits;
             unit_src = (char **)calloc(split_nunits, sizeof(char *));
             unit_obj = (char **)calloc(split_nunits, sizeof(char *));
             if (unit_src == NULL || unit_obj == NULL) {
-                err_str("aegir: error: out of memory emitting LTO units\n");
+                err_str("aegir: error: out of memory emitting units\n");
                 goto done;
             }
             tmpdir = make_temp_dir();
@@ -3291,185 +3675,38 @@ static int build_native(BuildOptions *bo, bool run_after,
                 err_str("aegir: error: cannot create temporary directory\n");
                 goto done;
             }
-            t0 = timing_now_ms();
             for (ui = 0; ui < split_nunits; ui++) {
                 char name[32];
-                bool llvm_backend = strcmp(backend_name_of(bo), "llvm") == 0;
-                if (llvm_backend) {
-                    EmitLlvmOptions lo;
-                    memset(&lo, 0, sizeof(lo));
-                    lo.trap_frames = bo->trap_frames;
-                    lo.source_path = bo->input;
-                    lo.emit_defs = split_plan.defs[ui];
-                    lo.emit_main = ui == split_plan.entry_unit;
-                    lo.define_globals = ui == split_plan.entry_unit;
-                    if (!emit_llvm_module(mod, &lo, &c_text, &c_len, &err)) {
-                        timing_add(st, STAGE_EMIT, t0);
-                        internal_error_report(
-                            err != NULL ? err : "LLVM IR emission failed");
-                        goto done;
-                    }
-                    (void)snprintf(name, sizeof(name), "unit_%zu.ll", ui);
-                    unit_src[ui] = path_join(tmpdir, name);
-                    if (!write_file(unit_src[ui], c_text, c_len)) {
-                        timing_add(st, STAGE_EMIT, t0);
-                        err_str("aegir: error: cannot write generated LLVM IR\n");
-                        goto done;
-                    }
-                } else {
-                    EmitCOptions eo;
-                    memset(&eo, 0, sizeof(eo));
-                    eo.trap_frames = bo->trap_frames;
-                    eo.source_path = bo->input;
-                    eo.emit_defs = split_plan.defs[ui];
-                    eo.emit_main = ui == split_plan.entry_unit;
-                    eo.define_globals = ui == split_plan.entry_unit;
-                    if (!emit_c_module(mod, &eo, &c_text, &c_len, &err)) {
-                        timing_add(st, STAGE_EMIT, t0);
-                        internal_error_report(
-                            err != NULL ? err : "C emission failed");
-                        goto done;
-                    }
-                    (void)snprintf(name, sizeof(name), "unit_%zu.c", ui);
-                    unit_src[ui] = path_join(tmpdir, name);
-                    if (!write_generated_c_file(unit_src[ui], c_text, c_len)) {
-                        timing_add(st, STAGE_EMIT, t0);
-                        err_str("aegir: error: cannot write generated C\n");
-                        goto done;
-                    }
-                }
-                free(c_text);
-                c_text = NULL;
-                c_len = 0;
+                (void)snprintf(name, sizeof(name),
+                               llvm_backend ? "unit_%zu.ll" : "unit_%zu.c", ui);
+                unit_src[ui] = path_join(tmpdir, name);
+                (void)snprintf(name, sizeof(name), "unit_%zu.o", ui);
+                unit_obj[ui] = path_join(tmpdir, name);
             }
-            timing_add(st, STAGE_EMIT, t0);
+            memset(&ub, 0, sizeof(ub));
+            ub.mod = mod;
+            ub.bo = bo;
+            ub.plan = &split_plan;
+            ub.inc_dir = inc_dir;
+            ub.tmpdir = tmpdir;
+            ub.src = unit_src;
+            ub.obj = unit_obj;
+            ub.cache_dir = bo->lto ? NULL : cache_dir;
+            ub.cache_base = cache_key;
+            ub.lto = bo->lto;
             t0 = timing_now_ms();
-            {
-                bool llvm_backend = strcmp(backend_name_of(bo), "llvm") == 0;
-                int max_jobs = bo->jobs > 1 ? bo->jobs : 1;
-                for (ui = 0; ui < split_nunits; ui++) {
-                    char name[32];
-                    (void)snprintf(name, sizeof(name), "unit_%zu.o", ui);
-                    unit_obj[ui] = path_join(tmpdir, name);
-                }
-                if (max_jobs <= 1 || split_nunits <= 1u) {
-                    for (ui = 0; ui < split_nunits; ui++) {
-                        if (llvm_backend) {
-                            rc = invoke_llvm_compile_ir(unit_src[ui],
-                                                        unit_obj[ui], bo,
-                                                        tmpdir);
-                        } else {
-                            rc = invoke_cc_compile(unit_src[ui], unit_obj[ui],
-                                                   bo, inc_dir, tmpdir);
-                        }
-                        if (rc != 0) {
-                            timing_add(st, STAGE_CC, t0);
-                            if (rc == 127) {
-                                err_str("aegir: error: cannot execute native compiler\n");
-                            } else if (llvm_backend) {
-                                err_str("aegir: error: LLVM IR compilation failed\n");
-                            } else {
-                                err_str("aegir: error: C compiler failed\n");
-                            }
-                            goto done;
-                        }
-                    }
-                } else {
-                    pid_t *pids = (pid_t *)calloc(split_nunits, sizeof(pid_t));
-                    int *rcs = (int *)calloc(split_nunits, sizeof(int));
-                    size_t next = 0u;
-                    size_t active = 0u;
-                    int first_fail_rc = 0;
-                    if (pids == NULL || rcs == NULL) {
-                        free(pids);
-                        free(rcs);
-                        timing_add(st, STAGE_CC, t0);
-                        err_str("aegir: error: out of memory compiling units\n");
-                        goto done;
-                    }
-                    (void)fflush(NULL);
-                    while ((next < split_nunits && first_fail_rc == 0) ||
-                           active > 0u) {
-                        while (active < (size_t)max_jobs &&
-                               next < split_nunits && first_fail_rc == 0) {
-                            pid_t pid = fork();
-                            if (pid < 0) {
-                                first_fail_rc = -1;
-                                break;
-                            }
-                            if (pid == 0) {
-                                int urc;
-                                if (llvm_backend) {
-                                    urc = invoke_llvm_compile_ir(
-                                        unit_src[next], unit_obj[next], bo,
-                                        tmpdir);
-                                } else {
-                                    urc = invoke_cc_compile(
-                                        unit_src[next], unit_obj[next], bo,
-                                        inc_dir, tmpdir);
-                                }
-                                if (urc < 0 || urc > 255) {
-                                    urc = 1;
-                                }
-                                _exit(urc);
-                            }
-                            pids[next] = pid;
-                            active++;
-                            next++;
-                        }
-                        if (active > 0u) {
-                            int status = 0;
-                            pid_t done_pid = waitpid(-1, &status, 0);
-                            size_t k;
-                            if (done_pid < 0) {
-                                if (errno == EINTR) {
-                                    continue;
-                                }
-                                first_fail_rc = -1;
-                                break;
-                            }
-                            for (k = 0u; k < next; k++) {
-                                if (pids[k] == done_pid) {
-                                    int urc = WIFEXITED(status)
-                                                  ? WEXITSTATUS(status)
-                                                  : 1;
-                                    pids[k] = 0;
-                                    active--;
-                                    rcs[k] = urc;
-                                    if (urc != 0 && first_fail_rc == 0) {
-                                        first_fail_rc = urc;
-                                    }
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    if (first_fail_rc != 0) {
-                        int report_rc = first_fail_rc;
-                        size_t k;
-                        for (k = 0u; k < next; k++) {
-                            if (rcs[k] != 0) {
-                                report_rc = rcs[k];
-                                break;
-                            }
-                        }
-                        free(pids);
-                        free(rcs);
-                        timing_add(st, STAGE_CC, t0);
-                        if (report_rc == 127) {
-                            err_str("aegir: error: cannot execute native compiler\n");
-                        } else if (llvm_backend) {
-                            err_str("aegir: error: LLVM IR compilation failed\n");
-                        } else {
-                            err_str("aegir: error: C compiler failed\n");
-                        }
-                        goto done;
-                    }
-                    free(pids);
-                    free(rcs);
-                }
-            }
+            rc = build_units(&ub);
             timing_add(st, STAGE_CC, t0);
+            if (rc != 0) {
+                if (rc == 127) {
+                    err_str("aegir: error: cannot execute native compiler\n");
+                } else if (rc != UNIT_REPORTED) {
+                    err_str(llvm_backend
+                                ? "aegir: error: LLVM IR compilation failed\n"
+                                : "aegir: error: C compiler failed\n");
+                }
+                goto done;
+            }
         } else {
             EmitCOptions eo;
             memset(&eo, 0, sizeof(eo));
@@ -3615,7 +3852,7 @@ static int build_native(BuildOptions *bo, bool run_after,
         err_str("aegir: error: cannot write output executable\n");
         goto done;
     }
-    if (!cache_hit && cache_dir != NULL && cache_key[0] != '\0') {
+    if (!have_split && !cache_hit && cache_dir != NULL && cache_key[0] != '\0') {
         (void)native_cache_store(cache_dir, cache_key, gen_obj);
     }
     if (bo->pkg != NULL && !bo->no_cache && bo->emit == NULL &&
@@ -3676,7 +3913,7 @@ done:
         }
         free(unit_obj);
     }
-    lto_split_plan_free(&split_plan);
+    split_plan_free(&split_plan);
     remove_temp_dir3(tmpdir, "gen.c", "gen.o",
                      run_after ? "aegir_prog" : NULL);
     free(tmpdir);

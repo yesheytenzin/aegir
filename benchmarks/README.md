@@ -6,6 +6,10 @@ baselines. Each benchmark directory contains `bench.agr`, `bench.c`, `bench.rs`,
 and `expected.txt`; every program prints the same result and the harness
 verifies stdout before timing.
 
+`benchmarks/realworld` is separate: twelve larger programs (parsers, stores, an
+order book, a query engine, a ray tracer) in Aegir, C, Rust and Go, with their
+own runner and rules. See [`realworld/README.md`](realworld/README.md).
+
 ## Running
 
 ```sh

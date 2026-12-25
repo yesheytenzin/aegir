@@ -1,0 +1,13 @@
+15392615
+ok nodes 1619688 text 8869383 out 13220891 hash 5210066689119797881
+ok nodes 1619688 text 8869383 out 13220891 hash 5210066689119797881
+true
+unexpected byte 125 at 13
+unexpected end at 5
+bad number at 1
+bad number at 1
+bad escape at 5
+unexpected byte 49 at 5
+unexpected byte 93 at 4
+trailing data at 3
+nested too deeply at 65

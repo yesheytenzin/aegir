@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "common/format.h"
+#include "common/arena.h"
 #include "common/source.h"
 
 #define AEGIR_MAX_AGG_FIELDS 16u
@@ -65,6 +66,12 @@ typedef uint32_t TypeId;
 
 static inline bool typekind_is_integer(TypeKind k) {
     return k == TY_I32 || k == TY_I64 || k == TY_U32 || k == TY_U64;
+}
+
+/* A mutable reference or slice may be reborrowed as the shared kind. */
+static inline bool typekind_is_shared_reborrow(TypeKind from, TypeKind to) {
+    return (from == TY_REF_MUT && to == TY_REF_SHARED) ||
+           (from == TY_SLICE_MUT && to == TY_SLICE_SHARED);
 }
 
 static inline bool typekind_is_float(TypeKind k) {
@@ -233,33 +240,30 @@ typedef enum ExprKind {
     EX_LAMBDA
 } ExprKind;
 
+/* Nodes are allocated by ast_expr_new() with only the union member of their
+ * kind; never copy an Expr or Stmt by value or change its kind to one with a
+ * larger member. */
 struct Expr {
     ExprKind kind;
     Span span;
 
-    /* Sema annotations. */
-    TypeId resolved_type;
-    bool has_int_const;
-    bool int_const_neg;
+    /* Sema annotations, ordered by size to keep nodes compact. */
     uint64_t int_const_mag;
-    bool has_float_const;
     uint64_t float_const_bits;
+    ConstDecl *const_ref;
+    const uint8_t *const_str_data;
+    size_t const_str_len;
+    TypeId resolved_type;
     uint32_t local_slot;
-    bool call_is_builtin;
     uint32_t call_target;
     uint32_t field_index;
     uint32_t cast_target;
+    uint32_t shared_view; /* call argument: `&mut` view passed as this `&` type */
     uint32_t variant_index;
     uint32_t array_type;
-    bool index_is_str;
-    bool index_is_slice;
-    bool slice_from_array;
-    bool cast_is_null;
     uint32_t call_type_id;
     uint32_t call_aux_type_id;
-    bool call_is_indirect;
     uint32_t call_indirect_slot;
-    bool call_indirect_global;
     uint32_t call_indirect_global_index;
     uint32_t try_temp_slot;
     uint32_t try_enum_type;
@@ -267,23 +271,31 @@ struct Expr {
     uint32_t try_ok_variant;
     uint32_t try_err_variant;
     uint32_t try_conv_fn;
-    bool try_is_option;
-    bool try_ret_err_has_payload;
-    bool moved_out;
-    bool is_const;
-    bool is_global;
-    bool is_fn_ref;
     uint32_t fn_ref_target;
-    bool is_cb_ref;
     uint32_t cb_ref_target;
     uint32_t call_cb_type;
     uint32_t call_cb_slot;
     uint32_t global_index;
-    ConstDecl *const_ref;
     ConstKind const_kind;
+    bool has_int_const;
+    bool int_const_neg;
+    bool has_float_const;
+    bool call_is_builtin;
+    bool index_is_str;
+    bool index_is_slice;
+    bool slice_from_array;
+    bool cast_is_null;
+    bool call_is_indirect;
+    bool call_indirect_global;
+    bool try_is_option;
+    bool try_ret_err_has_payload;
+    bool moved_out;
+    bool moved_box;
+    bool is_const;
+    bool is_global;
+    bool is_fn_ref;
+    bool is_cb_ref;
     bool const_bool;
-    const uint8_t *const_str_data;
-    size_t const_str_len;
 
     union {
         struct {
@@ -680,6 +692,7 @@ struct Param {
 typedef struct FieldDecl {
     TypeRef type;
     Ident name;
+    bool is_pub; /* readable outside the module of a sealed struct */
 } FieldDecl;
 
 typedef struct VariantDecl {
@@ -706,6 +719,7 @@ struct StructDecl {
     struct FunctionDecl *drop_fn;
     bool repr_c;         /* @repr(c) explicit C layout attribute */
     bool is_pub;         /* exported from its defining module */
+    bool is_sealed;      /* some field is `pub`: opaque to other modules */
 };
 
 struct EnumDecl {
@@ -737,6 +751,8 @@ typedef struct TypeDef {
     struct FunctionDecl *drop_glue; /* hidden destructor for aggregates that
                                      * contain drop-managed values but declare
                                      * no `drop` themselves */
+    struct FunctionDecl *retain_glue; /* hidden retain helper for Copy
+                                       * aggregates containing `str` */
 } TypeDef;
 
 typedef struct FunctionDecl {
@@ -780,6 +796,7 @@ typedef struct FunctionDecl {
     bool is_init;            /* hidden runtime-global initializer */
     bool is_fini;            /* hidden runtime-global cleanup */
     bool is_drop_glue;       /* hidden compositional destructor */
+    bool is_retain_glue;     /* hidden compositional str retain helper */
     Ident drop_type_name;
     size_t drop_type_offset;
     bool is_pub;            /* exported from its defining module */
@@ -950,5 +967,9 @@ typedef struct Program {
     FunctionDecl *fini_fn;   /* hidden cleanup (NULL if none) */
     bool has_spawn;          /* program contains any spawn expression */
 } Program;
+
+/* Zeroed nodes of the given kind. */
+Expr *ast_expr_new(Arena *arena, ExprKind kind);
+Stmt *ast_stmt_new(Arena *arena, StmtKind kind);
 
 #endif

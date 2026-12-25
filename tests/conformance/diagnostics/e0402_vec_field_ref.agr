@@ -1,0 +1,22 @@
+// test: a reference to a field of an element protects the Vec
+// expect-error: E0402
+// expect-error-span: 16:28-16:29
+import collections::vec;
+struct Item {
+    str name;
+}
+&str name_of(&Item it) {
+    return &it.name;
+}
+i32 main() {
+    Vec[Item] v = vec_new[Item]();
+    vec_push[Item](&mut v, Item { name: "a" });
+    match (Option[&str]::Some(name_of(vec_at[Item](&v, 0)))) {
+        Option::Some(n) => {
+            vec_push[Item](&mut v, Item { name: "b" });
+            print_str(*n);
+        }
+        Option::None => { }
+    }
+    return 0;
+}
